@@ -140,9 +140,9 @@ AI にローマ字を直接読ませはしない。ローマ字は、AI の手�
 | --- | --- | --- |
 | 0 | v5.5.x を公開しないまま止める。直す版は v5.4.0 の系統から出す | 公開版の利用者に影響がない |
 | 1 | `asteria-engine-ffi` と手順の共通化 | `asteria-ime-eval` の数値が今と同じ(heldout 296/300、ajimee 191/200) |
-| 2 | Mozc のパッチで DLL を呼ぶ(既定はオフ、`ASTERIA_RUST_ENGINE=1` でオン) | `ab_suite.py` の converter_main で Rust＋AI と同等(差 1 問以内)。`--session` で Space の待ちの p95 が v5.4.0 より悪くない。`stress_test.py` で落ちない |
+| 2 | Mozc のパッチで DLL を呼ぶ(既定はオフ、`ASTERIA_RUST_ENGINE=1` でオン) | `ab_suite.py` の converter_main で Rust＋AI と同等(差 1 問以内)。`--session` で Space の待ちの p95 が v5.4.0 より悪くない。`stress_test.py` で落ちない。ローマ字の打ち間違いのセット(typo-judge)で v5.4.0 より悪くならない(v5.4.0 は 261/420、Rust のエンジン単体は 3/420。Mozc の補正した文を `extra` で渡す。docs/verification/romaji-eval-baseline-20261130.md) |
 | 2b | ローマ字の評価セットを作り、今の精度を測る(読みは 1 つのまま) | (a)(b)(c) の基準値が出る。かなの評価との差が、この設計で取り返せる上限の目安 |
-| 2c | 打ったキーを観測、読みを仮説にする(既定はオフ) | (a) で悪くなる問 0、(b)(c) で正解が増える、Space の待ちの p95 が 2b より悪くない |
+| 2c | 打ったキーを観測、読みを仮説にする(既定はオフ) | (a) で悪くなる問 0、(b)(c) で正解が増える(基準は段 2 の値。v5.4.0 の補正を下回らない)、Space の待ちの p95 が 2b より悪くない |
 | 3 | 実機の確認 | 受入れ(`ImeAcceptance`)、Edge・メモ帳・Word の実入力、入力モードの切り替え(v5.2 の 3 件) |
 | 4 | 既定をオンにして公開 | heldout と ajimee を PR に貼る。C++ の文全体の採点のうち使わなくなった部分を消す |
 
