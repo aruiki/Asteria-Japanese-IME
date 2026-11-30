@@ -34,7 +34,7 @@ def parse_base(text: str) -> tuple[int, int]:
 
 def rewrite(bzl: str, major: int, minor: int) -> str:
     for name, value in (("MAJOR", major), ("MINOR", minor)):
-        bzl, n = re.subn(rf"(?m)^{name} = \d+\s*$", f"{name} = {value}", bzl)
+        bzl, n = re.subn(rf"(?m)^{name} = \d+[ \t]*$", f"{name} = {value}", bzl)
         if n != 1:
             raise ValueError(f"version.bzl に {name} = <数> が 1 つだけあるはず(見つかったのは {n})")
     return bzl

@@ -15,6 +15,8 @@ class SetMsiVersionTest(unittest.TestCase):
         self.assertIn("MINOR = 6\n", out)
         self.assertIn("BUILD = 6464\n", out)
         self.assertIn("BUILD_OSS = 6331\n", out)
+        # 後ろの空行を消さない(\s が改行に合って空行を飲み込んでいた)。
+        self.assertEqual(out.count("\n"), BZL.count("\n"))
 
     def test_rejects_bad_version(self):
         for bad in ("5.6", "v5.6.0", "5.256.0"):
