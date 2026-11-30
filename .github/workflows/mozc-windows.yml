@@ -30,6 +30,8 @@ on:
 
 permissions:
   contents: write
+  # 古い Bazel の保存を消す(下の「同じ ref の古い Bazel の保存を消す」)。
+  actions: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -204,8 +206,10 @@ jobs:
         working-directory: .\mozc-src\src
         run: if exist third_party\qt_src rmdir third_party\qt_src /s /q
       # Bazel の結果を使い回し、パッチを変えたときは変わったところだけ作り直す。
-      # 読むときは同じ Mozc のコミットの最新のものを使う。保存は main でだけ行う(1 回 2.7 GB あり、
-      # PR ごとに保存するとキャッシュの上限 10 GB を超えて Qt や main のキャッシュが消え、ビルドが 90 分近くになる)。
+      # 読むときは同じ Mozc のコミットの最新のもの(同じ PR の前の実行、なければ main)を使う。
+      # 保存は main と PR の両方で行い、1 回 2.7 GB あるので同じ ref には最新の 1 つだけを残す(下の後始末)。
+      # 以前は main(手で実行したリリース)でだけ保存していたが、PR ごとの Rust のキャッシュに 10 GB の上限で
+      # 押し出され、PR のビルドが毎回 57〜59 分の作り直しになっていた(2026-11-25)。
       - uses: actions/cache/restore@v4
         with:
           path: D:\bazel-disk-cache
@@ -213,6 +217,7 @@ jobs:
           restore-keys: |
             mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-
       - name: ビルドする
+        id: build
         shell: cmd
         working-directory: .\mozc-src\src
         env:
@@ -255,11 +260,28 @@ jobs:
           path: installer-smoke
           if-no-files-found: ignore
           retention-days: 14
-      - if: github.ref == 'refs/heads/main'
+      # 後のテストや確認が落ちても、ビルドが通っていれば保存する(直して push したときに作り直さないため)。
+      - if: always() && steps.build.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: D:\bazel-disk-cache
           key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
+      - name: 同じ ref の古い Bazel の保存を消す
+        if: always() && steps.build.outcome == 'success'
+        # 消せなくてもビルドの結果には関係しない(上限に達したら古いものから GitHub が消す)。
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_KEY: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
+        run: |
+          $caches = gh cache list --repo $env:GITHUB_REPOSITORY --key mozc-bazel- --ref $env:GITHUB_REF --limit 100 --json id,key | ConvertFrom-Json
+          foreach ($c in $caches) {
+            if ($c.key -ne $env:KEEP_KEY) {
+              Write-Host "消す: $($c.key)"
+              gh cache delete $c.id --repo $env:GITHUB_REPOSITORY
+            }
+          }
       # 表示ブランドAsteriaに配布名を合わせる。内部Asteria名はアップグレード互換性を保持(ADR0058)。
       - name: インストーラの名前を変える
         shell: pwsh
