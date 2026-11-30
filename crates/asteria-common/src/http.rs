@@ -11,7 +11,14 @@ use sha2::{Digest, Sha256};
 use crate::hash::hex_lower;
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+    // ureq 2 は `native-tls` の機能だけでは TLS を使わない(既定の rustls を外しているので、渡さないと
+    // 「Unknown Scheme: ... no TLS backend is configured」で HTTPS がすべて失敗する。v5.5.0 から CI の
+    // モデルの取得が落ちていた)。OS の TLS(Windows は SChannel)を渡す。
+    let builder = ureq::AgentBuilder::new().timeout(timeout);
+    match native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)).build(),
+        Err(_) => builder.build(),
+    }
 }
 
 /// URL 全体を取得し、HTTP 200 と最大バイト数上限を検証する。
@@ -165,4 +172,32 @@ pub fn download_verified(
     }
     fs::rename(&partial, dest)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    /// HTTPS の要求で「TLS がない」とならないこと(TLS を話さない手元の相手なので、失敗は握手の失敗になる)。
+    #[test]
+    fn https_requests_have_a_tls_backend() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = std::io::Write::write_all(&mut s, b"not tls");
+            }
+        });
+        let err = super::fetch_bytes(
+            &format!("https://127.0.0.1:{port}/x"),
+            16,
+            "asteria-test",
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(!msg.contains("no TLS backend"), "{msg}");
+        assert!(!msg.contains("Unknown Scheme"), "{msg}");
+        let _ = server.join();
+    }
 }
