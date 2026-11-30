@@ -259,3 +259,95 @@ fn learn_without_history_is_noop() {
         }],
     );
 }
+
+fn c(s: &str) -> (String, i64) {
+    (s.to_owned(), 0)
+}
+
+#[test]
+fn place_extras_fits_extras_in_window() {
+    let lattice: Vec<_> = ["a", "b", "c", "d", "e", "f"].iter().map(|s| c(s)).collect();
+    // 外の文がなければラティスのまま。
+    assert_eq!(place_extras(&lattice, vec![], 4), lattice);
+    // 外の文は窓の半分まで譲られ、窓の中に入る。
+    let out = place_extras(&lattice, vec![c("x"), c("y"), c("z")], 4);
+    let s: Vec<&str> = out.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(s, ["a", "b", "x", "y", "z", "c", "d", "e", "f"]);
+    // 窓が広ければラティスの全部の後ろ。
+    let out = place_extras(&lattice, vec![c("x")], usize::MAX);
+    assert_eq!(out.last().unwrap().0, "x");
+}
+
+/// 先頭の `window` 件だけを採点し、残りを最下位にする採点器(MultiModelScorer の `lattice_cap` と同じ)。
+struct Windowed {
+    best: &'static str,
+    window: usize,
+}
+
+impl Scorer for Windowed {
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        Some(
+            request
+                .candidates
+                .iter()
+                .enumerate()
+                .map(|(i, c)| match (i < self.window, c == self.best) {
+                    (false, _) => -100.0,
+                    (true, true) => 1.0,
+                    (true, false) => 0.0,
+                })
+                .collect(),
+        )
+    }
+
+    fn score_and_generate(
+        &mut self,
+        request: &RerankRequest,
+        cancel: &CancelToken,
+    ) -> Option<GenerationResult> {
+        let scores = self.score(request, cancel)?;
+        Some(GenerationResult {
+            candidates: request.candidates.clone(),
+            is_generated: vec![false; scores.len()],
+            scores,
+            includes_llm: true,
+            pure_lm_ranking: true,
+        })
+    }
+
+    fn scored_window(&self) -> Option<usize> {
+        Some(self.window)
+    }
+}
+
+#[test]
+fn extra_sentence_is_scored_even_when_window_is_small() {
+    let mut e = Engine::new(
+        dict(),
+        Some(Box::new(Windowed {
+            best: "共は天気",
+            window: 2,
+        })),
+        ScoreWeights::default(),
+        DEFAULT_K,
+    );
+    let mut request = req("キョウハテンキ");
+    request.extra = vec![SentenceCandidate {
+        segments: vec![(4, "共は".into()), (3, "天気".into())],
+    }];
+    let r = e.choose(&request, &no_cancel());
+    assert_eq!(r.choices[0].surface(), "共は天気");
+    assert_eq!(r.choices[0].source, Source::Extra);
+}
+
+#[test]
+fn symbols_follow_reading_width() {
+    assert_eq!(
+        symbols_like_reading("神奈川大会(リポーター", "カナガワタイカイ（リポーター"),
+        "神奈川大会（リポーター"
+    );
+    // 読みが半角なら半角のまま。英数字は変えない。
+    assert_eq!(symbols_like_reading("(A)", "(A)"), "(A)");
+    assert_eq!(symbols_like_reading("200m", "２００メートル"), "200m");
+    assert_eq!(symbols_like_reading("今日は", "キョウハ"), "今日は");
+}

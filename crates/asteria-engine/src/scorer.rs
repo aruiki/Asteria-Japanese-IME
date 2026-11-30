@@ -134,6 +134,10 @@ impl Scorer for HistoryScorer {
         self.inner.score(request, cancel)
     }
 
+    fn scored_window(&self) -> Option<usize> {
+        self.inner.scored_window()
+    }
+
     fn score_and_generate(
         &mut self,
         request: &RerankRequest,

@@ -571,6 +571,10 @@ impl Scorer for MultiModelScorer {
     ) -> Option<GenerationResult> {
         self.score_impl(request, true, cancel)
     }
+
+    fn scored_window(&self) -> Option<usize> {
+        Some(self.tier.params().k.clamp(4, MAX_CANDS))
+    }
 }
 
 impl MultiModelScorer {
@@ -582,6 +586,7 @@ impl MultiModelScorer {
     ) -> Option<GenerationResult> {
         let start = Instant::now();
         let params = self.tier.params();
+        // 呼ぶ側は `scored_window` で同じ件数を知る(外から渡す文をこの中に入れるため)。
         let lattice_cap = params.k.clamp(4, MAX_CANDS);
 
         let mut candidates: Vec<String> = request
