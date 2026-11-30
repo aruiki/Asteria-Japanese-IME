@@ -266,7 +266,10 @@ fn c(s: &str) -> (String, i64) {
 
 #[test]
 fn place_extras_fits_extras_in_window() {
-    let lattice: Vec<_> = ["a", "b", "c", "d", "e", "f"].iter().map(|s| c(s)).collect();
+    let lattice: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .map(|s| c(s))
+        .collect();
     // 外の文がなければラティスのまま。
     assert_eq!(place_extras(&lattice, vec![], 4), lattice);
     // 外の文は窓の半分まで譲られ、窓の中に入る。
