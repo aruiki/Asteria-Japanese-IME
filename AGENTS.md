@@ -26,10 +26,14 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 2. `main` から枝を切る(`git switch -c <種類>/<名前> origin/main`)。1 つの PR は 1 つの目的に絞る。
 3. Mozc 版の変更は、Mozc の作業ツリー(`docs/DEVELOPMENT.md` の「Mozc 版」)で書いてビルドし、評価してから、
    `mozc/tools/make_patches.sh` でパッチを作り直してコミットする。パッチを手で編集しない。
+   作業ツリーは `mozc/tools/setup_mozc_tree.ps1`(PowerShell から実行する。キャッシュ `D:/bazel-disk-cache-local` で
+   差分だけなら数分)。**PR では CI の MSI は作らない**(2026-11-30 の利用者指示)。Mozc 版の変更は、ローカルのビルドと
+   CI と同じ「テストする」の一覧の結果を PR 本文に貼る。
 4. 確かめる(下の「確かめ方」)。数値が変わる変更は、**PR 本文に前後の比較を貼る**(REQ-14-2)。
 5. 設計・配布方針が変わる判断は ADR に理由を書く。通常の不具合修正や検証の追記に新しい ADR は不要。測定結果と失敗原票への参照は verification にまとめ、カード・ADR・HANDOFF ではリンクする。
 6. PR は `.github/pull_request_template.md` に沿い、変更に該当する確認だけを記載する。コミットは Conventional Commits、本文に関係する REQ ID。
-7. CI が緑ならマージする(マージコミット。下の「はまりどころ」)。カードを `docs/tasks/done/` に移し、
+7. PR のチェック(Rust など)が緑で、Mozc 版の変更ならローカルのビルドとテストが通っていればマージする(マージコミット。
+   下の「はまりどころ」)。CI の MSI(「Mozc (Windows)」)は main に入った後に走る。落ちたらすぐ直す。カードを `docs/tasks/done/` に移し、
    `docs/HANDOFF.md` の現在の状況を更新する。過去の作業中段落を積み重ねない。
 8. 通常のリリースは Actions の「Mozc (Windows)」を main で手動実行する(版は自動で上がる。`docs/DEVELOPMENT.md`)。
    検証済みMSIの再利用は ADR0044 の全条件を満たす場合だけ許可する。CIの省略やMSIの改変はしない。
@@ -91,7 +95,7 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
   squash は積み重ねた PR で衝突を起こすので、マージコミットを使う。
 - **CI を待たずにマージした(#125)**: `gh pr checks` は、push の直後はチェックがまだ 1 つも出ていない
   (「no checks reported」)。「pending がない」だけを見て待つと、CI が始まる前にマージしてしまう。チェックが
-  出そろい(Asteria64.msi を含む)、pending が 0、fail が 0 であることを確かめてからマージする。
+  出そろい、pending が 0、fail が 0 であることを確かめてからマージする(Asteria64.msi は PR では走らない)。
 - **MSI の版**: リリースごとに `version.bzl` の BUILD を上げている(カード 22、35)。同じ版の MSI を上書きしても
   ファイルは入れ替わらない。Mozc の `mozc_version.py` は `BUILD = <数>` の数しか読まない(足し算は無視される)。
   CI のログで書き換えが成功していても、**出来上がった MSI の ProductVersion で確かめる**(beta.5 で見落とした)。
