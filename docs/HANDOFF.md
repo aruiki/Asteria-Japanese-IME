@@ -11,12 +11,15 @@ v5.5.x(Rust で IME 全体を作り直した版)は Windows との相性の不�
   前と完全に同じ。[記録](verification/engine-ffi-parity-20261130.md)
 - #261(マージ済み): ureq の HTTPS に TLS の実装を明示(Mozc の CI のモデル取得が「no TLS backend」で落ちていた)。
 - **main の Mozc 版は v5.5.0 で v5.1〜5.2 ごろに戻っていた**(#262 の [点検](verification/patch-0002-audit-20261130.md))。
-  #263 で `mozc/`・`training/`・`eval/imebench/`・Mozc の CI を v5.4.0 に戻した。CI の MSI はビルド・テスト・
+  #263(マージ済み)で `mozc/`・`training/`・`eval/imebench/`・Mozc の CI を v5.4.0 に戻した。CI の MSI はビルド・テスト・
   installer_smoke まで成功(v5.5.0 以降で初めて)。
-- #264: PR でも Bazel の結果を保存し、Rust のキャッシュは main だけで保存する(PR の MSI が毎回 1 時間半かかっていた)。
-  #263 の上に積んである。#263 のマージ前に base を main に変える。
+- **開発はローカルのビルドで回す**(利用者の指示)。CI の MSI は 1 回 1 時間半(ビルド 58 分・テスト 14 分)、
+  ローカルは `setup_mozc_tree.ps1` で同じビルドが 3 分、CI と同じテスト 26 件が 3 分。#264 で MSI を PR では作らず、
+  main に入った後と手での実行だけにした。木は `D:\dev\mz-v540`、変換器の保存は `D:\dev\bins\v540`。
+- #266(段 2b): ローマ字のキーの評価セット。打ち間違い 1 か所で今のエンジンは 0.7%(打ち間違いなしは 98.6%)。
+  [記録](verification/romaji-eval-baseline-20261130.md)
 - 次: 段 0a(asteria-downloads の v5.5.x と README を Mozc 版に合わせる。**外に見える操作なので利用者に確認する**)、
-  0c(戻した MSI で基準値)、2b(ローマ字の評価セット)、2(Mozc の `LmRewriter` から DLL を呼ぶ。既定はオフ)。
+  0c(v540 の変換器で基準値。ローマ字のセットも Mozc 版で測る)、2(Mozc の `LmRewriter` から DLL を呼ぶ。既定はオフ)。
   次の Mozc 版のリリースは `mozc/VERSION` を 5.6.0 以上にする。
 - 名前の統一(kotori → asteria)は、v5.4.0 のパッチの上で `make_patches.sh` を使って別の PR で行う。
 
