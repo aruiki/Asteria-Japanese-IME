@@ -10,15 +10,17 @@ use sha2::{Digest, Sha256};
 
 use crate::hash::hex_lower;
 
-fn agent(timeout: Duration) -> ureq::Agent {
+fn agent(timeout: Duration) -> Result<ureq::Agent> {
     // ureq 2 は `native-tls` の機能だけでは TLS を使わない(既定の rustls を外しているので、渡さないと
     // 「Unknown Scheme: ... no TLS backend is configured」で HTTPS がすべて失敗する。v5.5.0 から CI の
-    // モデルの取得が落ちていた)。OS の TLS(Windows は SChannel)を渡す。
-    let builder = ureq::AgentBuilder::new().timeout(timeout);
-    match native_tls::TlsConnector::new() {
-        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)).build(),
-        Err(_) => builder.build(),
-    }
+    // モデルの取得が落ちていた)。OS の TLS(Windows は SChannel)を渡す。用意できなければ、TLS なしで
+    // 続けて分かりにくい失敗にせず、その理由で失敗する。
+    let tls = native_tls::TlsConnector::new()
+        .context("HTTPS に使う OS の TLS(Windows は SChannel)を用意できない")?;
+    Ok(ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .tls_connector(std::sync::Arc::new(tls))
+        .build())
 }
 
 /// URL 全体を取得し、HTTP 200 と最大バイト数上限を検証する。
@@ -31,7 +33,7 @@ pub fn fetch_bytes(
     if !url.starts_with("https://") {
         bail!("公式 HTTPS URL が必要です: {url}");
     }
-    let resp = agent(timeout)
+    let resp = agent(timeout)?
         .get(url)
         .set("User-Agent", user_agent)
         .call()
@@ -66,7 +68,7 @@ pub fn fetch_range(
     let end = offset + (length as u64) - 1;
     let range_hdr = format!("bytes={offset}-{end}");
     let expected_cr = format!("bytes {offset}-{end}/{expected_total_size}");
-    let resp = agent(timeout)
+    let resp = agent(timeout)?
         .get(url)
         .set("Range", &range_hdr)
         .set("Accept-Encoding", "identity")
@@ -116,7 +118,7 @@ pub fn download_verified(
         let _ = fs::remove_file(&partial);
     }
 
-    let resp = agent(timeout)
+    let resp = agent(timeout)?
         .get(url)
         .set("User-Agent", user_agent)
         .call()
