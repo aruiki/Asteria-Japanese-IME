@@ -1,0 +1,343 @@
+//! 読みと前後の文から最良の文を選ぶ(docs/adr/0093)。
+//!
+//! 評価の道具(`asteria-ime-eval`)と製品の DLL(`asteria-engine-ffi`)が同じ手順を使うための crate。
+//! 手順は次のとおりで、docs/verification/engine-vs-ai-20261130.md の数値(heldout 296/300、ajimee 191/200)を
+//! 出したものと同じ。
+//!
+//! 1. 読みのラティスから文の候補を作る(`generate_multi_boundary_sentences`、上位 `max(10, k)` 件)。
+//! 2. 上位 `k` 件(と外から渡された文の候補)を AI で採点し、生成した候補も加えて並べ替える
+//!    ([`rank_surfaces`])。採点器は [`open_scorer`] で開き、文脈の学習([`HistoryScorer`])を重ねる。
+//! 3. 残りの候補はラティスの順のまま後ろに付ける。
+//!
+//! 打ったキーの並び([`KeyStroke`])は受け取るだけで、まだ使わない(ADR 0093 の段 2c で読みの候補を作るのに使う)。
+//! 受け渡しの形を先に決めておき、段 2c で Mozc を作り直さずに済むようにする。
+
+mod scorer;
+mod worker;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use asteria_dict::Dictionary;
+use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
+use asteria_learn::{cues_of, ContextHistory, LearnSegmentRequest, LearnedSentence};
+use asteria_lm::rerank::{CancelToken, RerankRequest, Scorer};
+use asteria_lm::ScoreWeights;
+use asteria_proto::ipc::InputScope;
+
+pub use scorer::{open_scorer, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN};
+pub use worker::{ChooseError, EngineHandle, EngineStatus};
+
+/// 既定で AI が採点する上位の件数(REQ-6-1 の K)。
+pub const DEFAULT_K: usize = 16;
+/// 結果に残す最小の件数(評価の Acc@10 と同じ)。
+pub const TOP: usize = 10;
+
+/// 打ったキー 1 つ。`key` はキーが生んだ文字(ローマ字の 1 文字など)、`time_ms` は打った時刻(ミリ秒、起点は任意)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyStroke {
+    pub key: String,
+    pub time_ms: u64,
+}
+
+/// 外から渡す文の候補(Mozc の文など)。`segments` は文節ごとの(読みの文字数, 表記)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentenceCandidate {
+    pub segments: Vec<(usize, String)>,
+}
+
+impl SentenceCandidate {
+    pub fn surface(&self) -> String {
+        self.segments.iter().map(|(_, s)| s.as_str()).collect()
+    }
+}
+
+/// 文を選ぶ要求。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChooseRequest {
+    /// 打ったキーの並び(段 2c まで使わない)。
+    pub keys: Vec<KeyStroke>,
+    /// 読み(ひらがなかカタカナ)。
+    pub reading: String,
+    /// カーソルの前の文(左文脈)。
+    pub left_context: String,
+    /// カーソルの後ろの文(まだ採点に使わない)。
+    pub following: String,
+    /// 外から渡す文の候補。ラティスの上位と一緒に採点する。
+    pub extra: Vec<SentenceCandidate>,
+}
+
+/// 候補の出どころ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Rust のラティス。
+    Lattice,
+    /// 外から渡された文の候補。
+    Extra,
+    /// AI が生成した文(文節の区切りはない。読み全体を 1 文節にする)。
+    Generated,
+}
+
+/// 選んだ文の候補 1 つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// 文節ごとの(読みの文字数, 表記)。
+    pub segments: Vec<(usize, String)>,
+    /// この文の読み(カタカナ)。今は常に要求の読み。段 2c で打ち間違いを直した読みになりうる。
+    pub reading: String,
+    pub source: Source,
+}
+
+impl Choice {
+    pub fn surface(&self) -> String {
+        self.segments.iter().map(|(_, s)| s.as_str()).collect()
+    }
+}
+
+/// AI で並べ替えられたか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiOutcome {
+    /// 採点して並べ替えた。
+    Ranked,
+    /// 採点器がない(AI なし)。ラティスの順。
+    NoScorer,
+    /// 採点できなかった(打ち切り・失敗)。ラティスの順。
+    Failed,
+}
+
+/// 文を選んだ結果。`choices` は良い順。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChooseResult {
+    pub choices: Vec<Choice>,
+    pub ai: AiOutcome,
+}
+
+/// 学習に渡す 1 文節。`first` は変換したときの第 1 候補、`chosen` は利用者が確定した表記。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearnSegment {
+    pub reading: String,
+    pub chosen: String,
+    pub first: String,
+}
+
+/// ひらがなをカタカナにする(それ以外はそのまま)。
+pub fn hira_to_kata(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// 候補(表記とラティスのコスト、コストの昇順)を AI で採点し、生成した候補も含めて並べ替える。
+///
+/// 評価で測った手順そのもの(もとは `asteria-ime-eval` の `Rerank::reorder_surfaces`)。生成した候補と
+/// ラティスの外の候補のコストは、先頭の候補のコストにする。採点できなければ `None`。
+pub fn rank_surfaces(
+    scorer: &mut dyn Scorer,
+    weights: &ScoreWeights,
+    left_context: &str,
+    reading_kata: &str,
+    candidates: &[(String, i64)],
+    cancel: &CancelToken,
+) -> Option<Vec<(String, i64)>> {
+    let request = RerankRequest {
+        left_context: left_context.to_owned(),
+        reading: reading_kata.to_owned(),
+        candidates: candidates.iter().map(|(s, _)| s.clone()).collect(),
+    };
+    let gen = scorer.score_and_generate(&request, cancel)?;
+    if gen.scores.len() != gen.candidates.len() {
+        return None;
+    }
+    let base_cost = candidates.first().map_or(0, |c| c.1);
+    let mut order: Vec<usize> = (0..gen.candidates.len()).collect();
+    if gen.includes_llm || gen.pure_lm_ranking {
+        order.sort_by(|&a, &b| gen.scores[b].total_cmp(&gen.scores[a]));
+    } else {
+        let costs: Vec<i64> = (0..gen.candidates.len())
+            .map(|i| candidates.get(i).map_or(base_cost, |c| c.1))
+            .collect();
+        order = weights.order(&gen.scores, &costs)?;
+    }
+    Some(
+        order
+            .into_iter()
+            .map(|i| {
+                let cost = candidates.get(i).map_or(base_cost, |c| c.1);
+                (gen.candidates[i].clone(), cost)
+            })
+            .collect(),
+    )
+}
+
+/// 表記と、その文節・出どころ。
+type Known = (String, Vec<(usize, String)>, Source);
+
+/// 文を選ぶもの。採点器はスレッドをまたげないことがあるので、別のスレッドから使うときは
+/// [`EngineHandle`] に入れる。
+pub struct Engine {
+    dict: Arc<Dictionary>,
+    scorer: Option<Box<dyn Scorer>>,
+    weights: ScoreWeights,
+    k: usize,
+    user_history: Option<Arc<ContextHistory>>,
+}
+
+impl Engine {
+    /// `scorer` が `None` なら AI なし(ラティスの順)。
+    pub fn new(
+        dict: Arc<Dictionary>,
+        scorer: Option<Box<dyn Scorer>>,
+        weights: ScoreWeights,
+        k: usize,
+    ) -> Self {
+        Self {
+            dict,
+            scorer,
+            weights,
+            k,
+            user_history: None,
+        }
+    }
+
+    /// 利用者の文脈の学習。採点器の [`HistoryScorer`] に同じものを渡しておくと、学習が次の選択に効く。
+    #[must_use]
+    pub fn with_user_history(mut self, history: Arc<ContextHistory>) -> Self {
+        self.user_history = Some(history);
+        self
+    }
+
+    pub fn has_scorer(&self) -> bool {
+        self.scorer.is_some()
+    }
+
+    /// 読みと前後の文から文の候補を良い順に返す。
+    pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
+        let reading = hira_to_kata(&req.reading);
+        let reading_len = reading.chars().count();
+        let mut lattice = Lattice::new(Config::default());
+        lattice.set_reading(&self.dict, &reading);
+        // AI なしは上位 10 件だけ(評価の `evaluate_item` と同じ件数。件数で境界の違う文の混ざり方が変わる)。
+        let n = if self.scorer.is_some() {
+            TOP.max(self.k)
+        } else {
+            TOP
+        };
+        let hyps = generate_multi_boundary_sentences(&lattice, &self.dict, n);
+
+        // 表記 → (文節, 出どころ)。同じ表記は先に出たものを使う(ラティスが先)。
+        let mut known: Vec<Known> = Vec::new();
+        let mut lattice_cands: Vec<(String, i64)> = Vec::with_capacity(hyps.len());
+        for h in hyps {
+            let surface = h.surface();
+            if known.iter().any(|(s, _, _)| *s == surface) {
+                continue;
+            }
+            known.push((surface.clone(), h.segments, Source::Lattice));
+            lattice_cands.push((surface, h.cost));
+        }
+        let head_len = if self.scorer.is_some() {
+            self.k.min(lattice_cands.len())
+        } else {
+            0
+        };
+        let mut head: Vec<(String, i64)> = lattice_cands[..head_len].to_vec();
+        let tail: Vec<(String, i64)> = lattice_cands[head_len..].to_vec();
+        let base_cost = lattice_cands.first().map_or(0, |c| c.1);
+        for e in &req.extra {
+            let surface = e.surface();
+            if surface.is_empty() || known.iter().any(|(s, _, _)| *s == surface) {
+                continue;
+            }
+            known.push((surface.clone(), e.segments.clone(), Source::Extra));
+            head.push((surface, base_cost));
+        }
+
+        let (ranked, ai) = match self.scorer.as_mut() {
+            None => (head, AiOutcome::NoScorer),
+            Some(_) if head.is_empty() => (head, AiOutcome::Failed),
+            Some(scorer) => match rank_surfaces(
+                scorer.as_mut(),
+                &self.weights,
+                &req.left_context,
+                &reading,
+                &head,
+                cancel,
+            ) {
+                Some(r) => (r, AiOutcome::Ranked),
+                None => (head, AiOutcome::Failed),
+            },
+        };
+
+        let mut choices = Vec::with_capacity(ranked.len() + tail.len());
+        for (surface, _) in ranked.into_iter().chain(tail) {
+            if choices.iter().any(|c: &Choice| c.surface() == surface) {
+                continue;
+            }
+            let (segments, source) = match known.iter().find(|(s, _, _)| *s == surface) {
+                Some((_, segs, src)) => (segs.clone(), *src),
+                None => (vec![(reading_len, surface)], Source::Generated),
+            };
+            choices.push(Choice {
+                segments,
+                reading: reading.clone(),
+                source,
+            });
+        }
+        ChooseResult { choices, ai }
+    }
+
+    /// 確定した結果を文脈の学習へ渡す(asteria-server の確定の学習と同じ手順、docs/adr/0082)。
+    /// 選び直した文節がなければ何もしない。学習がなければ何もしない。
+    pub fn learn(&self, reading: &str, left_context: &str, segments: &[LearnSegment]) {
+        let Some(history) = &self.user_history else {
+            return;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let mut cues = cues_of(left_context, 2);
+        for s in segments {
+            for cue in cues_of(&s.chosen, 2) {
+                if !cues.contains(&cue) {
+                    cues.push(cue);
+                }
+            }
+        }
+        let mut changed_any = false;
+        for s in segments {
+            if s.chosen != s.first {
+                changed_any = true;
+                history.learn_checked(LearnSegmentRequest {
+                    scope: InputScope::Default,
+                    incognito: false,
+                    reading: &s.reading,
+                    chosen: &s.chosen,
+                    rejected: &s.first,
+                    cues: &cues,
+                    now,
+                });
+            }
+        }
+        if changed_any {
+            let sent = LearnedSentence {
+                keys: segments.iter().map(|s| s.reading.clone()).collect(),
+                values: segments.iter().map(|s| s.chosen.clone()).collect(),
+            };
+            history.learn_sentence_checked(
+                InputScope::Default,
+                false,
+                &hira_to_kata(reading),
+                left_context,
+                &sent,
+                now,
+            );
+            let _ = history.save();
+        }
+    }
+}

@@ -94,36 +94,15 @@ impl<S: Scorer> Reorder for Rerank<S> {
         item: &Item,
         candidates: &[(String, i64)],
     ) -> Option<Vec<(String, i64)>> {
-        let request = RerankRequest {
-            left_context: item.context_text.clone(),
-            reading: item.input.clone(),
-            candidates: candidates.iter().map(|(s, _)| s.clone()).collect(),
-        };
+        // 製品の DLL と同じ手順(asteria-engine、docs/adr/0093)。
         let generation = Generation::new();
-        let gen = self
-            .scorer
-            .score_and_generate(&request, &generation.token(generation.current()))?;
-        if gen.scores.len() != gen.candidates.len() {
-            return None;
-        }
-        let base_cost = candidates.first().map_or(0, |c| c.1);
-        let mut order: Vec<usize> = (0..gen.candidates.len()).collect();
-        if gen.includes_llm || gen.pure_lm_ranking {
-            order.sort_by(|&a, &b| gen.scores[b].total_cmp(&gen.scores[a]));
-        } else {
-            let costs: Vec<i64> = (0..gen.candidates.len())
-                .map(|i| candidates.get(i).map_or(base_cost, |c| c.1))
-                .collect();
-            order = self.weights.order(&gen.scores, &costs)?;
-        }
-        Some(
-            order
-                .into_iter()
-                .map(|i| {
-                    let cost = candidates.get(i).map_or(base_cost, |c| c.1);
-                    (gen.candidates[i].clone(), cost)
-                })
-                .collect(),
+        asteria_engine::rank_surfaces(
+            &mut self.scorer,
+            &self.weights,
+            &item.context_text,
+            &item.input,
+            candidates,
+            &generation.token(generation.current()),
         )
     }
 }
@@ -187,6 +166,11 @@ pub fn evaluate_item<'r>(
         }
     }
     let top: Vec<String> = cands.into_iter().take(TOP).map(|(s, _)| s).collect();
+    (score_item(item, top), failed)
+}
+
+/// 上位の候補を正解と比べる。
+fn score_item(item: &Item, top: Vec<String>) -> ItemResult {
     let rank = top
         .iter()
         .position(|t| item.expected_output.contains(t))
@@ -198,7 +182,7 @@ pub fn evaluate_item<'r>(
         .map(|e| (edit_distance(first, e), e.chars().count()))
         .min()
         .unwrap_or((0, 0));
-    let result = ItemResult {
+    ItemResult {
         index: item.index.clone(),
         input: item.input.clone(),
         expected: item.expected_output.clone(),
@@ -206,8 +190,7 @@ pub fn evaluate_item<'r>(
         rank,
         edits,
         chars,
-    };
-    (result, failed)
+    }
 }
 
 /// 評価セットを一括で実行する。`rerank` は並べ替えと、並べ替える上位の件数。
@@ -225,6 +208,34 @@ pub fn evaluate<'r>(
         lm_failures += usize::from(failed);
         results.push(result);
     }
+    make_report(name, results, lm_failures)
+}
+
+/// 評価セットを製品と同じ手順(asteria-engine の `Engine::choose`)で一括で実行する。
+pub fn evaluate_engine(engine: &mut asteria_engine::Engine, name: &str, items: &[Item]) -> Report {
+    let mut lm_failures = 0;
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        let request = asteria_engine::ChooseRequest {
+            reading: item.input.clone(),
+            left_context: item.context_text.clone(),
+            ..asteria_engine::ChooseRequest::default()
+        };
+        let generation = Generation::new();
+        let r = engine.choose(&request, &generation.token(generation.current()));
+        lm_failures += usize::from(r.ai == asteria_engine::AiOutcome::Failed);
+        let top: Vec<String> = r
+            .choices
+            .iter()
+            .take(TOP)
+            .map(asteria_engine::Choice::surface)
+            .collect();
+        results.push(score_item(item, top));
+    }
+    make_report(name, results, lm_failures)
+}
+
+fn make_report(name: &str, results: Vec<ItemResult>, lm_failures: usize) -> Report {
     let n = results.len().max(1) as f64;
     let hits = |k: usize| {
         results
