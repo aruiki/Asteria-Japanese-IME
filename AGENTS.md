@@ -12,7 +12,11 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 - 製品は **Mozc をベースにした Windows の IME**(docs/adr/0012)。google/mozc をコミットで固定して取得し、
   `mozc/patches/` のパッチで AI の変換(zenz-v2.5 の生成・採点、TinySwallow-1.5B の採点、入力中の予測)と
   設定画面、インストーラを加える。配布は GitHub Releases の `Asteria64.msi`。
-- `crates/`・`frontends/`・`justfile` の Rust のエンジンと自前の TSF TIP は **旧 Rust 版**。評価の基準として残すが、
+- Rust(`crates/`)の役目は **AI で文を選び直すエンジンの DLL と評価の道具**(docs/adr/0093)。Mozc の `LmRewriter` が
+  `asteria_engine.dll` を呼ぶ形に進めている(段 0〜4、`asteria-engine`・`asteria-engine-ffi`)。精度の伸びはこの選び直しの
+  層から来ている(docs/verification/engine-vs-ai-20261130.md)。
+- Rust の TSF TIP・候補の窓・`asteria-server`・設定アプリ(`asteria-tip-win`・`asteria-renderer`・`asteria-config` など)は
+  **凍結**。v5.5.x で製品をこれらに置き換えたが、Windows との相性の不具合が続いたので Mozc の殻に戻す(ADR 0093)。
   機能は足さない(CI が緑のままであればよい)。
 - 目標は「高品質版 Google 日本語入力」(docs/adr/0014)。利用者の2026-10-12指示により、内部の変換精度と実入力上の失敗発見を優先する。精度(Standard で
   AJIMEE-Bench 90% 以上)を保ち、万単位の入力シナリオで回帰・待ち時間・使い勝手も確かめる(docs/adr/0024〜0029)。
@@ -100,10 +104,22 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
   ファイルは入れ替わらない。Mozc の `mozc_version.py` は `BUILD = <数>` の数しか読まない(足し算は無視される)。
   CI のログで書き換えが成功していても、**出来上がった MSI の ProductVersion で確かめる**(beta.5 で見落とした)。
 - **内蔵 GPU は既定では AI に使わない**: 専用 GPU(VRAM 3 GiB 以上)だけを使う(docs/adr/0024)。設定「内蔵 GPU で AI を動かす(試験的)」がオンで専用 GPU がないときだけ、内蔵 GPU に zenz を載せ、品質や時間の上限は GPU のない PC と同じにする(docs/adr/0078)。
+- **v5.5.0 で Mozc 版が古い状態に戻っていた(2026-11-30 に発見)**: Rust 版への置き換えのコミットで、`mozc/patches/` が
+  v5.1〜5.2 ごろの中身に、`mozc/tools/`・`training/`・`eval/imebench/` の一部が消えていた。新しいコードは 1 行もない
+  (docs/verification/patch-0002-audit-20261130.md)。v5.4.0 に戻した(#263)。大きな置き換えの後は、**最後に公開した版との
+  差を、パッチ・道具・`.github/workflows/` の全部で**比べる。`mozc-windows.yml` だけ戻して導入の確認のワークフローを
+  戻し忘れ、MSI の CI(1 時間半)をもう 1 回走らせた。
+- **PR の MSI のビルドは、Bazel の保存がないと 1 時間半かかる**: PR ごとの Rust のキャッシュが 10 GB の上限を埋めて、
+  Bazel の保存(2.7 GB)を押し出していた。Rust の保存は main だけ、Bazel は PR でも保存する(#264)。CI を待つ間は
+  別の作業を進める。
+- **次のリリースの版**: v5.5.0〜5.5.2 のタグ(Rust 版)があるので、Mozc 版を出すときは `mozc/VERSION` を 5.6.0 以上にする。
+- **この PC の Rust**: 既定のツールチェーン(gnu)は `dlltool` がなく llama.cpp でリンクが落ちる。
+  `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` を使い、CMake は VS Build Tools のもの(`Common7/IDE/CommonExtensions/
+  Microsoft/CMake/CMake/bin`)を PATH に足す。worktree では `git submodule update --init third_party/llama.cpp`。
 - 旧 Rust 版の CI でだけ落ちるテスト、CRLF、UNIX ソケットのパス長などは `docs/HANDOFF_HISTORY_20261012.md` の「はまりどころ」。
 
 ## コーディング規約
 
 - Mozc のパッチ(C++): Mozc の書き方に合わせる(Google C++ スタイル、`absl`、`// Asteria:` で始まるコメントで
   Asteria の変更だと分かるようにする)。コメントと文書は日本語。
-- 旧 Rust 版: edition 2021、MSRV 1.80、`rustfmt`、`clippy -D warnings`、`unsafe` は FFI 境界だけ(`// SAFETY:`)。
+- Rust: edition 2021、MSRV 1.80、`rustfmt`、`clippy -D warnings`、`unsafe` は FFI 境界だけ(`// SAFETY:`)。

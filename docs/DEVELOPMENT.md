@@ -1,7 +1,9 @@
 # 開発の手引き
 
 環境の作り方、毎日使うコマンド、PR とリリースの出し方。規約は `AGENTS.md`、現状は `docs/HANDOFF.md`。
-**今の製品は Mozc 版**(1 章)。2 章以降は旧 Rust 版(`crates/`、`frontends/`)。
+**今の製品は Mozc 版**(1 章)。2 章以降は Rust(`crates/`)。Rust の役目は、Mozc から呼ぶエンジンの DLL
+(`asteria-engine`・`asteria-engine-ffi`)と評価(`asteria-ime-eval`)。Rust の TIP・候補の窓・サーバー(`frontends/`、
+`asteria-tip-win` など)は凍結(docs/adr/0093)。
 
 ## 1. Mozc 版(現在の製品)
 
@@ -103,7 +105,7 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 - `~/asteria-dev/`: 評価用のモデル(`models/`)、llama.cpp の公式ビルド(`tools/`)、変換用の Python 環境。
   中身は同じフォルダの README。
 
-## 2. 旧 Rust 版: 環境を作る
+## 2. Rust: 環境を作る
 
 ### Windows(IME を実際に動かすならこちら)
 
@@ -112,6 +114,9 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 3. Rust: <https://rustup.rs>。`rust-toolchain.toml` があるので、リポジトリで `cargo` を動かすと
    必要な版が入る。MSRV の確認用に `rustup toolchain install 1.80`。x86 の TIP を作るなら
    `rustup target add i686-pc-windows-msvc`。
+   Windows では **MSVC のツールチェーン**を使う(`RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc`)。gnu では
+   llama.cpp のリンクで `dlltool` が見つからず落ちる。`cmake` が PATH にないときは VS Build Tools の
+   `Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin` を足す。
 4. just: `cargo install just`(または `winget install Casey.Just`)。
 5. 取得:
 
@@ -127,7 +132,7 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 Rust・just・CMake・C/C++ コンパイラ(gcc か clang)・git があればよい。Windows のコードの確認には
 6 章を使う。
 
-## 3. 旧 Rust 版: 毎日使うコマンド
+## 3. Rust: 毎日使うコマンド
 
 | コマンド | 中身 |
 | --- | --- |
@@ -145,17 +150,21 @@ Rust・just・CMake・C/C++ コンパイラ(gcc か clang)・git があればよ
 
 1つのクレートだけ試すときは `cargo test -p asteria-session` のようにする。
 
+AI の選び直しの精度は `cargo run --release -p asteria-ime-eval -- run ...`(中身は `asteria-engine` の `Engine::choose`。
+Mozc から DLL で呼ぶものと同じ)。基準値と測り方は docs/verification/engine-vs-ai-20261130.md と
+engine-ffi-parity-20261130.md。
+
 ## 4. 作業の流れ
 
-作業順序・記録・PR・統合の規約は [AGENTS.md](../AGENTS.md) を参照する。この手引きには環境と実行コマンドを置き、同じ手順を重複管理しない。現行Mozc版の確認は1.3、旧Rust版の確認は3章を使う。
+作業順序・記録・PR・統合の規約は [AGENTS.md](../AGENTS.md) を参照する。この手引きには環境と実行コマンドを置き、同じ手順を重複管理しない。現行Mozc版の確認は1.3、Rustの確認は3章を使う。
 
-## 5. 旧 Rust 版: Windows で IME を動かして試す
+## 5. 凍結した Rust の TIP: Windows で IME を動かして試す
 
 `frontends/windows/README.md` を見る。サーバーのログを見たいときは、IME を使う前に
 `target\release\asteria-server.exe --dict target\asteria\system.dict` を手で起動しておく
 (TIP は既存のサーバーにつなぐ)。
 
-## 6. 旧 Rust 版: Linux で Windows のコードを確かめる
+## 6. Rust: Linux で Windows のコードを確かめる
 
 - Rust の Windows 向けコード: `ASTERIA_LM_NO_NATIVE=1 cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings`
   (`rustup target add x86_64-pc-windows-gnu` が要る。`just check` が実行する)。
