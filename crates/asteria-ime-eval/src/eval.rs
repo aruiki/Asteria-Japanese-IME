@@ -20,6 +20,51 @@ pub struct Item {
     pub input: String,
     /// 許容する変換結果。
     pub expected_output: Vec<String>,
+    /// 打ったキー(ローマ字)。あれば `input` の代わりに、これを製品と同じ表(Composer)で読みにして変換する。
+    /// `input` は意図した読みのまま残す(打ち間違いのセットでは、打ったキーの読みと違う)。
+    #[serde(default)]
+    pub romaji: Option<String>,
+}
+
+/// 打鍵の間隔(ミリ秒)。キーの並びの時刻を作るのに使う(段 2c まで変換には効かない)。
+const KEY_INTERVAL_MS: u64 = 120;
+
+impl Item {
+    /// 変換に渡す読み(カタカナ)と打ったキー。`romaji` がなければ `input` をそのまま読みにする。
+    pub fn typed(&self) -> (String, Vec<asteria_engine::KeyStroke>) {
+        let Some(romaji) = &self.romaji else {
+            return (hira_to_kata(&self.input), Vec::new());
+        };
+        let mut composer = asteria_composer::Composer::default();
+        let mut keys = Vec::new();
+        for (i, k) in romaji.chars().enumerate() {
+            composer.push(k);
+            keys.push(asteria_engine::KeyStroke {
+                key: k.to_string(),
+                time_ms: i as u64 * KEY_INTERVAL_MS,
+            });
+        }
+        composer.flush();
+        // 記号は Mozc の既定(全角の句読点)に合わせる。製品では読みを作るのは Mozc(ADR 0093 の段 2)。
+        let reading = composer
+            .reading()
+            .chars()
+            .map(|c| match c {
+                '?' => '？',
+                '!' => '！',
+                ',' => '、',
+                '.' => '。',
+                _ => c,
+            })
+            .collect::<String>();
+        (hira_to_kata(&reading), keys)
+    }
+
+    /// 打ったキーの読みが、意図した読み(`input`)と違うか。打ち間違いのない問題でこれが真なら、
+    /// ローマ字の作り方か表の誤り。
+    pub fn reading_differs(&self) -> bool {
+        self.romaji.is_some() && self.typed().0 != hira_to_kata(&self.input)
+    }
 }
 
 /// 1問の結果。
@@ -48,6 +93,8 @@ pub struct Report {
     pub cer: f64,
     /// LM で採点できず、ラティスの順のままにした問題の数。
     pub lm_failures: usize,
+    /// 打ったキー(`romaji`)の読みが、意図した読みと違う問題の数。
+    pub reading_differs: usize,
     pub results: Vec<ItemResult>,
 }
 
@@ -143,7 +190,7 @@ pub fn evaluate_item<'r>(
     rerank: Option<(&mut (dyn Reorder + 'r), usize)>,
 ) -> (ItemResult, bool) {
     let mut lattice = Lattice::new(Config::default());
-    let reading_kata = hira_to_kata(&item.input);
+    let (reading_kata, _keys) = item.typed();
     lattice.set_reading(dict, &reading_kata);
     let eval_item = Item {
         input: reading_kata,
@@ -208,7 +255,7 @@ pub fn evaluate<'r>(
         lm_failures += usize::from(failed);
         results.push(result);
     }
-    make_report(name, results, lm_failures)
+    make_report(name, items, results, lm_failures)
 }
 
 /// 評価セットを製品と同じ手順(asteria-engine の `Engine::choose`)で一括で実行する。
@@ -216,8 +263,10 @@ pub fn evaluate_engine(engine: &mut asteria_engine::Engine, name: &str, items: &
     let mut lm_failures = 0;
     let mut results = Vec::with_capacity(items.len());
     for item in items {
+        let (reading, keys) = item.typed();
         let request = asteria_engine::ChooseRequest {
-            reading: item.input.clone(),
+            keys,
+            reading,
             left_context: item.context_text.clone(),
             ..asteria_engine::ChooseRequest::default()
         };
@@ -232,10 +281,10 @@ pub fn evaluate_engine(engine: &mut asteria_engine::Engine, name: &str, items: &
             .collect();
         results.push(score_item(item, top));
     }
-    make_report(name, results, lm_failures)
+    make_report(name, items, results, lm_failures)
 }
 
-fn make_report(name: &str, results: Vec<ItemResult>, lm_failures: usize) -> Report {
+fn make_report(name: &str, items: &[Item], results: Vec<ItemResult>, lm_failures: usize) -> Report {
     let n = results.len().max(1) as f64;
     let hits = |k: usize| {
         results
@@ -256,6 +305,7 @@ fn make_report(name: &str, results: Vec<ItemResult>, lm_failures: usize) -> Repo
             edits as f64 / chars as f64
         },
         lm_failures,
+        reading_differs: items.iter().filter(|i| i.reading_differs()).count(),
         results,
     }
 }

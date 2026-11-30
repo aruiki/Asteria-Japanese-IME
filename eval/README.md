@@ -32,6 +32,7 @@ Acc@1 が最大の重みを JSON で出す。λ_lm = 1、T = 1000 に固定し�
 | Asteria の調整・回帰用: 漢数字を含む熟語・慣用句(`eval/sets/asteria-kanjinum.json`、29 問) | 評価できる | 本プロジェクトで作成。熟語の中の漢数字を算用数字にしないかを見る。2026-09-30: Mozc 89.7%(読みの誤りを直す前)、Standard 96.6% |
 | Asteria の調整用: 打ち間違い・同音語・人名と新語(`eval/sets/asteria-typo`・`homophone`・`names`、各 40 問) | 評価できる | ATOK が強いとされる所を測るために作成(`eval/sets/make_atok_sets.py`)。打ち間違いは、意図した文が正解 |
 | **Asteria の最終評価用(`eval/sets/asteria-heldout.json`、300 問)** | 評価できる | 本プロジェクトで作成(下記)。**調整に使わない** |
+| ローマ字のキー(`eval/sets/asteria-romaji-{clean,typo}-{dev,judge}-20261130.json`、dev 241 問・judge 420 問) | 評価できる(2026-11-30 作成) | かなのセットの問題を、打ったキー(`romaji`)にしたもの(`eval/sets/make_romaji_sets.py`、ADR 0093 の段 2b)。clean は打ち間違いなし(ヘボン式と訓令式を問題ごとに混ぜる)、typo は 1 問に 1 か所だけ QWERTY の隣のキー・抜け・挿入・入れ替えで打ち間違える(変換器と無関係に作る)。`input` は意図した読み、正解は元のまま。dev は daily・short-dev・homophone、judge は heldout・short-heldout から作り、**judge は調整に使わない**。`asteria-ime-eval run` は `romaji` があればそれを読みにし、`reading_differs`(打ったキーの読みが意図した読みと違う問題の数)を出す。clean は 0、typo は全問 |
 
 ### 回帰ゴールデン(`eval/sets/asteria-regression-golden.json`)
 

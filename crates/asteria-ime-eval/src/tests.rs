@@ -207,6 +207,7 @@ fn bench_requests_follow_req_6_1_conditions() {
             context_text: context,
             input: long.clone(),
             expected_output: vec![],
+            romaji: None,
         },
         // 読みが 20 文字に満たない問題は使わない。
         Item {
@@ -214,6 +215,7 @@ fn bench_requests_follow_req_6_1_conditions() {
             context_text: String::new(),
             input: "キョウハ".into(),
             expected_output: vec![],
+            romaji: None,
         },
     ];
     let reqs = requests(&dict(), &items, 3);
@@ -278,4 +280,31 @@ fn tune_finds_the_weight_that_maximizes_acc_at_1() {
     let (scored, failures) = collect(&dict(), &items, &mut lm, 2);
     assert_eq!((scored.len(), failures), (0, 2));
     assert_eq!(best(&grid(&scored)).map(|r| r.1), Some(0.0));
+}
+
+#[test]
+fn romaji_item_is_typed_through_the_composer() {
+    use crate::eval::Item;
+    let item = |romaji: &str| Item {
+        index: String::new(),
+        context_text: String::new(),
+        input: "かんぱい？".into(),
+        expected_output: vec![],
+        romaji: Some(romaji.into()),
+    };
+    let (reading, keys) = item("kanpai?").typed();
+    // 記号は Mozc の既定の全角にする。キーは 1 つずつ、時刻は打った順に増える。
+    assert_eq!(reading, "カンパイ？");
+    assert_eq!(keys.len(), 7);
+    assert!(keys.windows(2).all(|w| w[0].time_ms < w[1].time_ms));
+    assert!(!item("kanpai?").reading_differs());
+    // 打ち間違い: 読みは打ったキーのもの。意図した読み(input)とは違う。
+    assert_eq!(item("kanapi?").typed().0, "カナピ？");
+    assert!(item("kanapi?").reading_differs());
+    // romaji がなければ input をそのまま使い、キーは空。
+    let kana = Item {
+        romaji: None,
+        ..item("")
+    };
+    assert_eq!(kana.typed(), ("カンパイ？".to_string(), vec![]));
 }

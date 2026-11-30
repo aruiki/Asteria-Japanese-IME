@@ -445,6 +445,7 @@ fn run_converter_runner(args: &[String]) -> Result<()> {
                         context_text: ctx_map.get(&kata).cloned().unwrap_or_default(),
                         input: kata.clone(),
                         expected_output: Vec::new(),
+                        romaji: None,
                     };
                     if let Some(reordered) = r.reorder_surfaces(&item, &cands) {
                         if let Some((best_surf, _)) = reordered.first() {
