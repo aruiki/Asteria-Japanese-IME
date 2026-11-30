@@ -1,0 +1,511 @@
+//! `asteria_engine.dll`: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
+//!
+//! C の関数の形は `include/asteria_engine.h`。中身は [`asteria_engine::EngineHandle`] で、評価の道具と同じ手順で選ぶ。
+//! Rust 側の panic はここで止め(`catch_unwind`)、失敗の値として返す。
+#![allow(unsafe_code)]
+
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use asteria_dict::Dictionary;
+use asteria_engine::{
+    open_scorer, AiOutcome, ChooseError, ChooseRequest, ChooseResult, Engine, EngineHandle,
+    EngineStatus, KeyStroke, LearnSegment, ScorerOptions, SentenceCandidate, Source, DEFAULT_K,
+};
+use asteria_learn::ContextHistory;
+use asteria_lm::catalog::LmQuality;
+use asteria_lm::ScoreWeights;
+
+pub const ABI_VERSION: u32 = 1;
+
+pub const OK: c_int = 0;
+pub const NOT_READY: c_int = 1;
+pub const FAILED: c_int = 2;
+pub const TIMEOUT: c_int = 3;
+pub const INVALID: c_int = 4;
+
+pub const STATUS_LOADING: c_int = 0;
+pub const STATUS_READY: c_int = 1;
+pub const STATUS_FAILED: c_int = 2;
+
+/// 開いたエンジン(C には中身を見せない)。
+pub struct AsteriaEngine {
+    handle: EngineHandle,
+}
+
+struct ResultSegment {
+    reading_chars: u32,
+    surface: CString,
+}
+
+struct ResultChoice {
+    source: c_int,
+    reading: CString,
+    surface: CString,
+    segments: Vec<ResultSegment>,
+}
+
+/// 文を選んだ結果(C には中身を見せない)。
+pub struct AsteriaEngineResult {
+    ai: c_int,
+    choices: Vec<ResultChoice>,
+}
+
+#[repr(C)]
+pub struct AsteriaEngineKey {
+    pub key: *const c_char,
+    pub time_ms: u64,
+}
+
+#[repr(C)]
+pub struct AsteriaEngineSegment {
+    pub reading_chars: u32,
+    pub surface: *const c_char,
+}
+
+#[repr(C)]
+pub struct AsteriaEngineSentence {
+    pub segments: *const AsteriaEngineSegment,
+    pub segment_count: usize,
+}
+
+#[repr(C)]
+pub struct AsteriaEngineLearnSegment {
+    pub reading: *const c_char,
+    pub chosen: *const c_char,
+    pub first: *const c_char,
+}
+
+/// NUL 終端の UTF-8 を読む。NULL なら `Some("")` ではなく `None`。
+///
+/// # Safety
+/// `p` は NULL か、有効な NUL 終端の文字列を指す。
+unsafe fn opt_str<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: 呼び出し側が有効な NUL 終端の文字列を渡す(関数の約束)。
+        unsafe { CStr::from_ptr(p) }.to_str().ok()
+    }
+}
+
+/// `ptr` から `len` 個の要素を切り出す。NULL か 0 件なら空。
+///
+/// # Safety
+/// `ptr` が NULL でなければ、`len` 個の有効な `T` を指す。
+unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: 呼び出し側が len 個の有効な要素を渡す(関数の約束)。
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+fn cstring(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// 辞書・モデルを読み、エンジンを作る(専用のスレッドで呼ばれる)。
+pub fn load_engine(
+    dict_path: &Path,
+    model_dir: Option<&Path>,
+    runtime_dir: Option<&Path>,
+    tier: LmQuality,
+    gpu: bool,
+    history_path: Option<&Path>,
+    context_defaults: bool,
+) -> anyhow::Result<Engine> {
+    let dict = Arc::new(
+        Dictionary::open(dict_path)
+            .map_err(|e| anyhow::anyhow!("{} を辞書として読めない: {e}", dict_path.display()))?,
+    );
+    let user = history_path.map(|p| Arc::new(ContextHistory::open(p)));
+    let mut histories = Vec::new();
+    if let Some(u) = &user {
+        histories.push(Arc::clone(u));
+    }
+    if context_defaults {
+        let h = ContextHistory::in_memory();
+        h.load_bundled_defaults();
+        histories.push(Arc::new(h));
+    }
+    let mut engine = match model_dir {
+        Some(dir) => {
+            let (scorer, weights, _desc) = open_scorer(ScorerOptions {
+                bundle_dir: Some(dir),
+                lm_file: None,
+                runtime_dir: runtime_dir.unwrap_or(dir),
+                tier,
+                gpu,
+                dict: Some(Arc::clone(&dict)),
+                histories,
+            })?;
+            Engine::new(dict, Some(scorer), weights, DEFAULT_K)
+        }
+        None => Engine::new(dict, None, ScoreWeights::default(), DEFAULT_K),
+    };
+    if let Some(u) = user {
+        engine = engine.with_user_history(u);
+    }
+    Ok(engine)
+}
+
+fn to_result(r: ChooseResult) -> AsteriaEngineResult {
+    AsteriaEngineResult {
+        ai: match r.ai {
+            AiOutcome::Ranked => 0,
+            AiOutcome::NoScorer => 1,
+            AiOutcome::Failed => 2,
+        },
+        choices: r
+            .choices
+            .iter()
+            .map(|c| ResultChoice {
+                source: match c.source {
+                    Source::Lattice => 0,
+                    Source::Extra => 1,
+                    Source::Generated => 2,
+                },
+                reading: cstring(&c.reading),
+                surface: cstring(&c.surface()),
+                segments: c
+                    .segments
+                    .iter()
+                    .map(|(n, s)| ResultSegment {
+                        reading_chars: u32::try_from(*n).unwrap_or(u32::MAX),
+                        surface: cstring(s),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn asteria_engine_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// # Safety
+/// 文字列の引数は NULL か有効な NUL 終端の UTF-8。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_open(
+    dict_path: *const c_char,
+    model_dir: *const c_char,
+    runtime_dir: *const c_char,
+    tier: *const c_char,
+    gpu: c_int,
+    history_path: *const c_char,
+    context_defaults: c_int,
+) -> *mut AsteriaEngine {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は NULL か有効な文字列(関数の約束)。
+        let (dict, model, runtime, tier, history) = unsafe {
+            (
+                opt_str(dict_path).map(PathBuf::from),
+                opt_str(model_dir).map(PathBuf::from),
+                opt_str(runtime_dir).map(PathBuf::from),
+                LmQuality::parse(opt_str(tier).unwrap_or("standard")),
+                opt_str(history_path).map(PathBuf::from),
+            )
+        };
+        let Some(dict) = dict else {
+            return std::ptr::null_mut();
+        };
+        let defaults = context_defaults != 0;
+        let handle = EngineHandle::spawn(move || {
+            load_engine(
+                &dict,
+                model.as_deref(),
+                runtime.as_deref(),
+                tier,
+                gpu != 0,
+                history.as_deref(),
+                defaults,
+            )
+        });
+        Box::into_raw(Box::new(AsteriaEngine { handle }))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `engine` は NULL か `asteria_engine_open` が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_status(engine: *const AsteriaEngine) -> c_int {
+    if engine.is_null() {
+        return STATUS_FAILED;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: NULL でない engine は open が返した生きているもの(関数の約束)。
+        match unsafe { &*engine }.handle.status() {
+            EngineStatus::Loading => STATUS_LOADING,
+            EngineStatus::Ready => STATUS_READY,
+            EngineStatus::Failed(_) => STATUS_FAILED,
+        }
+    }))
+    .unwrap_or(STATUS_FAILED)
+}
+
+/// # Safety
+/// `engine` は open が返したもの。文字列は NULL か有効な UTF-8。`keys`・`extras` は NULL か件数分の有効な要素。
+/// `out` は書き込める場所。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_choose(
+    engine: *mut AsteriaEngine,
+    keys: *const AsteriaEngineKey,
+    key_count: usize,
+    reading: *const c_char,
+    left: *const c_char,
+    following: *const c_char,
+    extras: *const AsteriaEngineSentence,
+    extra_count: usize,
+    timeout_ms: u32,
+    out: *mut *mut AsteriaEngineResult,
+) -> c_int {
+    if engine.is_null() || out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: out は書き込める場所(関数の約束)。失敗のときも NULL にしておく。
+    unsafe { *out = std::ptr::null_mut() };
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は関数の約束どおりの有効なポインタ。
+        let request = unsafe {
+            let Some(reading) = opt_str(reading) else {
+                return INVALID;
+            };
+            let mut req = ChooseRequest {
+                reading: reading.to_owned(),
+                left_context: opt_str(left).unwrap_or("").to_owned(),
+                following: opt_str(following).unwrap_or("").to_owned(),
+                ..ChooseRequest::default()
+            };
+            for k in slice(keys, key_count) {
+                req.keys.push(KeyStroke {
+                    key: opt_str(k.key).unwrap_or("").to_owned(),
+                    time_ms: k.time_ms,
+                });
+            }
+            for e in slice(extras, extra_count) {
+                let mut segments = Vec::with_capacity(e.segment_count);
+                for s in slice(e.segments, e.segment_count) {
+                    let Some(surface) = opt_str(s.surface) else {
+                        return INVALID;
+                    };
+                    segments.push((s.reading_chars as usize, surface.to_owned()));
+                }
+                req.extra.push(SentenceCandidate { segments });
+            }
+            req
+        };
+        // SAFETY: engine は open が返した生きているもの。
+        let handle = unsafe { &(*engine).handle };
+        match handle.choose(request, Duration::from_millis(u64::from(timeout_ms))) {
+            Ok(r) => {
+                let boxed = Box::into_raw(Box::new(to_result(r)));
+                // SAFETY: out は書き込める場所。
+                unsafe { *out = boxed };
+                OK
+            }
+            Err(ChooseError::NotReady) => NOT_READY,
+            Err(ChooseError::Timeout) => TIMEOUT,
+            Err(ChooseError::Failed(_) | ChooseError::Disconnected) => FAILED,
+        }
+    }))
+    .unwrap_or(FAILED)
+}
+
+/// 結果の i 番目の候補。範囲の外や NULL なら `None`。
+///
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+unsafe fn choice<'a>(result: *const AsteriaEngineResult, i: usize) -> Option<&'a ResultChoice> {
+    if result.is_null() {
+        return None;
+    }
+    // SAFETY: NULL でない result は choose が返した生きているもの。
+    unsafe { &*result }.choices.get(i)
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_count(result: *const AsteriaEngineResult) -> usize {
+    if result.is_null() {
+        0
+    } else {
+        // SAFETY: NULL でない result は生きているもの。
+        unsafe { &*result }.choices.len()
+    }
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_ai(result: *const AsteriaEngineResult) -> c_int {
+    if result.is_null() {
+        2
+    } else {
+        // SAFETY: NULL でない result は生きているもの。
+        unsafe { &*result }.ai
+    }
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_source(
+    result: *const AsteriaEngineResult,
+    i: usize,
+) -> c_int {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }.map_or(0, |c| c.source)
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。返す文字列は result を解放するまで使える。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_reading(
+    result: *const AsteriaEngineResult,
+    i: usize,
+) -> *const c_char {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }.map_or(std::ptr::null(), |c| c.reading.as_ptr())
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。返す文字列は result を解放するまで使える。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_surface(
+    result: *const AsteriaEngineResult,
+    i: usize,
+) -> *const c_char {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }.map_or(std::ptr::null(), |c| c.surface.as_ptr())
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_segment_count(
+    result: *const AsteriaEngineResult,
+    i: usize,
+) -> usize {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }.map_or(0, |c| c.segments.len())
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_segment_reading_chars(
+    result: *const AsteriaEngineResult,
+    i: usize,
+    j: usize,
+) -> u32 {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }
+        .and_then(|c| c.segments.get(j))
+        .map_or(0, |s| s.reading_chars)
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもの。返す文字列は result を解放するまで使える。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_segment_surface(
+    result: *const AsteriaEngineResult,
+    i: usize,
+    j: usize,
+) -> *const c_char {
+    // SAFETY: 約束どおりの result。
+    unsafe { choice(result, i) }
+        .and_then(|c| c.segments.get(j))
+        .map_or(std::ptr::null(), |s| s.surface.as_ptr())
+}
+
+/// # Safety
+/// `result` は NULL か choose が返したもので、まだ解放していない。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_result_free(result: *mut AsteriaEngineResult) {
+    if !result.is_null() {
+        // SAFETY: choose が Box::into_raw で渡したものを 1 回だけ戻す。
+        drop(unsafe { Box::from_raw(result) });
+    }
+}
+
+/// # Safety
+/// `engine` は open が返したもの。文字列は NULL か有効な UTF-8。`segments` は NULL か件数分の有効な要素。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_learn(
+    engine: *mut AsteriaEngine,
+    reading: *const c_char,
+    left: *const c_char,
+    segments: *const AsteriaEngineLearnSegment,
+    segment_count: usize,
+) -> c_int {
+    if engine.is_null() {
+        return INVALID;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は関数の約束どおり。
+        let (reading, left, segs) = unsafe {
+            let Some(reading) = opt_str(reading) else {
+                return INVALID;
+            };
+            let mut segs = Vec::with_capacity(segment_count);
+            for s in slice(segments, segment_count) {
+                let (Some(r), Some(c), Some(f)) =
+                    (opt_str(s.reading), opt_str(s.chosen), opt_str(s.first))
+                else {
+                    return INVALID;
+                };
+                segs.push(LearnSegment {
+                    reading: r.to_owned(),
+                    chosen: c.to_owned(),
+                    first: f.to_owned(),
+                });
+            }
+            (reading, opt_str(left).unwrap_or(""), segs)
+        };
+        // SAFETY: engine は open が返した生きているもの。
+        if unsafe { &(*engine).handle }.learn(reading, left, segs) {
+            OK
+        } else {
+            FAILED
+        }
+    }))
+    .unwrap_or(FAILED)
+}
+
+/// # Safety
+/// `engine` は NULL か open が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_cancel(engine: *mut AsteriaEngine) {
+    if engine.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: engine は open が返した生きているもの。
+        unsafe { &(*engine).handle }.cancel();
+    }));
+}
+
+/// # Safety
+/// `engine` は NULL か open が返したもので、まだ閉じていない。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_close(engine: *mut AsteriaEngine) {
+    if engine.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: open が Box::into_raw で渡したものを 1 回だけ戻す。
+        drop(unsafe { Box::from_raw(engine) });
+    }));
+}

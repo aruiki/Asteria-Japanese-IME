@@ -8,16 +8,13 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use asteria_dict::Dictionary;
 use asteria_ime_eval::eval::{Reorder, Rerank};
-use asteria_learn::{rerank_with_histories, ContextHistory};
-use asteria_lm::catalog::{LmQuality, ModelBundlePaths};
-use asteria_lm::multi_model::{
-    MultiModelScorer, ReadingValidator, RuntimeTelemetry, SharedTelemetry, VariantProvider,
-};
+use asteria_learn::ContextHistory;
+use asteria_lm::catalog::LmQuality;
 use asteria_lm::rerank::Scorer;
 use asteria_lm::zenz::ZenzScorer;
 use asteria_lm::ScoreWeights;
@@ -26,7 +23,6 @@ use asteria_lm::ScoreWeights;
 const DEFAULT_K: usize = 16;
 /// 推論のスレッド数(6.4)。
 const THREADS: i32 = 4;
-const CONTEXT_HISTORY_MARGIN: f32 = 6.0;
 
 /// `run` / `bench-lm` のオプション。
 #[derive(Default)]
@@ -117,56 +113,8 @@ fn resolve_runtime_dir(explicit: Option<&str>, model_hint: Option<&Path>) -> Pat
     PathBuf::from(".")
 }
 
-struct EvalPipelineScorer {
-    inner: Box<dyn Scorer>,
-    defaults: Option<Arc<ContextHistory>>,
-}
-
-impl Scorer for EvalPipelineScorer {
-    fn prewarm(&mut self, left_context: &str, reading: &str) {
-        self.inner.prewarm(left_context, reading);
-    }
-
-    fn score(
-        &mut self,
-        request: &asteria_lm::rerank::RerankRequest,
-        cancel: &asteria_lm::rerank::CancelToken,
-    ) -> Option<Vec<f32>> {
-        self.inner.score(request, cancel)
-    }
-
-    fn score_and_generate(
-        &mut self,
-        request: &asteria_lm::rerank::RerankRequest,
-        cancel: &asteria_lm::rerank::CancelToken,
-    ) -> Option<asteria_lm::rerank::GenerationResult> {
-        let mut res = self.inner.score_and_generate(request, cancel)?;
-        if let Some(hist) = &self.defaults {
-            let refs = [hist.as_ref()];
-            if let (Some(best), Some((cur_best, &cur_max))) = (
-                rerank_with_histories(
-                    &refs,
-                    &request.reading,
-                    &request.left_context,
-                    &res.candidates,
-                    &res.scores,
-                    CONTEXT_HISTORY_MARGIN,
-                ),
-                res.scores
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1)),
-            ) {
-                if best != cur_best && cur_max.is_finite() && res.scores[best].is_finite() {
-                    let bump = (cur_max - res.scores[best]).max(0.0) + 0.05;
-                    res.scores[best] += bump;
-                }
-            }
-        }
-        Some(res)
-    }
-}
-
+/// 評価の採点器を開く。手順は asteria-engine の `open_scorer`(製品の DLL と同じ)。
+/// `ASTERIA_EVAL_NO_CONTEXT_DEFAULTS=1` なら同梱の文脈の手がかりを使わない。
 fn open_eval_scorer(
     bundle_dir: Option<&Path>,
     lm_file: Option<&Path>,
@@ -174,89 +122,23 @@ fn open_eval_scorer(
     tier: LmQuality,
     dict: Option<Arc<Dictionary>>,
 ) -> Result<(Box<dyn Scorer>, ScoreWeights, String)> {
-    let tel: SharedTelemetry = Arc::new(Mutex::new(RuntimeTelemetry::default()));
-    let dir = bundle_dir
-        .or_else(|| lm_file.and_then(Path::parent))
-        .unwrap_or_else(|| Path::new("."));
-    let bundle = ModelBundlePaths::discover(dir, None, tier);
-    let gpu_on = std::env::var("ASTERIA_LM_DEVICE").as_deref() != Ok("cpu");
-
+    let gpu = std::env::var("ASTERIA_LM_DEVICE").as_deref() != Ok("cpu");
     let use_defaults = std::env::var("ASTERIA_EVAL_NO_CONTEXT_DEFAULTS").as_deref() != Ok("1");
-    let defaults: Option<Arc<ContextHistory>> = if use_defaults {
+    let mut histories = Vec::new();
+    if use_defaults {
         let h = ContextHistory::in_memory();
         h.load_bundled_defaults();
-        Some(Arc::new(h))
-    } else {
-        None
-    };
-
-    if bundle_dir.is_some()
-        || (lm_file.is_some()
-            && tier >= LmQuality::Standard
-            && bundle.genmai.is_some()
-            && bundle.tinyswallow.is_some())
-    {
-        let override_p = if bundle_dir.is_some() { None } else { lm_file };
-        let mut scorer = MultiModelScorer::open(
-            override_p,
-            &bundle,
-            runtime_dir,
-            tier,
-            gpu_on,
-            false,
-            Arc::clone(&tel),
-        )
-        .context("MultiModelScorer 初期化失敗")?;
-        scorer.wait_judge_ready();
-        if let Some(d) = dict {
-            let validator: ReadingValidator =
-                Arc::new(move |r, t| asteria_lattice::matches_reading(&d, r, t));
-            scorer = scorer.with_reading_validator(validator);
-        }
-        let d_vp = defaults.clone();
-        let vp: VariantProvider = Arc::new(move |r, ctx, t| {
-            let mut out = Vec::new();
-            if let Some(h) = &d_vp {
-                out.extend(h.variants(r, ctx, t));
-            }
-            out.extend(asteria_lattice::counter_arabic_variants(t));
-            out
-        });
-        scorer = scorer.with_variant_provider(vp);
-        let weights = ScoreWeights::from_model(scorer.model()).unwrap_or_default();
-        let desc = tel
-            .lock()
-            .map(|t| format!("{} ({} {})", t.active_models, t.device, t.gpu_name))
-            .unwrap_or_default();
-        return Ok((
-            Box::new(EvalPipelineScorer {
-                inner: Box::new(scorer),
-                defaults,
-            }),
-            weights,
-            desc,
-        ));
+        histories.push(Arc::new(h));
     }
-
-    let target = lm_file.context("--lm または --bundle が必要です")?;
-    let info = asteria_lm::init_runtime(Some(runtime_dir), gpu_on, false);
-    let scorer = ZenzScorer::open_compatible(target, THREADS)
-        .with_context(|| format!("{} を LM として読めない", target.display()))?;
-    let weights = ScoreWeights::from_model(scorer.model()).unwrap_or_default();
-    let desc = format!(
-        "{} (dyn={}, gpu={})",
-        target.file_name().unwrap_or_default().to_string_lossy(),
-        info.using_dynamic,
-        info.gpu_name
-    );
-    Ok((
-        Box::new(EvalPipelineScorer {
-            inner: Box::new(scorer),
-            defaults,
-        }),
-        weights,
-        desc,
-    ))
+    asteria_engine::open_scorer(asteria_engine::ScorerOptions {
+        bundle_dir,
+        lm_file,
+        runtime_dir,
+        tier,
+        gpu,
+        dict,
+        histories,
+    })
 }
 
 struct BoxedScorer(Box<dyn Scorer>);
@@ -382,7 +264,10 @@ fn run(opts: &RunOptions, dict: &str, out: &str, sets: &[String]) -> Result<()> 
     let mut header = String::new();
     let tier = LmQuality::parse(opts.tier.as_deref().unwrap_or("standard"));
 
-    let mut rerank = if opts.bundle.is_some() || opts.lm.is_some() {
+    // 評価と製品(asteria_engine.dll)が同じ手順で選ぶよう、asteria-engine の Engine を使う(docs/adr/0093)。
+    let mut engine_scorer: Option<Box<dyn Scorer>> = None;
+    let mut engine_weights = ScoreWeights::default();
+    if opts.bundle.is_some() || opts.lm.is_some() {
         let hint = opts.bundle.as_deref().or(opts.lm.as_deref()).map(Path::new);
         let runtime_dir = resolve_runtime_dir(opts.runtime_dir.as_deref(), hint);
         let (scorer, default_w, desc) = open_eval_scorer(
@@ -400,13 +285,11 @@ fn run(opts: &RunOptions, dict: &str, out: &str, sets: &[String]) -> Result<()> 
             "LM リランク: {desc}、K={k}、重み {}\n\n",
             serde_json::to_string(&weights)?
         );
-        Some(Rerank {
-            scorer: BoxedScorer(scorer),
-            weights,
-        })
-    } else {
-        None
-    };
+        engine_scorer = Some(scorer);
+        engine_weights = weights;
+    }
+    let mut engine =
+        asteria_engine::Engine::new(Arc::clone(&dict), engine_scorer, engine_weights, k);
 
     let mut reports = Vec::new();
     for set in sets {
@@ -414,9 +297,10 @@ fn run(opts: &RunOptions, dict: &str, out: &str, sets: &[String]) -> Result<()> 
             .split_once('=')
             .with_context(|| format!("{set}: <名前>=<パス> の形で指定する"))?;
         let items = load_items(path)?;
-        let reorder = rerank.as_mut().map(|r| (r as &mut dyn Reorder, k));
-        reports.push(asteria_ime_eval::eval::evaluate(
-            &dict, name, &items, reorder,
+        reports.push(asteria_ime_eval::eval::evaluate_engine(
+            &mut engine,
+            name,
+            &items,
         ));
     }
     std::fs::create_dir_all(out)?;
