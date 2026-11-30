@@ -35576,7 +35576,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..dac8697b6 100644
+index 4bbcddeca..316109032 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -193,6 +193,7 @@ mozc_cc_library(
@@ -35659,7 +35659,7 @@ index 4bbcddeca..dac8697b6 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1772,305 @@ mozc_cc_test(
+@@ -1743,3 +1772,313 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -35879,8 +35879,16 @@ index 4bbcddeca..dac8697b6 100644
 +
 +mozc_cc_library(
 +    name = "lm_rewriter",
-+    srcs = ["lm_rewriter.cc"],
-+    hdrs = ["lm_rewriter.h"],
++    # Asteria: asteria_engine_client は Rust のエンジン(asteria_engine.dll)を呼ぶ(docs/adr/0093)。
++    srcs = [
++        "asteria_engine_client.cc",
++        "lm_rewriter.cc",
++    ],
++    hdrs = [
++        "asteria_engine.h",
++        "asteria_engine_client.h",
++        "lm_rewriter.h",
++    ],
 +    textual_hdrs = [
 +        "kotori_context_defaults.inc",
 +        "kotori_notation_table.inc",
@@ -35965,6 +35973,403 @@ index 4bbcddeca..dac8697b6 100644
 +        "//engine:modules",
 +    ],
 +)
+diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
+new file mode 100644
+index 000000000..74e98193c
+--- /dev/null
++++ b/src/rewriter/asteria_engine.h
+@@ -0,0 +1,119 @@
++/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
++ *
++ * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
++ * Rust 側の異常は中で止め、失敗の値を返す。失敗したら Mozc は今の C++ の順のまま続ける。
++ *
++ * 版: ASTERIA_ENGINE_ABI_VERSION と asteria_engine_abi_version() が違えば使わない。
++ */
++#ifndef ASTERIA_ENGINE_H_
++#define ASTERIA_ENGINE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define ASTERIA_ENGINE_ABI_VERSION 1u
++
++/* 戻り値 */
++#define ASTERIA_ENGINE_OK 0
++#define ASTERIA_ENGINE_NOT_READY 1   /* まだ読み込み中 */
++#define ASTERIA_ENGINE_FAILED 2      /* 読み込みに失敗した / 中で異常があった */
++#define ASTERIA_ENGINE_TIMEOUT 3     /* 時間の上限を超えた(採点は打ち切った) */
++#define ASTERIA_ENGINE_INVALID 4     /* 引数が不正(NULL、UTF-8 でない) */
++
++/* 状態 */
++#define ASTERIA_ENGINE_STATUS_LOADING 0
++#define ASTERIA_ENGINE_STATUS_READY 1
++#define ASTERIA_ENGINE_STATUS_FAILED 2
++
++/* 候補の出どころ */
++#define ASTERIA_ENGINE_SOURCE_LATTICE 0   /* Rust のラティス */
++#define ASTERIA_ENGINE_SOURCE_EXTRA 1     /* 呼び出し側が渡した文 */
++#define ASTERIA_ENGINE_SOURCE_GENERATED 2 /* AI が生成した文(読み全体で 1 文節) */
++
++/* AI の結果 */
++#define ASTERIA_ENGINE_AI_RANKED 0
++#define ASTERIA_ENGINE_AI_NO_SCORER 1
++#define ASTERIA_ENGINE_AI_FAILED 2
++
++typedef struct AsteriaEngine AsteriaEngine;
++typedef struct AsteriaEngineResult AsteriaEngineResult;
++
++/* 打ったキー 1 つ。key はキーが生んだ文字(ローマ字の 1 文字など)、time_ms は時刻(起点は任意)。 */
++typedef struct AsteriaEngineKey {
++  const char* key;
++  uint64_t time_ms;
++} AsteriaEngineKey;
++
++/* 文節 1 つ。reading_chars は読みの文字数(Unicode のコードポイント数)。 */
++typedef struct AsteriaEngineSegment {
++  uint32_t reading_chars;
++  const char* surface;
++} AsteriaEngineSegment;
++
++/* 呼び出し側が渡す文の候補(Mozc の文)。 */
++typedef struct AsteriaEngineSentence {
++  const AsteriaEngineSegment* segments;
++  size_t segment_count;
++} AsteriaEngineSentence;
++
++/* 学習に渡す 1 文節。first は変換したときの第 1 候補、chosen は確定した表記。 */
++typedef struct AsteriaEngineLearnSegment {
++  const char* reading;
++  const char* chosen;
++  const char* first;
++} AsteriaEngineLearnSegment;
++
++uint32_t asteria_engine_abi_version(void);
++
++/* 開く。読み込みは裏で行い、すぐ返る(状態は asteria_engine_status)。
++ * dict_path: Rust の system.dict。model_dir: genmai・TinySwallow などの置き場。runtime_dir: llama.cpp の DLL の置き場
++ * (NULL なら model_dir)。tier: "low" / "standard" / "high" / "unreal"(NULL なら standard)。gpu: 0 なら CPU。
++ * history_path: 利用者の文脈の学習のファイル(NULL なら学習しない)。context_defaults: 0 以外なら同梱の手がかりを使う。
++ * model_dir が NULL なら AI なし(ラティスの順だけ)。失敗したら NULL。 */
++AsteriaEngine* asteria_engine_open(const char* dict_path, const char* model_dir,
++                                   const char* runtime_dir, const char* tier, int gpu,
++                                   const char* history_path, int context_defaults);
++
++int asteria_engine_status(const AsteriaEngine* engine);
++
++/* 文を選ぶ。reading はひらがなかカタカナ。left・following は前後の文(NULL 可)。
++ * keys・extras は NULL / 0 件でよい。timeout_ms を超えたら ASTERIA_ENGINE_TIMEOUT。
++ * 成功したら *out に結果を置く(asteria_engine_result_free で解放する)。 */
++int asteria_engine_choose(AsteriaEngine* engine, const AsteriaEngineKey* keys, size_t key_count,
++                          const char* reading, const char* left, const char* following,
++                          const AsteriaEngineSentence* extras, size_t extra_count,
++                          uint32_t timeout_ms, AsteriaEngineResult** out);
++
++/* 結果を読む。i は候補の番号(良い順)、j は文節の番号。範囲の外は 0 / NULL。
++ * 返す文字列は結果を解放するまで使える。 */
++size_t asteria_engine_result_count(const AsteriaEngineResult* result);
++int asteria_engine_result_ai(const AsteriaEngineResult* result);
++int asteria_engine_result_source(const AsteriaEngineResult* result, size_t i);
++const char* asteria_engine_result_reading(const AsteriaEngineResult* result, size_t i);
++const char* asteria_engine_result_surface(const AsteriaEngineResult* result, size_t i);
++size_t asteria_engine_result_segment_count(const AsteriaEngineResult* result, size_t i);
++uint32_t asteria_engine_result_segment_reading_chars(const AsteriaEngineResult* result, size_t i,
++                                                      size_t j);
++const char* asteria_engine_result_segment_surface(const AsteriaEngineResult* result, size_t i,
++                                                  size_t j);
++void asteria_engine_result_free(AsteriaEngineResult* result);
++
++/* 確定した結果を学習へ渡す(待たない)。reading は文全体の読み。 */
++int asteria_engine_learn(AsteriaEngine* engine, const char* reading, const char* left,
++                         const AsteriaEngineLearnSegment* segments, size_t segment_count);
++
++/* 走っている採点を打ち切る。 */
++void asteria_engine_cancel(AsteriaEngine* engine);
++
++/* 閉じる(走っている採点は打ち切る)。NULL は何もしない。 */
++void asteria_engine_close(AsteriaEngine* engine);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* ASTERIA_ENGINE_H_ */
+diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
+new file mode 100644
+index 000000000..fee5b0e81
+--- /dev/null
++++ b/src/rewriter/asteria_engine_client.cc
+@@ -0,0 +1,185 @@
++// Copyright 2026, Kotori IME contributors
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are
++// met (BSD-3-Clause, same as Mozc):
++//
++// 1. Redistributions of source code must retain the above copyright notice,
++//    this list of conditions and the following disclaimer.
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from this
++//    software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.
++
++#include "rewriter/asteria_engine_client.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <type_traits>
++#include <vector>
++
++#include "base/file_util.h"
++#include "base/system_util.h"
++#include "rewriter/asteria_engine.h"
++
++#ifdef _WIN32
++#include <windows.h>
++
++#include "base/win32/wide_char.h"
++#endif  // _WIN32
++
++namespace mozc {
++namespace {
++
++std::string EnvOr(const char* name, const std::string& fallback) {
++  const char* v = std::getenv(name);
++  return (v != nullptr && *v != '\0') ? std::string(v) : fallback;
++}
++
++bool Debug() { return std::getenv("KOTORI_LM_DEBUG") != nullptr; }
++
++}  // namespace
++
++struct AsteriaEngineClient::Api {
++  decltype(&asteria_engine_abi_version) abi_version = nullptr;
++  decltype(&asteria_engine_open) open = nullptr;
++  decltype(&asteria_engine_status) status = nullptr;
++  decltype(&asteria_engine_choose) choose = nullptr;
++  decltype(&asteria_engine_result_count) result_count = nullptr;
++  decltype(&asteria_engine_result_ai) result_ai = nullptr;
++  decltype(&asteria_engine_result_source) result_source = nullptr;
++  decltype(&asteria_engine_result_surface) result_surface = nullptr;
++  decltype(&asteria_engine_result_segment_count) result_segment_count = nullptr;
++  decltype(&asteria_engine_result_segment_reading_chars) result_segment_reading_chars = nullptr;
++  decltype(&asteria_engine_result_segment_surface) result_segment_surface = nullptr;
++  decltype(&asteria_engine_result_free) result_free = nullptr;
++};
++
++AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
++                                              const std::string& runtime_dir, bool gpu) {
++  static AsteriaEngineClient* client = nullptr;
++  static std::once_flag once;
++  std::call_once(once, [&] {
++    const char* on = std::getenv("ASTERIA_RUST_ENGINE");
++    if (on == nullptr || std::string(on) != "1") return;
++#ifdef _WIN32
++    const std::string server_dir = SystemUtil::GetServerDirectory();
++    const std::string dll =
++        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, "asteria_engine.dll"));
++    HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
++                                      LOAD_WITH_ALTERED_SEARCH_PATH);
++    if (module == nullptr) {
++      std::fprintf(stderr, "[asteria-engine] %s を読み込めない(%lu)\n", dll.c_str(),
++                   ::GetLastError());
++      return;
++    }
++    static Api api;
++    bool ok = true;
++    auto load = [&](auto& fn, const char* name) {
++      fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(::GetProcAddress(module, name));
++      ok = ok && fn != nullptr;
++    };
++    load(api.abi_version, "asteria_engine_abi_version");
++    load(api.open, "asteria_engine_open");
++    load(api.status, "asteria_engine_status");
++    load(api.choose, "asteria_engine_choose");
++    load(api.result_count, "asteria_engine_result_count");
++    load(api.result_ai, "asteria_engine_result_ai");
++    load(api.result_source, "asteria_engine_result_source");
++    load(api.result_surface, "asteria_engine_result_surface");
++    load(api.result_segment_count, "asteria_engine_result_segment_count");
++    load(api.result_segment_reading_chars, "asteria_engine_result_segment_reading_chars");
++    load(api.result_segment_surface, "asteria_engine_result_segment_surface");
++    load(api.result_free, "asteria_engine_result_free");
++    if (!ok || api.abi_version() != ASTERIA_ENGINE_ABI_VERSION) {
++      std::fprintf(stderr, "[asteria-engine] %s の関数か版が合わない\n", dll.c_str());
++      return;
++    }
++    const std::string dict =
++        EnvOr("ASTERIA_ENGINE_DICT", FileUtil::JoinPath(server_dir, "asteria_system.dict"));
++    const std::string runtime = EnvOr("ASTERIA_ENGINE_RUNTIME_DIR", runtime_dir);
++    const std::string tier = EnvOr("ASTERIA_ENGINE_TIER", "standard");
++    AsteriaEngine* engine = api.open(dict.c_str(), model_dir.c_str(), runtime.c_str(),
++                                     tier.c_str(), gpu ? 1 : 0, nullptr, 1);
++    if (engine == nullptr) {
++      std::fprintf(stderr, "[asteria-engine] 開けない(辞書 %s、モデル %s)\n", dict.c_str(),
++                   model_dir.c_str());
++      return;
++    }
++    if (Debug()) {
++      std::fprintf(stderr, "[asteria-engine] 開いた: %s(辞書 %s、モデル %s、実行 %s、%s)\n",
++                   dll.c_str(), dict.c_str(), model_dir.c_str(), runtime.c_str(), tier.c_str());
++    }
++    client = new AsteriaEngineClient(&api, engine);
++#endif  // _WIN32
++  });
++  return client;
++}
++
++AsteriaEngineClient::State AsteriaEngineClient::state() const {
++  switch (api_->status(static_cast<const AsteriaEngine*>(engine_))) {
++    case ASTERIA_ENGINE_STATUS_READY:
++      return State::kReady;
++    case ASTERIA_ENGINE_STATUS_LOADING:
++      return State::kLoading;
++    default:
++      return State::kFailed;
++  }
++}
++
++std::optional<std::vector<AsteriaEngineClient::Choice>> AsteriaEngineClient::Choose(
++    const std::string& keys, const std::string& reading, const std::string& left,
++    const std::vector<Sentence>& extras, uint32_t timeout_ms, int* ai) const {
++  // 打ったキーは 1 文字ずつ渡す(時刻はまだ取っていないので 0。段 2c で入れる)。
++  std::vector<std::string> key_text;
++  key_text.reserve(keys.size());
++  for (char c : keys) key_text.emplace_back(1, c);
++  std::vector<AsteriaEngineKey> key_list;
++  key_list.reserve(key_text.size());
++  for (const std::string& k : key_text) key_list.push_back({k.c_str(), 0});
++
++  std::vector<std::vector<AsteriaEngineSegment>> segs(extras.size());
++  std::vector<AsteriaEngineSentence> sentences;
++  sentences.reserve(extras.size());
++  for (size_t i = 0; i < extras.size(); ++i) {
++    for (const Segment& s : extras[i]) {
++      segs[i].push_back({static_cast<uint32_t>(s.reading_chars), s.surface.c_str()});
++    }
++    sentences.push_back({segs[i].data(), segs[i].size()});
++  }
++  AsteriaEngineResult* result = nullptr;
++  const int rc = api_->choose(static_cast<AsteriaEngine*>(engine_), key_list.data(),
++                              key_list.size(), reading.c_str(), left.c_str(), nullptr,
++                              sentences.data(), sentences.size(), timeout_ms, &result);
++  if (rc != ASTERIA_ENGINE_OK || result == nullptr) {
++    if (Debug()) std::fprintf(stderr, "[asteria-engine] choose rc=%d\n", rc);
++    return std::nullopt;
++  }
++  std::vector<Choice> out;
++  const size_t n = api_->result_count(result);
++  out.reserve(n);
++  for (size_t i = 0; i < n; ++i) {
++    Choice c;
++    c.source = api_->result_source(result, i);
++    if (const char* s = api_->result_surface(result, i)) c.surface = s;
++    const size_t m = api_->result_segment_count(result, i);
++    for (size_t j = 0; j < m; ++j) {
++      const char* s = api_->result_segment_surface(result, i, j);
++      c.segments.push_back({api_->result_segment_reading_chars(result, i, j), s ? s : ""});
++    }
++    out.push_back(std::move(c));
++  }
++  if (ai != nullptr) *ai = api_->result_ai(result);
++  api_->result_free(result);
++  return out;
++}
++
++}  // namespace mozc
+diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
+new file mode 100644
+index 000000000..bdb7a14d2
+--- /dev/null
++++ b/src/rewriter/asteria_engine_client.h
+@@ -0,0 +1,75 @@
++// Copyright 2026, Kotori IME contributors
++// All rights reserved.
++//
++// Redistribution and use in source and binary forms, with or without
++// modification, are permitted provided that the following conditions are
++// met (BSD-3-Clause, same as Mozc):
++//
++// 1. Redistributions of source code must retain the above copyright notice,
++//    this list of conditions and the following disclaimer.
++// 2. Redistributions in binary form must reproduce the above copyright notice,
++//    this list of conditions and the following disclaimer in the documentation
++//    and/or other materials provided with the distribution.
++// 3. Neither the name of the copyright holder nor the names of its
++//    contributors may be used to endorse or promote products derived from this
++//    software without specific prior written permission.
++//
++// THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.
++//
++// Asteria: Rust のエンジン(asteria_engine.dll)を呼ぶ(docs/adr/0093 の段 2)。
++// 環境変数 ASTERIA_RUST_ENGINE=1 のときだけ DLL を読み込む(既定はオフ)。DLL がない・版が違う・開けないときは
++// 使わず、今の C++ の採点のまま動く。
++
++#ifndef MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
++#define MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <vector>
++
++namespace mozc {
++
++class AsteriaEngineClient {
++ public:
++  struct Segment {
++    size_t reading_chars = 0;
++    std::string surface;
++  };
++  using Sentence = std::vector<Segment>;
++  struct Choice {
++    Sentence segments;
++    std::string surface;
++    int source = 0;  // ASTERIA_ENGINE_SOURCE_*
++  };
++  enum class State { kLoading, kReady, kFailed };
++
++  // ASTERIA_RUST_ENGINE=1 のときだけ、最初の呼び出しで DLL を読み込んでエンジンを開く(読み込みは裏で進む)。
++  // 使えないときは nullptr。model_dir・runtime_dir は LmRewriter のモデルの置き場(環境変数で上書きできる:
++  // ASTERIA_ENGINE_DLL・ASTERIA_ENGINE_DICT・ASTERIA_ENGINE_RUNTIME_DIR・ASTERIA_ENGINE_TIER)。
++  static AsteriaEngineClient* Get(const std::string& model_dir, const std::string& runtime_dir,
++                                  bool gpu);
++
++  State state() const;
++
++  // 文を選ぶ。keys は打ったキー(1 文字ずつ渡す)。失敗・時間切れは nullopt(呼んだ側は C++ の採点に戻る)。
++  // ai には ASTERIA_ENGINE_AI_* を入れる。
++  std::optional<std::vector<Choice>> Choose(const std::string& keys, const std::string& reading,
++                                            const std::string& left,
++                                            const std::vector<Sentence>& extras,
++                                            uint32_t timeout_ms, int* ai) const;
++
++  AsteriaEngineClient(const AsteriaEngineClient&) = delete;
++  AsteriaEngineClient& operator=(const AsteriaEngineClient&) = delete;
++
++ private:
++  struct Api;
++  AsteriaEngineClient(const Api* api, void* engine) : api_(api), engine_(engine) {}
++  const Api* api_;
++  void* engine_;
++};
++
++}  // namespace mozc
++
++#endif  // MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
 diff --git a/src/rewriter/collocation_rewriter.cc b/src/rewriter/collocation_rewriter.cc
 index a4bbac287..164760b43 100644
 --- a/src/rewriter/collocation_rewriter.cc
@@ -41993,10 +42398,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..a0282edbe
+index 000000000..1585c1ae4
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5457 @@
+@@ -0,0 +1,5630 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42050,6 +42455,7 @@ index 000000000..a0282edbe
 +#include "protocol/commands.pb.h"
 +#include "protocol/config.pb.h"
 +#include "request/conversion_request.h"
++#include "rewriter/asteria_engine_client.h"
 +#include "rewriter/kotori_model_catalog.h"
 +#include "rewriter/kotori_romaji_english.h"
 +#include "rewriter/kotori_light_lattice.h"
@@ -44872,6 +45278,11 @@ index 000000000..a0282edbe
 +  auto ms = [](auto a, auto b) {
 +    return std::chrono::duration<double, std::milli>(b - a).count();
 +  };
++  // Asteria: Rust のエンジン(docs/adr/0093 の段 2)。使えるときは C++ のモデルを読まずにエンジンで選ぶ。
++  if (auto engine_result = SelectSentenceWithEngine(request, segments, reading, llm_context, context,
++                                                    background, cancelled, retry)) {
++    return *engine_result;
++  }
 +  size_t k = 0;
 +  int beams = 0;
 +  size_t llm_top = 0;
@@ -45500,6 +45911,173 @@ index 000000000..a0282edbe
 +  // Asteria: 時間上限(over)で途中終了しても採点済みの最良文を保存し、入力変更(cancelled)のときだけ捨てる。
 +  if (!StoreMemo(MemoKey(request.config(), reading, context), best,
 +                 background, cancelled)) return std::nullopt;
++  best_ = best;
++  return ResizeFor(best, segments);
++}
++
++std::optional<std::optional<RewriterInterface::ResizeSegmentsRequest>>
++LmRewriter::SelectSentenceWithEngine(const ConversionRequest& request, const Segments& segments,
++                                     const std::string& reading, const std::string& llm_context,
++                                     const std::string& context, bool background,
++                                     const std::function<bool()>& cancelled, bool* retry) const {
++  AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, HasGpu());
++  if (engine == nullptr) return std::nullopt;
++  const bool debug = Env("KOTORI_LM_DEBUG") != nullptr;
++  switch (engine->state()) {
++    case AsteriaEngineClient::State::kReady:
++      break;
++    case AsteriaEngineClient::State::kLoading:
++      // 読み込みの途中は C++ のモデルを読まない(2 重に読むと GPU のメモリと時間を使う)。取り直しを待つ。
++      if (retry) *retry = true;
++      return std::optional<ResizeSegmentsRequest>(std::nullopt);
++    case AsteriaEngineClient::State::kFailed:
++      return std::nullopt;
++  }
++  // Mozc の文全体の候補(区切り付き)を外の候補にする。ユーザー辞書の語と利用者の確定の学習が入るのはこの文。
++  const std::vector<converter::Candidate>& sentences = segments.kotori_sentences();
++  std::vector<AsteriaEngineClient::Sentence> extras;
++  std::vector<std::string> extra_values;
++  const converter::Candidate* first = nullptr;
++  for (const converter::Candidate& c : sentences) {
++    if (c.key != reading || c.inner_segment_boundary.empty()) continue;
++    if (std::find(extra_values.begin(), extra_values.end(), c.value) != extra_values.end()) continue;
++    if (first == nullptr) first = &c;
++    AsteriaEngineClient::Sentence sentence;
++    for (const auto& inner : c.inner_segments()) {
++      sentence.push_back({Util::CharsLen(inner.GetKey()), std::string(inner.GetValue())});
++    }
++    extras.push_back(std::move(sentence));
++    extra_values.push_back(c.value);
++    if (extras.size() >= max_sentences_) break;
++  }
++  // ユーザー辞書の語・Mozc の打ち間違いの補正が 1 位なら変えない(C++ の経路と同じ。docs/adr/0027)。
++  if (first != nullptr && (first->attributes & (converter::Attribute::USER_DICTIONARY |
++                                                converter::Attribute::TYPING_CORRECTION))) {
++    return std::optional<ResizeSegmentsRequest>(std::nullopt);
++  }
++  int ai = -1;
++  const auto t0 = std::chrono::steady_clock::now();
++  const auto choices = engine->Choose(TypingKeys(request), reading, llm_context, extras,
++                                      static_cast<uint32_t>(BudgetMs()), &ai);
++  if (debug) {
++    std::fprintf(stderr, "[asteria-engine] reading=%s extras=%zu choices=%zu ai=%d %.1fms top=%s\n",
++                 reading.c_str(), extras.size(), choices ? choices->size() : 0, ai,
++                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
++                     .count(),
++                 choices && !choices->empty() ? (*choices)[0].surface.c_str() : "");
++  }
++  if (!choices || choices->empty()) return std::nullopt;
++  if (cancelled()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
++
++  // エンジンの文を Mozc の文節に当てる。Mozc の文節の切り直し(ResizeSegmentsRequest)は先頭の 8 文節までしか
++  // 指定できない。エンジンの区切りをそのまま使うと、9 文節以上の長い文は切り直しの後も区切りが合わず、
++  // ApplyBestFrom が捨てて Mozc の答えが出ていた(取り直しも続いた)。
++  // 1) 今の文節に当てられるなら、切り直さずにそのまま使う。
++  // 2) 当てられなければ、エンジンの区切りを 8 文節以内にまとめて切り直す。
++  const size_t reading_len = Util::CharsLen(reading);
++  const size_t max_segments = ResizeSegmentsRequest().segment_sizes.size();
++  using Units = std::vector<std::pair<std::string, std::string>>;  // (表記, 読み)
++  // エンジンの文節の(表記, 読み)。読み全体を覆わなければ false。
++  auto engine_units = [&](const AsteriaEngineClient::Choice& choice, Units* units) {
++    units->clear();
++    size_t pos = 0;
++    for (const auto& seg : choice.segments) {
++      if (seg.reading_chars == 0 || pos + seg.reading_chars > reading_len || seg.surface.empty()) {
++        return false;
++      }
++      units->emplace_back(seg.surface,
++                          std::string(Util::Utf8SubString(reading, pos, seg.reading_chars)));
++      pos += seg.reading_chars;
++    }
++    return pos == reading_len && !units->empty();
++  };
++  // 辞書で表記と読みを細かく対応させた(表記, 読み)。
++  auto fine_units = [&](const AsteriaEngineClient::Choice& choice, Units* units) {
++    units->clear();
++    return dictionary_ != nullptr &&
++           MatchesReading(*dictionary_, single_kanji_, choice.surface, reading, false, units) &&
++           !units->empty();
++  };
++  auto align = [&](const AsteriaEngineClient::Choice& choice, const std::vector<std::string>& keys,
++                   std::vector<std::string>* values) {
++    Units units;
++    for (int pass = 0; pass < 2; ++pass) {
++      if (!(pass == 0 ? engine_units(choice, &units) : fine_units(choice, &units))) continue;
++      if (auto aligned = kotori_internal::AlignSentenceToSegments(units, keys)) {
++        *values = std::move(*aligned);
++        return true;
++      }
++    }
++    return false;
++  };
++  std::vector<std::string> current_keys;
++  for (const Segment& seg : segments.conversion_segments()) current_keys.emplace_back(seg.key());
++
++  Best best{reading, context, {}, {}};
++  const auto& top = (*choices)[0];
++  bool fitted = !current_keys.empty() && align(top, current_keys, &best.values);
++  if (fitted) {
++    best.keys = current_keys;
++  } else {
++    Units units;
++    if (engine_units(top, &units) && units.size() > 1) {
++      // 読みの短い隣どうしからまとめる(助詞などの短い文節が先にまとまる)。
++      while (units.size() > max_segments) {
++        size_t at = 0;
++        size_t shortest = std::numeric_limits<size_t>::max();
++        for (size_t i = 0; i + 1 < units.size(); ++i) {
++          const size_t len = Util::CharsLen(units[i].second) + Util::CharsLen(units[i + 1].second);
++          if (len < shortest) {
++            shortest = len;
++            at = i;
++          }
++        }
++        units[at].first += units[at + 1].first;
++        units[at].second += units[at + 1].second;
++        units.erase(units.begin() + at + 1);
++      }
++      for (auto& [surface, yomi] : units) {
++        best.keys.push_back(std::move(yomi));
++        best.values.push_back(std::move(surface));
++      }
++    } else if (reading_len > 1 && split_generated_ && fine_units(top, &units)) {
++      // 生成した文(読み全体で 1 文節)は、C++ の経路と同じく表記と読みの対応で文節に分ける。
++      SplitIntoSegmentsImpl(units, max_segments, &best.keys, &best.values);
++    }
++    if (best.keys.empty() || absl::StrJoin(best.keys, "") != reading ||
++        absl::StrJoin(best.values, "") != top.surface) {
++      best.keys = {reading};
++      best.values = {top.surface};
++    }
++  }
++  if (debug) {
++    std::fprintf(stderr, "[asteria-engine] fit=%s segments=%zu (now %zu)\n",
++                 fitted ? "current" : "resize", best.keys.size(), current_keys.size());
++  }
++  // AI を使わない軽い打ち間違いの補正(docs/adr/0089、既定の経路)。C++ の経路と同じ条件。
++  // AI での補正(kotori_ai_typo_correction)と英語の名前(kotori_romaji_english)は C++ のモデルが要るので、
++  // エンジンの経路ではまだ行わない(段 2c でエンジンに移す)。
++  std::string fixed;
++  const std::function<bool()> typo_over = [&] { return cancelled(); };
++  if (!request.config().kotori_ai_typo_correction() && light_typo_ &&
++      request.config().kotori_lm_correction() && dictionary_ != nullptr && connector_ != nullptr &&
++      !reading.empty() && reading_len <= kMaxTypoChars &&
++      FindLightTypoCorrection(reading, TypingKeys(request), typo_over, &fixed)) {
++    best.keys = {reading};
++    best.values = {fixed};
++  } else {
++    // エンジンが良い順に並べた別の文を、1 番目と同じ区切りに当てて候補一覧に残す(最大 8 件)。
++    for (size_t i = 1; i < choices->size() && best.alternatives.size() < 8; ++i) {
++      std::vector<std::string> values;
++      if (!align((*choices)[i], best.keys, &values) || values == best.values) continue;
++      if (std::find(best.alternatives.begin(), best.alternatives.end(), values) !=
++          best.alternatives.end()) continue;
++      best.alternatives.push_back(std::move(values));
++    }
++  }
++  if (!StoreMemo(MemoKey(request.config(), reading, context), best, background, cancelled)) {
++    return std::optional<ResizeSegmentsRequest>(std::nullopt);
++  }
 +  best_ = best;
 +  return ResizeFor(best, segments);
 +}
@@ -47456,10 +48034,10 @@ index 000000000..a0282edbe
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..4cd748bed
+index 000000000..154eb03f8
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,728 @@
+@@ -0,0 +1,736 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -47824,6 +48402,14 @@ index 000000000..4cd748bed
 +      const std::string& reading, const std::string& llm_context,
 +      const std::string& key, bool background = false,
 +      bool* retry = nullptr) const;
++  // Asteria: Rust のエンジン(asteria_engine.dll)で文を選ぶ(docs/adr/0093 の段 2、ASTERIA_RUST_ENGINE=1)。
++  // Mozc の文全体の候補を外の候補として渡す。エンジンが使えない・失敗したときは nullopt を返し、呼んだ側は
++  // 今の C++ の採点に戻る。値があれば、それが SelectSentence の結果。
++  std::optional<std::optional<ResizeSegmentsRequest>> SelectSentenceWithEngine(
++      const ConversionRequest& request, const Segments& segments,
++      const std::string& reading, const std::string& llm_context,
++      const std::string& context, bool background,
++      const std::function<bool()>& cancelled, bool* retry) const;
 +  bool PreviewUnavailable(const std::string& key,
 +      const ConversionRequest::KotoriInputGeneration& input) const;
 +  // best の区切りが今の区切りと違えば、切り直す要求を返す。
