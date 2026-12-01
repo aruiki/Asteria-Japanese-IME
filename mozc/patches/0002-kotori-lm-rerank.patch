@@ -54989,7 +54989,7 @@ index 08373c4cb..92d0691a1 100644
      result = profiles->AddLanguageProfile(
          TsfProfile::GetTextServiceGuid(), TsfProfile::GetLangId(),
 diff --git a/src/win32/custom_action/custom_action.cc b/src/win32/custom_action/custom_action.cc
-index 7dc47c2f6..0c18b378b 100644
+index 7dc47c2f6..a661a2799 100644
 --- a/src/win32/custom_action/custom_action.cc
 +++ b/src/win32/custom_action/custom_action.cc
 @@ -33,6 +33,7 @@
@@ -55237,7 +55237,7 @@ index 7dc47c2f6..0c18b378b 100644
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
        tip32_path.c_str(), tip32_path.length(),
        mozc::win32::COMServerBitness::k32bit);
-@@ -525,6 +702,241 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
+@@ -525,6 +702,250 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
    return ERROR_SUCCESS;
  }
  
@@ -55388,7 +55388,11 @@ index 7dc47c2f6..0c18b378b 100644
 +    for (const std::wstring& sub : names) {
 +      HKEY key = nullptr;
 +      if (::RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ | view, &key) != ERROR_SUCCESS) continue;
-+      const bool rust_bundle = ContainsNoCase(ReadString(key, L"BundleUpgradeCode"), kRustBundleUpgradeCode);
++      // 同じ UpgradeCode の Mozc 版のセットアップ(v5.6 以降)は消さない。Rust 版は 5.5.x。
++      const std::wstring version = ReadString(key, L"DisplayVersion");
++      const bool rust_bundle =
++          ContainsNoCase(ReadString(key, L"BundleUpgradeCode"), kRustBundleUpgradeCode) &&
++          version.rfind(L"5.5.", 0) == 0;
 +      const std::wstring cache = ReadString(key, L"BundleCachePath");
 +      const std::wstring provider = ReadString(key, L"BundleProviderKey");
 +      ::RegCloseKey(key);
@@ -55461,7 +55465,12 @@ index 7dc47c2f6..0c18b378b 100644
 +      ::RegCloseKey(tip);
 +    }
 +  }
-+  RemoveRustBundleRegistration();
++  // セットアップ(Asteria-Setup.exe、Burn)から入れているときは、Burn が古いセットアップを自分で外す
++  // (同じ BundleUpgradeCode の版の古いもの)。ここで先に消すと、Burn が古いセットアップを起動できずに
++  // 失敗するので触らない。CustomActionData は wxs で [BURNMSIINSTALL] を渡す(Burn の下なら空でない)。
++  if (GetProperty(msi_handle, L"CustomActionData").empty()) {
++    RemoveRustBundleRegistration();
++  }
 +  return ERROR_SUCCESS;
 +}
 +

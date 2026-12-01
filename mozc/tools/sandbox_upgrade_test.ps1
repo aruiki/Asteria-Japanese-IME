@@ -1,28 +1,32 @@
-<#
+﻿<#
 .SYNOPSIS
-  Windows Sandbox で「古い版を入れる → 新しい MSI を入れる」を試し、入力方式の登録・一覧・
+  Windows Sandbox で「古い版を入れる → 新しい版を入れる」を試し、入力方式の登録・一覧・
   「インストールされているアプリ」・ファイルの前後を記録する(2026-12-01)。
 
   実機を汚さずに、更新の経路(Rust 版 v5.5.x → Mozc 版など)を確かめるための道具。Sandbox の中は
-  管理者なので、msiexec を /qn で動かす(UAC は出ない)。閉じると Sandbox の中身は消える。
+  管理者なので、UAC は出ない。閉じると Sandbox の中身は消える。
 
-  powershell -File mozc/tools/sandbox_upgrade_test.ps1 -OldMsi D:\dev\rollback-5.5.3\Asteria64.msi `
-    -NewMsi D:\dev\test-msi\Asteria-5.6.0-test4-x64.msi -Out D:\dev\test-msi\sbx-out
+  powershell -File mozc/tools/sandbox_upgrade_test.ps1 -Old D:\dev\rollback-5.5.3\Asteria64.msi `
+    -New D:\dev\test-msi\Asteria-5.6.0-test4-x64.msi -Out D:\dev\test-msi\sbx-out
 
-  結果: <Out>\0-clean.txt・1-old.txt・2-new.txt(状態)、old.log・new.log(msiexec の詳しいログ)、exit.txt。
+  -Old・-New には、順に入れるものを並べられる(例: 本体の MSI と高速化の MSI)。.msi は msiexec /qn、
+  .exe(Asteria-Setup.exe)は /quiet で動かす。.exe には同じフォルダーの *.msi も渡す(Burn は exe の隣の
+  同じ名前の MSI を、受け取らずに使う)。Sandbox には NVIDIA のドライバーがないので、Setup.exe は高速化を入れない。
+
+  結果: <Out>\0-clean.txt・1-old.txt・2-new.txt(状態)、old-<n>.log・new-<n>.log(詳しいログ)、exit.txt。
   Windows の機能「Windows サンドボックス」が要る。同時に 1 つしか動かない。
 #>
 param(
-  [Parameter(Mandatory = $true)][string]$OldMsi,
-  [Parameter(Mandatory = $true)][string]$NewMsi,
+  [Parameter(Mandatory = $true)][string[]]$Old,
+  [Parameter(Mandatory = $true)][string[]]$New,
   [Parameter(Mandatory = $true)][string]$Out,
-  [int]$TimeoutMinutes = 30
+  [int]$TimeoutMinutes = 40
 )
 $ErrorActionPreference = 'Stop'
 
 $sandbox = Join-Path $env:WINDIR 'System32\WindowsSandbox.exe'
 if (-not (Test-Path $sandbox)) { throw 'Windows サンドボックスが入っていない(Windows の機能で有効にする)' }
-foreach ($m in $OldMsi, $NewMsi) { if (-not (Test-Path $m)) { throw "MSI がない: $m" } }
+foreach ($m in $Old + $New) { if (-not (Test-Path $m)) { throw "ない: $m" } }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $outFull = (Resolve-Path $Out).Path
@@ -32,11 +36,26 @@ $work = "$outFull.work"
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 $oldDir = Join-Path $work 'old'; $newDir = Join-Path $work 'new'; $scriptDir = Join-Path $work 'script'
 New-Item -ItemType Directory -Force $oldDir, $newDir, $scriptDir | Out-Null
-# 別のドライブならコピーする。
-foreach ($pair in @(@($OldMsi, $oldDir), @($NewMsi, $newDir))) {
-  $dest = Join-Path $pair[1] 'setup.msi'
-  try { New-Item -ItemType HardLink -Path $dest -Target (Resolve-Path $pair[0]).Path | Out-Null }
-  catch { Copy-Item $pair[0] $dest }
+
+function Add-File([string]$src, [string]$dir) {
+  $dest = Join-Path $dir (Split-Path $src -Leaf)
+  if (Test-Path $dest) { return }
+  # 別のドライブならコピーする。
+  try { New-Item -ItemType HardLink -Path $dest -Target (Resolve-Path $src).Path | Out-Null }
+  catch { Copy-Item $src $dest }
+}
+# 1 つずつ別のフォルダー(old\1、old\2 …)に置き、Sandbox の中で順に入れる。
+foreach ($set in @(@{ Items = $Old; Dir = $oldDir }, @{ Items = $New; Dir = $newDir })) {
+  $i = 0
+  foreach ($item in $set.Items) {
+    $i++
+    $dir = Join-Path $set.Dir $i
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Add-File $item $dir
+    if ($item -like '*.exe') {
+      Get-ChildItem (Split-Path (Resolve-Path $item).Path) -Filter '*.msi' | ForEach-Object { Add-File $_.FullName $dir }
+    }
+  }
 }
 
 $inner = @'
@@ -49,28 +68,44 @@ function Dump([string]$name) {
   }
   $lines += '--- user input methods'
   $lines += Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag + ' ' + ($_.InputMethodTips -join ',') }
-  $lines += '--- installed apps'
+  $lines += '--- installed apps (SystemComponent=1 is hidden)'
   foreach ($v in 'Registry64', 'Registry32') {
     $u = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $v).OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
     foreach ($n in $u.GetSubKeyNames()) {
       $k = $u.OpenSubKey($n); $d = $k.GetValue('DisplayName')
-      if ($d -like '*Asteria*') { $lines += "$v $n $d $($k.GetValue('DisplayVersion'))" }
+      if ($d -like '*Asteria*') { $lines += "$v $n $d $($k.GetValue('DisplayVersion')) SystemComponent=$($k.GetValue('SystemComponent'))" }
     }
   }
   $lines += '--- files'
   foreach ($d in 'C:\Program Files\Asteria', 'C:\Program Files (x86)\Asteria') {
-    if (Test-Path $d) { $lines += "$d : $((Get-ChildItem $d -Recurse -File).Count) files"; $lines += Get-ChildItem $d -Filter '*tip*' -Recurse | ForEach-Object FullName }
+    if (Test-Path $d) {
+      $lines += "$d : $((Get-ChildItem $d -Recurse -File).Count) files"
+      $lines += Get-ChildItem $d -Recurse -Include '*tip*', 'asteria_engine.dll', '*.dict', 'ggml-cuda.dll' | ForEach-Object FullName
+    }
   }
   $lines += '--- pending delete at reboot'
   $lines += (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ }
   $lines | Out-File $f -Encoding utf8
 }
+function Install-Set([string]$name) {
+  foreach ($d in Get-ChildItem "C:\$name" -Directory | Sort-Object { [int]$_.Name }) {
+    $exe = Get-ChildItem $d.FullName -Filter '*.exe' | Select-Object -First 1
+    $log = "$o\$name-$($d.Name).log"
+    if ($exe) {
+      $p = Start-Process $exe.FullName -ArgumentList '/quiet', '/norestart', '/log', $log -Wait -PassThru
+      $what = $exe.Name
+    } else {
+      $msi = Get-ChildItem $d.FullName -Filter '*.msi' | Select-Object -First 1
+      $p = Start-Process msiexec -ArgumentList '/i', "`"$($msi.FullName)`"", '/qn', '/norestart', '/l*v', $log -Wait -PassThru
+      $what = $msi.Name
+    }
+    "$name $($d.Name) $what exit $($p.ExitCode)" | Out-File "$o\exit.txt" -Append -Encoding utf8
+  }
+}
 Dump '0-clean'
-$p = Start-Process msiexec -ArgumentList '/i', 'C:\old\setup.msi', '/qn', '/norestart', '/l*v', "$o\old.log" -Wait -PassThru
-"old exit $($p.ExitCode)" | Out-File "$o\exit.txt" -Encoding utf8
+Install-Set 'old'
 Dump '1-old'
-$p = Start-Process msiexec -ArgumentList '/i', 'C:\new\setup.msi', '/qn', '/norestart', '/l*v', "$o\new.log" -Wait -PassThru
-"new exit $($p.ExitCode)" | Out-File "$o\exit.txt" -Append -Encoding utf8
+Install-Set 'new'
 Dump '2-new'
 'done' | Out-File "$o\done.txt" -Encoding utf8
 '@
@@ -93,11 +128,11 @@ Set-Content -Path $wsbPath -Value $wsb -Encoding UTF8
 Start-Process $sandbox -ArgumentList "`"$wsbPath`""
 
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
-while (-not (Test-Path (Join-Path $Out 'done.txt'))) {
+while (-not (Test-Path (Join-Path $outFull 'done.txt'))) {
   if ((Get-Date) -gt $deadline) { throw "時間内に終わらなかった($TimeoutMinutes 分)。Sandbox の窓を見る" }
   Start-Sleep -Seconds 15
 }
 Get-Process WindowsSandbox* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-Get-Content (Join-Path $Out 'exit.txt')
-foreach ($n in '1-old', '2-new') { Get-Content (Join-Path $Out "$n.txt") }
+Get-Content (Join-Path $outFull 'exit.txt')
+foreach ($n in '1-old', '2-new') { Get-Content (Join-Path $outFull "$n.txt") }
