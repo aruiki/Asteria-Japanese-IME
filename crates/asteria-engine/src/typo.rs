@@ -27,6 +27,9 @@ const MAX_AI: usize = 4;
 const COST_PER_NAT: f64 = 500.0;
 /// ラティスと打ち間違いの起こりやすさで、打ったままより悪くてもよい幅(自然対数)。
 const PREFILTER_SLACK: f64 = 2.0;
+/// 今の 1 番目に子音が残る(「休みまs」)ときに要る差。残った子音は打ち間違いでしかないので、
+/// かなになる直し方が同じくらい自然なら直す(2026-12-02、調整用のセットで外れた 59 問のうち 9 問がこれだった)。
+const LEFTOVER_MARGIN: f64 = 0.0;
 
 /// 打ち間違いを直す道具。
 pub struct TypoFixer {
@@ -77,6 +80,16 @@ impl TypoFixer {
             return None;
         }
         Some(crate::hira_to_kata(&r))
+    }
+
+    /// キーの並びをかな(カタカナ)にする。かなにならないキーは英字のまま残す(「ヤスミマs」)。
+    pub fn raw_reading_of(&self, keys: &str) -> String {
+        let mut c = Composer::new(self.table.clone());
+        for ch in keys.chars() {
+            c.push(ch);
+        }
+        c.flush();
+        crate::hira_to_kata(&c.reading())
     }
 
     /// 1 か所だけ手を入れたキーの並びの、読み → 打ち間違いの起こりやすさ(読みごとに最大)。
@@ -152,9 +165,17 @@ impl TypoFixer {
         if typed.len() < MIN_KEYS || typed.len() > MAX_KEYS || !typed.is_ascii() {
             return None;
         }
-        if self.reading_of(typed).as_deref() != Some(typed_reading) {
+        // 打ったままの読み。子音が残ること(「ヤスミマｓ」)もある。Mozc は残った英字を全角にするので、そろえて比べる。
+        let raw = self.raw_reading_of(typed);
+        if raw.is_empty() || fold_letters(&raw) != fold_letters(typed_reading) {
             return None;
         }
+        // 今の 1 番目に子音が残っているときだけ(Mozc の側の補正で「西九州新幹線」のように直っていれば、ふつうに比べる。
+        // 直っている文まで差 0 で置き換えて 4 問外した、2026-12-02)。
+        let leftover = raw.chars().any(|c| c.is_ascii_alphabetic())
+            && fold_letters(typed_surface)
+                .chars()
+                .any(|c| c.is_ascii_alphabetic());
         // 全体の文(AI に渡す)。
         let top_sentence = |reading: &str| -> Option<String> {
             let mut lattice = Lattice::new(Config::default());
@@ -198,15 +219,22 @@ impl TypoFixer {
             let start = prefix.saturating_sub(WINDOW);
             let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
             let end = (chars.len() - suffix + WINDOW).min(chars.len());
-            let typed_cost = *typed_cache
-                .entry((start, typed_end))
-                .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
-            let (Some(typed_cost), Some(cost)) = (typed_cost, local_cost(&chars[start..end]))
-            else {
+            let Some(cost) = local_cost(&chars[start..end]) else {
                 continue;
             };
-            let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
-            if prior > -PREFILTER_SLACK {
+            // 子音が残る読みはラティスで比べられないので、直した所のコストそのものと打ち間違いの起こりやすさで並べる。
+            let prior = if leftover {
+                channel - cost as f64 / COST_PER_NAT
+            } else {
+                let typed_cost = *typed_cache
+                    .entry((start, typed_end))
+                    .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
+                let Some(typed_cost) = typed_cost else {
+                    continue;
+                };
+                (typed_cost - cost) as f64 / COST_PER_NAT + channel
+            };
+            if leftover || prior > -PREFILTER_SLACK {
                 pool.push((
                     prior,
                     TypoFix {
@@ -251,13 +279,31 @@ impl TypoFixer {
                 );
             }
         }
+        let margin = if leftover {
+            LEFTOVER_MARGIN
+        } else {
+            self.margin
+        };
         let mut best: Option<(f64, &TypoFix)> = None;
         for (i, (_, f)) in pool.iter().enumerate() {
             let total = f64::from(lm[i + 1]) + f.channel;
-            if total - base > self.margin && best.map_or(true, |(b, _)| total > b) {
+            if total - base > margin && best.map_or(true, |(b, _)| total > b) {
                 best = Some((total, f));
             }
         }
         best.map(|(_, f)| f.clone())
     }
+}
+
+/// 全角の英字を半角の小文字にそろえる(Mozc は残った子音を全角で渡す)。
+fn fold_letters(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'Ａ'..='Ｚ' | 'ａ'..='ｚ' => {
+                char::from_u32(c as u32 - 0xFEE0).map_or(c, |a| a.to_ascii_lowercase())
+            }
+            'A'..='Z' => c.to_ascii_lowercase(),
+            _ => c,
+        })
+        .collect()
 }

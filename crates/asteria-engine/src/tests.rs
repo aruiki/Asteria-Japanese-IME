@@ -383,6 +383,90 @@ fn typo_reading_rejects_leftover_letters() {
     );
 }
 
+/// 英字が残る文を低く採点する(残った子音の試験)。
+struct DislikesLetters;
+
+impl Scorer for DislikesLetters {
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        Some(vec![0.0; request.candidates.len()])
+    }
+
+    fn lm_scores(
+        &mut self,
+        _left_context: &str,
+        candidates: &[String],
+        _cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        Some(
+            candidates
+                .iter()
+                .map(|c| {
+                    if c.chars()
+                        .any(|ch| ch.is_ascii_alphabetic() || ('ａ'..='ｚ').contains(&ch))
+                    {
+                        -10.0
+                    } else if c == "今日は天気" {
+                        10.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+#[test]
+fn typo_fixes_leftover_consonant() {
+    let d = dict();
+    let fixer = crate::TypoFixer::default();
+    let mut scorer = DislikesLetters;
+    let cancel = no_cancel();
+    // 最後に s が余って「今日は天気s」。Mozc は残った子音を全角で渡す。
+    let typed = "kyouhatenkis";
+    assert_eq!(fixer.reading_of(typed), None);
+    let got = fixer
+        .fix(
+            &d,
+            &mut scorer,
+            typed,
+            "キョウハテンキｓ",
+            "今日は天気ｓ",
+            "",
+            &cancel,
+        )
+        .expect("leftover consonant is fixed");
+    assert_eq!(got.reading, "キョウハテンキ");
+    assert_eq!(got.surface, "今日は天気");
+    // 1 番目にもう子音が残っていなければ、ふつうの差(2.0)で比べる。この採点では差 0 なので直さない。
+    let mut flat = DislikesLetters;
+    assert_eq!(
+        fixer.fix(
+            &d,
+            &mut flat,
+            typed,
+            "キョウハテンキｓ",
+            "今日は天気",
+            "",
+            &cancel
+        ),
+        None
+    );
+    // 読みが打ったキーと合わないときは何もしない。
+    assert_eq!(
+        fixer.fix(
+            &d,
+            &mut scorer,
+            typed,
+            "キョウハテンキ",
+            "今日は天気",
+            "",
+            &cancel
+        ),
+        None
+    );
+}
+
 /// 英字を含む文を高く採点する(英語の名前の試験)。
 struct LikesAscii;
 
