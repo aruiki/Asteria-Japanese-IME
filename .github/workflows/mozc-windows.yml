@@ -33,6 +33,11 @@ on:
       - eval/imebench/Ime*.cs
       - training/collocations/**
       - training/lexicon/**
+      # AI で文を選び直すエンジン(asteria_engine.dll)と辞書(docs/adr/0093)。
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - data/dict-src/**
 
 permissions:
   contents: write
@@ -167,6 +172,30 @@ jobs:
           foreach ($name in @('fast_collocations.txt', 'fast_collocations.json', 'NOTICE-fast-collocations.txt')) {
             Copy-Item "target/kotori/fast-collocations-v1/$name" ../mozc-src/src/data/kotori/
           }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kotori
+          # PR ごとの保存が Bazel の保存を押し出したので、main だけで保存する(#264)。
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # AI で文を選び直す Rust のエンジンと、その辞書(docs/adr/0093)。変換サーバーが LoadLibrary で読む。
+      - name: AI の選び直しのエンジンと辞書を作る
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          git submodule update --init --depth 1 third_party/llama.cpp
+          if ($LASTEXITCODE -ne 0) { throw 'llama.cpp を取得できない' }
+          cargo build --release --locked -p asteria-engine-ffi --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'asteria_engine.dll を作れない' }
+          bash data/dict-src/fetch.sh
+          if ($LASTEXITCODE -ne 0) { throw '辞書の元を取得できない' }
+          cargo run --release --locked -p asteria-dictc --target x86_64-pc-windows-msvc -- data/dict-src/mozc target/asteria/system.dict
+          if ($LASTEXITCODE -ne 0) { throw '辞書を作れない' }
+          Copy-Item target/x86_64-pc-windows-msvc/release/asteria_engine_ffi.dll ../mozc-src/src/data/kotori/asteria_engine.dll
+          Copy-Item target/asteria/system.dict ../mozc-src/src/data/kotori/asteria_system.dict
+          Get-Item ../mozc-src/src/data/kotori/asteria_engine.dll, ../mozc-src/src/data/kotori/asteria_system.dict | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
       - name: 最終比較した短文語彙と全帰属を配置する
         shell: pwsh
         working-directory: kotori

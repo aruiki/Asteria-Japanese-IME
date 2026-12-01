@@ -4,7 +4,7 @@
 # 使い方(WSL などの bash): mozc/tools/make_patches.sh <Mozc の作業ツリー> <素の Mozc の clone>
 #   作業ツリー: google/mozc a069a88d に 0001〜0003 を当てて手を入れたもの(Windows なら /mnt/c/... で指す)
 #   基点: 作業ツリーとは独立した clone / bare clone(a069a88d を含む)。作業用 clone は毎回一時フォルダへ作る。
-# モデル(*.gguf)、生成連語辞書、third_party、bazel の出力は含めない。インストーラと同梱物(src/win32/installer、
+# モデル(*.gguf)、生成連語辞書、AI の選び直しのエンジンと辞書(asteria_engine.dll・asteria_system.dict)、third_party、bazel の出力は含めない。インストーラと同梱物(src/win32/installer、
 # src/data/kotori)は 0003、それ以外は 0002 に入れる。最後に素のコミットに 0001〜0003 が順に当たるか確かめる。
 set -euo pipefail
 # Bazelの//target用の設定を継承すると、/c/...をWindows Gitへ変換できず別の場所へcloneしてしまう。
@@ -27,7 +27,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/kotori-patch.XXXXXX")"
 echo "patch scratch: $WORK"
 cd "$MZ"
 FILES=$( (git -c core.quotepath=off diff --name-only $BASE; git -c core.quotepath=off ls-files --others --exclude-standard) |
-  grep -v '\.gguf$' | grep -vE '^src/data/kotori/(fast_collocations\.(txt|json)|NOTICE-fast-collocations\.txt|short_lexicon\.(tsv|json)|NOTICE-short-lexicon\.txt|corpus_collocations\.(txt|json)|NOTICE-corpus-collocations\.txt)$' |
+  grep -v '\.gguf$' | grep -vE '^src/data/kotori/(fast_collocations\.(txt|json)|NOTICE-fast-collocations\.txt|short_lexicon\.(tsv|json)|NOTICE-short-lexicon\.txt|corpus_collocations\.(txt|json)|NOTICE-corpus-collocations\.txt|asteria_engine\.dll|asteria_system\.dict)$' |
   grep -v '^src/third_party' | grep -v '^src/bazel-' | sort -u)
 echo "$(echo "$FILES" | wc -l) files"
 # 作り直す clone は 1 行ずつ確かめる(&& でつなぐと set -e が効かず、失敗すると Mozc の作業ツリーのまま

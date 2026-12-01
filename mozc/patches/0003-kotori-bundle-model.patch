@@ -1,9 +1,9 @@
 diff --git a/src/data/kotori/BUILD.bazel b/src/data/kotori/BUILD.bazel
 new file mode 100644
-index 000000000..f6359a303
+index 000000000..4bf1d5016
 --- /dev/null
 +++ b/src/data/kotori/BUILD.bazel
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +# Kotori: MSI に同梱する物(docs/adr/0016、0017)。モデル(*.gguf)はコミットしないので、ビルドの前に
 +# ここに置く(mozc/README.md)。
 +package(default_visibility = ["//visibility:public"])
@@ -17,6 +17,10 @@ index 000000000..f6359a303
 +    "NOTICE-fast-collocations.txt",
 +    "zenz-v2.5-small-q8_0.gguf",
 +    "genmai-310M-q8_0.gguf",
++    # Asteria: AI で文を選び直す Rust のエンジン(docs/adr/0093)とその辞書。ビルドの前にここに置く
++    # (CI は crates/asteria-engine-ffi と asteria-dictc で作る)。
++    "asteria_engine.dll",
++    "asteria_system.dict",
 +    "tinyswallow-1.5b-q5_k_m.gguf",
 +    "NOTICE-zenz.txt",
 +    "NOTICE-tinyswallow.txt",
@@ -2018,7 +2022,7 @@ index 000000000..b1b8461ed
 +}
 \ No newline at end of file
 diff --git a/src/win32/installer/BUILD.bazel b/src/win32/installer/BUILD.bazel
-index 1c31b5159..770313bc8 100644
+index 1c31b5159..370cec780 100644
 --- a/src/win32/installer/BUILD.bazel
 +++ b/src/win32/installer/BUILD.bazel
 @@ -56,6 +56,7 @@ mozc_py_binary(
@@ -2037,7 +2041,7 @@ index 1c31b5159..770313bc8 100644
          "//gui/tool:mozc_tool_win",
          "//renderer/win32:win32_renderer_main",
          "//server:mozc_server_win",
-@@ -93,6 +95,33 @@ genrule(
+@@ -93,6 +95,35 @@ genrule(
          "//base:mozc_version_txt",
          "//data/images/win:product_icon.ico",
          "//data/installer:credits_en.html",
@@ -2053,6 +2057,8 @@ index 1c31b5159..770313bc8 100644
 +        "//data/kotori:fast_collocations.json",
 +        "//data/kotori:NOTICE-fast-collocations.txt",
 +        "//data/kotori:genmai-310M-q8_0.gguf",
++        "//data/kotori:asteria_engine.dll",
++        "//data/kotori:asteria_system.dict",
 +        "//data/kotori:NOTICE-tinyswallow.txt",
 +        # Kotori: build_installer.py は KotoriNoticeDir から読む。変わったら作り直すように並べる。
 +        "//data/kotori:NOTICE-third-party.txt",
@@ -2071,7 +2077,7 @@ index 1c31b5159..770313bc8 100644
          "@qt_win//:bin/Qt6Core.dll",
          "@wix//:wix.exe",
      ] + select({
-@@ -117,6 +146,27 @@ genrule(
+@@ -117,6 +148,29 @@ genrule(
          "--custom_action=$(location //win32/custom_action)",
          "--icon_path=$(location //data/images/win:product_icon.ico)",
          "--credit_file=$(location //data/installer:credits_en.html)",
@@ -2083,6 +2089,8 @@ index 1c31b5159..770313bc8 100644
 +        "--collocations_manifest=$(location //data/kotori:fast_collocations.json)",
 +        "--collocations_notice=$(location //data/kotori:NOTICE-fast-collocations.txt)",
 +        "--genmai_model=$(location //data/kotori:genmai-310M-q8_0.gguf)",
++        "--asteria_engine_dll=$(location //data/kotori:asteria_engine.dll)",
++        "--asteria_engine_dict=$(location //data/kotori:asteria_system.dict)",
 +        "--zenz_notice=$(location //data/kotori:NOTICE-zenz.txt)",
 +        "--english_dictionary=$(location //rewriter:KotoriEnglish.tsv)",
 +        "--llm_model=$(location //data/kotori:tinyswallow-1.5b-q5_k_m.gguf)",
@@ -2112,10 +2120,10 @@ index 000000000..cb12e3fc0
 +  <String Id="ProgressDlgTextUpdating" Value="Asteriaを更新しています。完了までそのままお待ちください。" />
 +</WixLocalization>
 diff --git a/src/win32/installer/build_installer.py b/src/win32/installer/build_installer.py
-index c2e71a077..255b3e154 100644
+index c2e71a077..ae8f092db 100644
 --- a/src/win32/installer/build_installer.py
 +++ b/src/win32/installer/build_installer.py
-@@ -154,6 +154,31 @@ def run_wix4(args) -> None:
+@@ -154,6 +154,33 @@ def run_wix4(args) -> None:
        '-define', f'MozcTIP64Path={mozc_tip64}',
        '-define', f'MozcBroker64Path={mozc_broker}',
        '-define', f'MozcServer64Path={mozc_server}',
@@ -2127,6 +2135,8 @@ index c2e71a077..255b3e154 100644
 +      '-define', f'KotoriCollocationsManifestPath={pathlib.Path(args.collocations_manifest).resolve()}',
 +      '-define', f'KotoriCollocationsNoticePath={pathlib.Path(args.collocations_notice).resolve()}',
 +      '-define', f'KotoriGenmaiModelPath={pathlib.Path(args.genmai_model).resolve()}',
++      '-define', f'AsteriaEngineDllPath={pathlib.Path(args.asteria_engine_dll).resolve()}',
++      '-define', f'AsteriaEngineDictPath={pathlib.Path(args.asteria_engine_dict).resolve()}',
 +      '-define', f'KotoriZenzNoticePath={pathlib.Path(args.zenz_notice).resolve()}',
 +      # Kotori: 第三者の表示は NOTICE-zenz.txt と同じ data/kotori に置く(カード 41)。
 +      '-define', f'KotoriNoticeDir={pathlib.Path(args.zenz_notice).resolve().parent}',
@@ -2147,7 +2157,7 @@ index c2e71a077..255b3e154 100644
        '-define', f'MozcCacheService64Path={mozc_cache_service}',
        '-define', f'MozcRenderer64Path={mozc_renderer}',
        '-define', f'MozcToolPath={mozc_tool}',
-@@ -176,6 +201,55 @@ def run_wix4(args) -> None:
+@@ -176,6 +203,55 @@ def run_wix4(args) -> None:
    exec_command(commands, cwd=os.getcwd())
  
  
@@ -2203,7 +2213,7 @@ index c2e71a077..255b3e154 100644
  def main():
    parser = argparse.ArgumentParser()
    parser.add_argument('--output', type=str)
-@@ -192,6 +266,21 @@ def main():
+@@ -192,6 +268,23 @@ def main():
    parser.add_argument('--custom_action', type=str)
    parser.add_argument('--icon_path', type=str)
    parser.add_argument('--credit_file', type=str)
@@ -2216,6 +2226,8 @@ index c2e71a077..255b3e154 100644
 +  parser.add_argument('--collocations_notice', type=str, required=True)
 +  parser.add_argument('--llama_base', type=str, required=True)
 +  parser.add_argument('--genmai_model', type=str)
++  parser.add_argument('--asteria_engine_dll', type=str, required=True)
++  parser.add_argument('--asteria_engine_dict', type=str, required=True)
 +  parser.add_argument('--zenz_notice', type=str)
 +  parser.add_argument('--english_dictionary', type=str)
 +  for name in ('llm_model', 'llm_notice', 'llama_dll', 'llama_license', 'ui_ext',
@@ -2225,7 +2237,7 @@ index c2e71a077..255b3e154 100644
    parser.add_argument('--qt_core_dll', type=str)
    parser.add_argument('--wxs_path', type=str)
    parser.add_argument('--wix_path', type=str)
-@@ -220,6 +309,8 @@ def main():
+@@ -220,6 +313,8 @@ def main():
  
    args = parser.parse_args()
  
@@ -2235,7 +2247,7 @@ index c2e71a077..255b3e154 100644
  
  
 diff --git a/src/win32/installer/installer_oss_64bit.wxs b/src/win32/installer/installer_oss_64bit.wxs
-index e30c37ad4..723bf1426 100644
+index e30c37ad4..e51c843dc 100644
 --- a/src/win32/installer/installer_oss_64bit.wxs
 +++ b/src/win32/installer/installer_oss_64bit.wxs
 @@ -48,7 +48,7 @@
@@ -2441,7 +2453,7 @@ index e30c37ad4..723bf1426 100644
        <ComponentRef Id="MozcTIP32" />
        <ComponentRef Id="MozcTIP64" />
        <?if $(var.MozcTIP64ArmPath) != "" and $(var.MozcTIP64XPath) != "" ?>
-@@ -148,6 +293,27 @@
+@@ -148,6 +293,28 @@
        <?endif?>
        <ComponentRef Id="MozcBroker" />
        <ComponentRef Id="MozcConverter" />
@@ -2453,6 +2465,7 @@ index e30c37ad4..723bf1426 100644
 +      <ComponentRef Id="KotoriCollocationsManifest" />
 +      <ComponentRef Id="KotoriCollocationsNotice" />
 +      <ComponentRef Id="KotoriGenmaiModel" />
++      <ComponentRef Id="AsteriaEngine" />
 +      <ComponentRef Id="KotoriZenzNotice" />
 +      <ComponentRef Id="KotoriLlmModel" />
 +      <ComponentRef Id="KotoriDesktopShortcut" />
@@ -2469,7 +2482,7 @@ index e30c37ad4..723bf1426 100644
        <ComponentRef Id="MozcCacheService" />
        <ComponentRef Id="MozcRenderer" />
        <ComponentRef Id="MozcTool" />
-@@ -190,9 +356,26 @@
+@@ -190,9 +357,26 @@
      <CustomAction Id="RestoreServiceState" DllEntry="RestoreServiceState" Impersonate="no" Execute="deferred" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
      <CustomAction Id="StopCacheServiceForRollback" DllEntry="StopCacheService" Impersonate="no" Execute="rollback" Return="ignore" BinaryRef="mozc_installer_helper.dll" />
      <CustomAction Id="NewerVersionError" Error="4000" />
@@ -2496,7 +2509,7 @@ index e30c37ad4..723bf1426 100644
        <Custom Action="HideCancelButton" After="InitialInstallation" />
        <Custom Action="SaveCustomActionData" Before="StopServices" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
        <StopServices />
-@@ -208,6 +391,8 @@
+@@ -208,6 +392,8 @@
          needs to be callled before the InstallValidate action.
        -->
        <Custom Action="ShutdownServer" Before="InstallValidate" />
@@ -2505,7 +2518,7 @@ index e30c37ad4..723bf1426 100644
        <Custom Action="NewerVersionError" After="FindRelatedProducts" Condition="NEWERVERSIONDETECTED" />
        <!--
          RemoveExistingProducts needs to be scheduled between InstallExecute and
-@@ -217,6 +402,9 @@
+@@ -217,6 +403,9 @@
        -->
        <InstallExecute Before="RemoveExistingProducts" />
        <RemoveExistingProducts Before="StopCacheServiceForRollback" />
@@ -2515,7 +2528,7 @@ index e30c37ad4..723bf1426 100644
        <!--
          When the installer enters rollback mode, the cache service should be
          stopped before RemoveExistingProducts is invoked.
-@@ -233,15 +421,75 @@
+@@ -233,15 +422,81 @@
        <Custom Action="EnsureAllApplicationPackagesPermisssions" Before="InitialInstallationCommit" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
        <Custom Action="InitialInstallationCommit" Before="FixupConfigFilePermission" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
        <Custom Action="FixupConfigFilePermission" Before="EnableTipProfile" Condition="NOT (REMOVE=&quot;ALL&quot;)" />
@@ -2536,6 +2549,12 @@ index e30c37ad4..723bf1426 100644
 +      <Directory Id="MozcDir" Name="Asteria">
 +        <Component Id="KotoriZenzModel">
 +          <File Id="zenz_model.gguf" Name="zenz-v2.5-small-q8_0.gguf" DiskId="1" Checksum="yes" Source="$(var.KotoriZenzModelPath)" Vital="yes" />
++        </Component>
++        <!-- Asteria: AI で文を選び直す Rust のエンジンと、その辞書(docs/adr/0093)。変換サーバーが
++             LoadLibrary で読む。無ければ今までどおり Mozc の文だけで動く。 -->
++        <Component Id="AsteriaEngine">
++          <File Id="asteria_engine.dll" Name="asteria_engine.dll" DiskId="1" Checksum="yes" Source="$(var.AsteriaEngineDllPath)" Vital="yes" />
++          <File Id="asteria_system.dict" Name="asteria_system.dict" DiskId="1" Checksum="yes" Source="$(var.AsteriaEngineDictPath)" Vital="yes" />
 +        </Component>
 +        <!-- Asteria: 変換の中心の zenz(genmai-310M、全品質。docs/adr/0085)。 -->
 +        <Component Id="KotoriGenmaiModel">
@@ -2597,7 +2616,7 @@ index e30c37ad4..723bf1426 100644
          <Component Id="MozcConverter">
            <File Id="mozc_server.exe" Name="mozc_server.exe" DiskId="1" Checksum="yes" Source="$(var.MozcServer64Path)" Vital="yes" />
          </Component>
-@@ -270,18 +518,28 @@
+@@ -270,18 +525,28 @@
            -->
            <ServiceControl Id="StopMozcCacheService" Name="KotoriCacheService" Stop="both" Remove="uninstall" Wait="yes" />
          </Component>
@@ -2634,7 +2653,7 @@ index e30c37ad4..723bf1426 100644
            </Component>
          <?endif?>
          <Component Id="MozcBroker" Permanent="no">
-@@ -379,7 +637,49 @@
+@@ -379,7 +644,49 @@
        mozc_renderer.exe automatically after user logon.
      -->
      <Component Id="PrelaunchProcesses" Directory="TARGETDIR">
