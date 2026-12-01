@@ -1,14 +1,15 @@
 # ライセンス一覧(docs/SPEC.md 16.1、REQ-16-2)
 
-新しい依存やデータを足す PR は、この表に書き足してからマージする。GPL 系は取り込まない。
+新しい依存やデータを足す PR は、この表に書き足してからマージする。依存には GPL 系を取り込まない(Asteria 自身は AGPL-3.0)。
 配布物には `THIRD_PARTY_NOTICES.txt`(`just notices` で作る)を同梱する(REQ-16-1)。
 
 ## 本体
 
 | 構成要素 | ライセンス | 備考 |
 | --- | --- | --- |
-| Asteria のソースコード | Apache-2.0 OR MIT | `LICENSE-APACHE`、`LICENSE-MIT` |
-| キーマップ・ローマ字表(`data/keymaps`、`data/romaji`) | Apache-2.0 OR MIT | 本プロジェクトで作成 |
+| Asteria のソースコード(Mozc への変更 `mozc/patches`、`crates`、道具) | AGPL-3.0-only | `LICENSE`。2026-12-02 から(それより前に公開した版は Apache-2.0 OR MIT のまま) |
+| キーマップ・ローマ字表(`data/keymaps`、`data/romaji`) | AGPL-3.0-only | 本プロジェクトで作成 |
+| Mozc の元のコード | BSD-3-Clause(Google) | Asteria の変更を当てても、Mozc の部分は元のライセンスのまま |
 
 ## Windows 版の MSI(Mozc 版、現在の配布物)に同梱するもの
 

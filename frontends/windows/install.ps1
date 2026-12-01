@@ -62,7 +62,7 @@ Install-File (Join-Path $Source 'asteria_tip.dll') $Destination
 Install-File (Join-Path $Source 'data\system.dict') (Join-Path $Destination 'data')
 if ($hasX86) { Install-File (Join-Path $Source 'x86\asteria_tip.dll') (Join-Path $Destination 'x86') }
 # ライセンスの文書があれば一緒に置く(REQ-16-1)。
-foreach ($doc in @('THIRD_PARTY_NOTICES.txt', 'LICENSE-APACHE', 'LICENSE-MIT', 'README.txt')) {
+foreach ($doc in @('THIRD_PARTY_NOTICES.txt', 'LICENSE', 'README.txt')) {
   $path = Join-Path $Source $doc
   if (Test-Path $path) { Install-File $path $Destination }
 }

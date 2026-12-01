@@ -81,7 +81,7 @@ def rtf_escape(s):
 
 text = """Asteria日本語入力 使用許諾と第三者ソフトウェアの表示
 
-Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.、BSD-3-Clause)を改変した日本語入力です。Asteria は Google が提供・推奨するものではありません。Asteria 独自の改変部分も BSD-3-Clause で提供します。
+Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.、BSD-3-Clause)を改変した日本語入力です。Asteria は Google が提供・推奨するものではありません。Asteria 独自の部分(Mozc への変更、AI で文を選び直すエンジン、設定画面など)は GNU Affero General Public License v3.0(AGPL-3.0)で提供します。全文はこの文書の最後にあります。ソースコードは https://github.com/aruiki/Asteria-Japanese-IME で入手できます。
 
 本ソフトウェアは「現状のまま」提供され、明示または黙示を問わず、いかなる保証もありません。
 
@@ -104,6 +104,9 @@ Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.�
 
 Asteria はインターネットに接続しません。変換と AI の処理は、すべてこの PC の中で行います。
 """
+# Asteria 自身のライセンス(AGPL-3.0)の全文。同意画面とインストール先の license.rtf で渡す(2026-12-02)。
+text += "\n\n■ Asteria のライセンス(GNU Affero General Public License v3.0)の全文\n\n" + (
+    Path(__file__).resolve().parents[2] / "LICENSE").read_text(encoding="utf-8")
 rtf = ("{\\rtf1\\ansi\\ansicpg932\\deff0{\\fonttbl{\\f0\\fnil\\fcharset128 Yu Gothic UI;}}"
        "\\viewkind4\\uc1\\pard\\f0\\fs18 " + rtf_escape(text) + "}")
 (out / "license.rtf").write_text(rtf, encoding="ascii")
