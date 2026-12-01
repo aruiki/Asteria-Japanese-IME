@@ -54,6 +54,7 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 | 予測 | `mozc/eval_predict.py --warm 1`(`--suggest` で入力中の候補) | 当たり・節約文字数・外れ候補の割合 |
 | 単体テスト | `bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test` | 通る(CI でも回る) |
 | 設定画面 | `mozc/tools/capture_window.py`(MSI を展開した mozc_tool) | 崩れない。倍率・ダークモード |
+| 更新の経路(導入) | `mozc/tools/sandbox_upgrade_test.ps1 -OldMsi <前の版> -NewMsi <新しい MSI>`(Windows Sandbox) | 古い IME の登録・一覧の項目・「アプリ」の項目が残らず、新しい IME が一覧にある |
 
 評価と調整の環境変数は `mozc/README.md` の一覧。性能表は `docs/PERFORMANCE.md`。
 

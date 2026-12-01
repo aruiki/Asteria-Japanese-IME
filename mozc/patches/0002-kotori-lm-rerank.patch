@@ -54989,7 +54989,7 @@ index 08373c4cb..92d0691a1 100644
      result = profiles->AddLanguageProfile(
          TsfProfile::GetTextServiceGuid(), TsfProfile::GetLangId(),
 diff --git a/src/win32/custom_action/custom_action.cc b/src/win32/custom_action/custom_action.cc
-index 7dc47c2f6..5ebfd10f0 100644
+index 7dc47c2f6..0c18b378b 100644
 --- a/src/win32/custom_action/custom_action.cc
 +++ b/src/win32/custom_action/custom_action.cc
 @@ -33,6 +33,7 @@
@@ -55190,7 +55190,36 @@ index 7dc47c2f6..5ebfd10f0 100644
    return ERROR_SUCCESS;
  }
  
-@@ -461,7 +616,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -325,6 +480,28 @@ UINT __stdcall EnableTipProfile(MSIHANDLE msi_handle) {
+     return ERROR_SUCCESS;
+   }
+ 
++  // Asteria: Rust 版(v5.5.x)の IME を利用者の言語の一覧から外す。登録は CleanupRustAsteria で
++  // もう消えているので InstallLayoutOrTip(ILOT_UNINSTALL)は効かない(2026-12-01、Windows Sandbox で
++  // 確認)。一覧の値(User Profile\<言語> の "0411:{CLSID}{プロファイル}")を直接消す。
++  {
++    constexpr wchar_t kRustTipEntry[] =
++        L"0411:{797AD563-3368-4DCB-B3E7-8B0306B42B67}{D8E58E42-4B5C-4E34-88D5-355F38FE91A4}";
++    HKEY profiles = nullptr;
++    if (::RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\International\\User Profile", 0,
++                        KEY_READ | KEY_SET_VALUE, &profiles) == ERROR_SUCCESS) {
++      wchar_t lang[128];
++      for (DWORD i = 0;; ++i) {
++        DWORD len = static_cast<DWORD>(std::size(lang));
++        if (::RegEnumKeyExW(profiles, i, lang, &len, nullptr, nullptr, nullptr, nullptr) !=
++            ERROR_SUCCESS) {
++          break;
++        }
++        ::RegDeleteKeyValueW(profiles, lang, kRustTipEntry);
++      }
++      ::RegCloseKey(profiles);
++    }
++  }
++
+   // 0x0411 == MAKELANGID(LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN)
+   const auto desc = ::mozc::win32::StrCatW(L"0x0411:", clsid, profile_id);
+ 
+@@ -461,7 +638,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
                             &native_machine);
    const bool is_arm64_machine =
        SUCCEEDED(result) && native_machine == IMAGE_FILE_MACHINE_ARM64;
@@ -55199,7 +55228,7 @@ index 7dc47c2f6..5ebfd10f0 100644
        is_arm64_machine ? mozc::kMozcTIP64X : mozc::kMozcTIP64);
  
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
-@@ -474,7 +629,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -474,7 +651,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
    }
  
    // Register 32-bit TIP COM server.
@@ -55208,7 +55237,7 @@ index 7dc47c2f6..5ebfd10f0 100644
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
        tip32_path.c_str(), tip32_path.length(),
        mozc::win32::COMServerBitness::k32bit);
-@@ -525,6 +680,66 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
+@@ -525,6 +702,241 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
    return ERROR_SUCCESS;
  }
  
@@ -55261,6 +55290,181 @@ index 7dc47c2f6..5ebfd10f0 100644
 +  return ERROR_SUCCESS;
 +}
 +
++// Asteria: Rust 版(v5.5.x)の残りを片付ける(2026-12-01)。Rust 版の MSI は、更新で消されるとき
++// (UPGRADINGPRODUCTCODE)には IME の登録を外さず、IME の DLL も残す(次の Rust 版が同じ登録を使う前提)。
++// そのため Mozc 版へ更新すると、動かない「Asteria日本語入力」が入力方式の一覧に残り、Rust 版のセットアップ
++// (Asteria-Setup.exe、WiX の bundle)の登録も「インストールされているアプリ」に残っていた。
++// 1) Rust 版の IME の DLL の DllUnregisterServer(regsvr32 /u)で登録を外す。
++// 2) その DLL を消す(使用中なら名前を変えて次の再起動で消す)。空になったフォルダも次の再起動で消す。
++// 3) Rust 版のセットアップの登録(アンインストールの一覧・依存の登録・セットアップの写し)を消す。
++// Rust 版が入ったことがなければ何もしない。NVIDIA 高速化(cuda フォルダ)は別の製品なので触らない。
++// RemoveExistingProducts(Rust 版の MSI を消す)の後に動かす。[Return='ignore']
++namespace {
++
++// Rust 版のセットアップ(frontends/windows/bundle/AsteriaSetup.wxs)の UpgradeCode。
++constexpr wchar_t kRustBundleUpgradeCode[] = L"{3D1B6A52-6E2C-4C55-9B77-0E3A9C5B2F41}";
++// Rust 版の IME(asteria-tip-win)の CLSID。DllUnregisterServer は CTF\TIP の下に空のキーを残す。
++constexpr wchar_t kRustTipClsid[] = L"{797AD563-3368-4DCB-B3E7-8B0306B42B67}";
++
++std::vector<std::wstring> FindFiles(const std::wstring& dir, const wchar_t* pattern) {
++  std::vector<std::wstring> out;
++  WIN32_FIND_DATAW data;
++  HANDLE find = ::FindFirstFileW((dir + L"\\" + pattern).c_str(), &data);
++  if (find == INVALID_HANDLE_VALUE) return out;
++  do {
++    if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) out.push_back(dir + L"\\" + data.cFileName);
++  } while (::FindNextFileW(find, &data));
++  ::FindClose(find);
++  return out;
++}
++
++void RunAndWait(const std::wstring& exe, const std::wstring& args) {
++  std::wstring cmd = L"\"" + exe + L"\" " + args;
++  STARTUPINFOW si = {sizeof(si)};
++  PROCESS_INFORMATION pi = {};
++  if (!::CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
++                        nullptr, nullptr, &si, &pi)) {
++    return;
++  }
++  ::WaitForSingleObject(pi.hProcess, 30 * 1000);
++  ::CloseHandle(pi.hThread);
++  ::CloseHandle(pi.hProcess);
++}
++
++void DeleteOrScheduleDelete(const std::wstring& path) {
++  if (::DeleteFileW(path.c_str())) return;
++  // 入力中のアプリが読み込んでいる DLL は消せないので、名前を変えて次の再起動で消す。
++  const std::wstring moved = path + L"." + std::to_wstring(::GetTickCount64()) + kMovedTipSuffix;
++  if (::MoveFileExW(path.c_str(), moved.c_str(), 0)) {
++    if (!::DeleteFileW(moved.c_str())) {
++      ::MoveFileExW(moved.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
++    }
++  } else {
++    ::MoveFileExW(path.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
++  }
++}
++
++std::wstring ReadString(HKEY key, const wchar_t* name) {
++  wchar_t buf[2048];
++  DWORD size = sizeof(buf);
++  DWORD type = 0;
++  if (::RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size) !=
++          ERROR_SUCCESS ||
++      (type != REG_SZ && type != REG_MULTI_SZ && type != REG_EXPAND_SZ)) {
++    return L"";
++  }
++  // REG_MULTI_SZ は NUL 区切りを ; に置き換えて 1 つの文字列にする。
++  std::wstring s(buf, size / sizeof(wchar_t));
++  for (wchar_t& c : s) {
++    if (c == L'\0') c = L';';
++  }
++  return s;
++}
++
++bool ContainsNoCase(const std::wstring& text, const wchar_t* part) {
++  std::wstring a = text, b = part;
++  for (wchar_t& c : a) c = towupper(c);
++  for (wchar_t& c : b) c = towupper(c);
++  return a.find(b) != std::wstring::npos;
++}
++
++void RemoveRustBundleRegistration() {
++  constexpr wchar_t kUninstall[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
++  for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
++    HKEY root = nullptr;
++    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninstall, 0, KEY_READ | KEY_WRITE | view, &root) !=
++        ERROR_SUCCESS) {
++      continue;
++    }
++    std::vector<std::wstring> names;
++    wchar_t name[256];
++    for (DWORD i = 0;; ++i) {
++      DWORD len = 256;
++      if (::RegEnumKeyExW(root, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
++        break;
++      }
++      names.emplace_back(name, len);
++    }
++    for (const std::wstring& sub : names) {
++      HKEY key = nullptr;
++      if (::RegOpenKeyExW(root, sub.c_str(), 0, KEY_READ | view, &key) != ERROR_SUCCESS) continue;
++      const bool rust_bundle = ContainsNoCase(ReadString(key, L"BundleUpgradeCode"), kRustBundleUpgradeCode);
++      const std::wstring cache = ReadString(key, L"BundleCachePath");
++      const std::wstring provider = ReadString(key, L"BundleProviderKey");
++      ::RegCloseKey(key);
++      if (!rust_bundle) continue;
++      ::RegDeleteTreeW(root, sub.c_str());
++      if (!provider.empty() && provider.find(L'\\') == std::wstring::npos) {
++        const std::wstring dep = L"SOFTWARE\\Classes\\Installer\\Dependencies\\" +
++                                 provider.substr(0, provider.find(L';'));
++        ::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, dep.c_str(), view, 0);
++        HKEY dep_key = nullptr;
++        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\Installer\\Dependencies", 0,
++                            KEY_READ | KEY_WRITE | view, &dep_key) == ERROR_SUCCESS) {
++          ::RegDeleteTreeW(dep_key, provider.substr(0, provider.find(L';')).c_str());
++          ::RegCloseKey(dep_key);
++        }
++      }
++      // セットアップの写し(C:\ProgramData\Package Cache\{…}\Asteria-Setup.exe)とそのフォルダ。
++      const size_t slash = cache.find_last_of(L'\\');
++      if (slash != std::wstring::npos && ContainsNoCase(cache, L"\\Package Cache\\")) {
++        const std::wstring dir = cache.substr(0, slash);
++        for (const std::wstring& f : FindFiles(dir, L"*")) DeleteOrScheduleDelete(f);
++        if (!::RemoveDirectoryW(dir.c_str())) {
++          ::MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
++        }
++      }
++    }
++    ::RegCloseKey(root);
++  }
++}
++
++}  // namespace
++
++UINT __stdcall CleanupRustAsteria(MSIHANDLE msi_handle) {
++  DEBUG_BREAK_FOR_DEBUGGER();
++  // Rust 版は 64 bit の Program Files\Asteria に入る(Mozc 版は Program Files (x86)\Asteria)。
++  wchar_t pf[MAX_PATH];
++  const DWORD n = ::GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
++  if (n > 0 && n < MAX_PATH) {
++    const std::wstring dir = std::wstring(pf) + L"\\Asteria";
++    const std::wstring server = mozc::win32::Utf8ToWide(mozc::SystemUtil::GetServerDirectory());
++    if (_wcsicmp(dir.c_str(), server.c_str()) != 0) {
++      wchar_t sys[MAX_PATH], wow[MAX_PATH];
++      const bool has_sys = ::GetSystemDirectoryW(sys, MAX_PATH) > 0;
++      const bool has_wow = ::GetSystemWow64DirectoryW(wow, MAX_PATH) > 0;
++      const std::vector<std::wstring> tip64 = FindFiles(dir, L"asteria_tip64-*.dll");
++      const std::vector<std::wstring> tip32 = FindFiles(dir + L"\\x86", L"asteria_tip32-*.dll");
++      for (const std::wstring& dll : tip64) {
++        if (has_sys) RunAndWait(std::wstring(sys) + L"\\regsvr32.exe", L"/u /s \"" + dll + L"\"");
++      }
++      for (const std::wstring& dll : tip32) {
++        if (has_wow) RunAndWait(std::wstring(wow) + L"\\regsvr32.exe", L"/u /s \"" + dll + L"\"");
++      }
++      for (const std::wstring& dll : tip64) DeleteOrScheduleDelete(dll);
++      for (const std::wstring& dll : tip32) DeleteOrScheduleDelete(dll);
++      if (!tip64.empty() || !tip32.empty()) {
++        // 空になったフォルダは次の再起動で消える(空でなければ何もしない。cuda は残る)。
++        for (const wchar_t* sub : {L"\\x86", L"\\data", L""}) {
++          const std::wstring d = dir + sub;
++          if (!::RemoveDirectoryW(d.c_str())) ::MoveFileExW(d.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
++        }
++      }
++    }
++  }
++  // 空のキーが残ると「入力方式の登録が残っている」ように見えるので消す(64 bit と 32 bit の両方)。
++  for (const REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
++    HKEY tip = nullptr;
++    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\CTF\\TIP", 0,
++                        KEY_ALL_ACCESS | view, &tip) == ERROR_SUCCESS) {
++      ::RegDeleteTreeW(tip, kRustTipClsid);
++      ::RegCloseKey(tip);
++    }
++  }
++  RemoveRustBundleRegistration();
++  return ERROR_SUCCESS;
++}
++
 +// Kotori: 導入・更新の後に、利用者の権限で変換エンジンを起動しておく(docs/adr/0072)。
 +// 更新の途中で止めたエンジンを、開いたままのアプリが次に打ったときに待たせないため。
 +// 画面つきの導入(InstallUISequence)でだけ動く。[Return='ignore']
@@ -55276,29 +55480,31 @@ index 7dc47c2f6..5ebfd10f0 100644
  UINT __stdcall UnregisterTIPRollback(MSIHANDLE msi_handle) {
    DEBUG_BREAK_FOR_DEBUGGER();
 diff --git a/src/win32/custom_action/custom_action.def b/src/win32/custom_action/custom_action.def
-index 7261f3982..fafcaaafd 100644
+index 7261f3982..8eda9c1d4 100644
 --- a/src/win32/custom_action/custom_action.def
 +++ b/src/win32/custom_action/custom_action.def
-@@ -17,3 +17,8 @@ EXPORTS
+@@ -17,3 +17,9 @@ EXPORTS
      FixupConfigFilePermission
      WriteApValue
      WriteApValueRollback
 +    MoveAsideOldTip
 +    MoveAsideAllTip
++    CleanupRustAsteria
 +    RestoreMovedTip
 +    StartServer
 +    ShowRemovedMessage
 diff --git a/src/win32/custom_action/custom_action.h b/src/win32/custom_action/custom_action.h
-index 486c37585..a5bcc8316 100644
+index 486c37585..a965c3999 100644
 --- a/src/win32/custom_action/custom_action.h
 +++ b/src/win32/custom_action/custom_action.h
-@@ -53,6 +53,13 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle);
+@@ -53,6 +53,14 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle);
  // A rollback custom action for UnregisterTIP.
  UINT __stdcall UnregisterTIPRollback(MSIHANDLE msi_handle);
  
 +// Kotori: 入力中のアプリが読み込んでいる TIP の DLL を、上書き・削除の前に退ける(docs/adr/0072)。
 +UINT __stdcall MoveAsideOldTip(MSIHANDLE msi_handle);
 +UINT __stdcall MoveAsideAllTip(MSIHANDLE msi_handle);
++UINT __stdcall CleanupRustAsteria(MSIHANDLE msi_handle);
 +UINT __stdcall RestoreMovedTip(MSIHANDLE msi_handle);
 +UINT __stdcall StartServer(MSIHANDLE msi_handle);
 +UINT __stdcall ShowRemovedMessage(MSIHANDLE msi_handle);
