@@ -8,8 +8,8 @@
 <h1 align="center">打ちたい言葉が、Space 1回で。</h1>
 
 <p align="center">
-  前の文まで読むAIが、あなたのPCの中で変換を選ぶ Windows の日本語入力。<br>
-  完全無料・オープンソースです。
+  Google日本語入力（Mozc）ベースで、AIが文脈を読んで漢字を選ぶ Windows の日本語入力。<br>
+  完全無料・オープンソースです。<sub>（Google の公式製品ではありません）</sub>
 </p>
 
 <p align="center">
