@@ -87,6 +87,12 @@ Asteria は、AI が前の文まで読んでから最初の候補を決めます
 
 有料版も課金もありません。ソースはすべてこのリポジトリにあり、誰でも中身を確かめられます。
 
+## 開発を支援する
+
+Asteria は AI の Claude を使って開発しています。いただいた支援は、その利用料に充てます。
+
+**[Claude の利用料を支援する](https://buy.stripe.com/cNi14m7jRdq005f0781ZS08)**
+
 ## 仕組み
 
 次の順に変換します。
@@ -125,6 +131,7 @@ AI は PC の GPU で動きます。NVIDIA の GPU なら、インストーラ�
 
 <p align="center"><sub>
   <a href="docs/USER_GUIDE.md">使い方と困ったとき</a>　|　
+  <a href="https://buy.stripe.com/cNi14m7jRdq005f0781ZS08">Claude の利用料を支援</a>　|　
   <a href="https://aruiki.github.io/kanai/">公式サイト</a>　|　
   <a href="https://github.com/aruiki/Asteria-Japanese-IME/issues/new/choose">不具合・誤変換の報告</a>　|　
   <a href="docs/licenses.md">ライセンス</a>
