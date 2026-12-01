@@ -1,3 +1,29 @@
+# 現在の引き継ぎ（2026-12-01、v5.6.0: Setup.exe・NVIDIA の高速化を自動・AI の選び直しのエンジン）
+
+利用者の指示(2026-12-01): AI の選び直しを MSI に入れて進める。配布は Setup.exe、NVIDIA の高速化は既定で入れる。最新版を公開する。
+
+- **v5.5.x から入るように**(#267・#269): MSI の版の先頭 2 つを `mozc/VERSION`(5.6.0)にする。Rust 版の残り
+  (古い IME の登録・DLL・「アプリ」の項目・Package Cache・入力方式の一覧の項目)を `CleanupRustAsteria` で片付け、
+  5.5.x からの更新でも一覧に Asteria を足す(`RUSTUPGRADING`)。
+- **Setup.exe**(#268): Burn のセットアップを `mozc/bundle` に戻した(ADR 0091・0092)。高速化の MSI は 1.1.11259
+  (Rust 版の高速化を置き換える)。Setup.exe の下では古いセットアップの登録を Burn に任せる(`BURNMSIINSTALL`)。
+  `mozc/tools/sandbox_upgrade_test.ps1` で Windows Sandbox に「古い版 → 新しい版」を入れて確かめる(5.5.3 → 5.6.0 で確認済み)。
+- **AI の選び直しのエンジン**(#270): `asteria_engine.dll` と辞書を MSI に入れ、既定で使う(`ASTERIA_RUST_ENGINE=0` で止める)。
+  v5.4.0 と同じモデル + CUDA で 1091 → 1097/1281(直った 10・外れた 4)、Space の待ちは同じ(p95 16 ms)。
+  [記録](verification/v560-engine-ship-20261201.md)
+- 残り:
+  - エンジンを使うと C++ の経路(打ち間違いの補正・英単語)を通らない。「れらく → 連絡」「Python環境」が外れる。
+    エンジン側で打ったキーから読みの候補を作る(ADR 0093 の段 2c)。
+  - 120 文字を超える読みを一度に変換すると遅い(最大 2.5 秒、v5.4.0 は 0.7 秒)。
+  - main の README はまだ v5.5.2(Rust 版)の説明。**外に見える変更なので利用者に確認する**。
+- 公開の手順(v5.6.0 で行った): Actions「Mozc (Windows)」を stable で実行 → リリースの `Asteria64.msi`・`AsteriaCuda64.msi` から
+  `mozc/bundle/build_bundle.ps1` で Setup.exe → 2 つの MSI を `aruiki/asteria-downloads` の `v<版>` に置く → 本体のリリースには
+  `Asteria-Setup.exe` と `checksums.txt` だけを置く(ADR 0091)。
+
+---
+
+以下は過去の引き継ぎ（履歴）。
+
 # 現在の引き継ぎ（2026-11-30、Mozc の殻と Rust のエンジン・v5.4.0 への戻し）
 
 v5.5.x(Rust で IME 全体を作り直した版)は Windows との相性の不具合が続いた。利用者と決めた方針は、Windows との
