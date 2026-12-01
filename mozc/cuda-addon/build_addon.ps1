@@ -17,7 +17,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $LlamaBuild = 'b11259'
 # MSI の版: 1.<作り直しの回数>.<llama.cpp の版の番号>。llama.cpp が同じまま作り直すときは真ん中を上げる。
-$AddonVersion = '1.0.11259'
+# 1.1: Rust 版(v5.5.x)の高速化も同じ UpgradeCode・1.0.11259 で Program Files\Asteria\cuda に入っている。
+# 版を上げて、Mozc 版の高速化(Program Files (x86)\Asteria\cuda)が入るときにそれを外す(MajorUpgrade)。
+$AddonVersion = '1.1.11259'
 $Base = "https://github.com/ggml-org/llama.cpp/releases/download/$LlamaBuild"
 $Zips = @(
   @{ Name = "llama-$LlamaBuild-bin-win-cuda-13.4-x64.zip"

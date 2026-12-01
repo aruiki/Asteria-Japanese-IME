@@ -1,6 +1,6 @@
 ﻿# Asteria日本語入力のインストーラー(Asteria-Setup.exe)を作る(docs/adr/0091、0092)。
 #
-# 使い方: pwsh frontends/windows/bundle/build_bundle.ps1 -MainMsi Asteria64.msi -CudaMsi AsteriaCuda64.msi -Version 5.5.0 [-Out Asteria-Setup.exe] [-Wix wix] [-DownloadBase <URL>]
+# 使い方: pwsh mozc/bundle/build_bundle.ps1 -MainMsi Asteria64.msi -CudaMsi AsteriaCuda64.msi -Version 5.5.0 [-Out Asteria-Setup.exe] [-Wix wix] [-DownloadBase <URL>]
 # 画面(ui/、WPF)を dotnet で作ってから、WiX 5.0.2 の Burn で exe にする。2 つの MSI は exe に入れず、
 # インストールのときに DownloadBase から受け取る(0092)。exe は数 MB になる。
 # DownloadBase の既定は配布用のリポジトリ aruiki/asteria-downloads の、版と同じ名前のリリース(v<版>)。

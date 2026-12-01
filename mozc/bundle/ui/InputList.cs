@@ -7,16 +7,18 @@ namespace Asteria.Setup
 {
     internal static class InputList
     {
-        private const string CurrentTip = "0411:{797AD563-3368-4DCB-B3E7-8B0306B42B67}{D8E58E42-4B5C-4E34-88D5-355F38FE91A4}";
-        private const string LegacyClsid = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}";
-        private const string LegacyTip = "0411:{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}{455A87E7-275F-4582-92CB-6600917A436D}";
+        // Mozc 版の IME(docs/adr/0093。v5.6 から再び製品)。
+        private const string CurrentTip = "0411:{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}{455A87E7-275F-4582-92CB-6600917A436D}";
+        // Rust 版(v5.5.x)の IME。本体の MSI の CleanupRustAsteria が登録を外す。
+        private const string LegacyClsid = "{797AD563-3368-4DCB-B3E7-8B0306B42B67}";
+        private const string LegacyTip = "0411:{797AD563-3368-4DCB-B3E7-8B0306B42B67}{D8E58E42-4B5C-4E34-88D5-355F38FE91A4}";
 
         private const uint ILOT_UNINSTALL = 0x00000001;
 
         [DllImport("input.dll", CharSet = CharSet.Unicode)]
         private static extern bool InstallLayoutOrTip(string list, uint flags);
 
-        /// <summary>現在のユーザーの入力方式へ Asteria を追加し、孤立した旧 Mozc 版があれば外す。</summary>
+        /// <summary>現在のユーザーの入力方式へ Asteria を追加し、登録の消えた Rust 版(v5.5.x)があれば外す。</summary>
         public static string Ensure()
         {
             string result = "";
