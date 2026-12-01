@@ -54989,7 +54989,7 @@ index 08373c4cb..92d0691a1 100644
      result = profiles->AddLanguageProfile(
          TsfProfile::GetTextServiceGuid(), TsfProfile::GetLangId(),
 diff --git a/src/win32/custom_action/custom_action.cc b/src/win32/custom_action/custom_action.cc
-index 7dc47c2f6..34295f61b 100644
+index 7dc47c2f6..0c18b378b 100644
 --- a/src/win32/custom_action/custom_action.cc
 +++ b/src/win32/custom_action/custom_action.cc
 @@ -33,6 +33,7 @@
@@ -55190,20 +55190,36 @@ index 7dc47c2f6..34295f61b 100644
    return ERROR_SUCCESS;
  }
  
-@@ -325,6 +480,12 @@ UINT __stdcall EnableTipProfile(MSIHANDLE msi_handle) {
+@@ -325,6 +480,28 @@ UINT __stdcall EnableTipProfile(MSIHANDLE msi_handle) {
      return ERROR_SUCCESS;
    }
  
-+  // Asteria: Rust 版(v5.5.x)の IME を利用者の一覧から外す。登録はもう消えているので、残すと
-+  // 一覧に名前のない項目が残る。入っていなければ何もしない。
-+  ::InstallLayoutOrTip(
-+      L"0x0411:{797AD563-3368-4DCB-B3E7-8B0306B42B67}{D8E58E42-4B5C-4E34-88D5-355F38FE91A4}",
-+      ILOT_UNINSTALL);
++  // Asteria: Rust 版(v5.5.x)の IME を利用者の言語の一覧から外す。登録は CleanupRustAsteria で
++  // もう消えているので InstallLayoutOrTip(ILOT_UNINSTALL)は効かない(2026-12-01、Windows Sandbox で
++  // 確認)。一覧の値(User Profile\<言語> の "0411:{CLSID}{プロファイル}")を直接消す。
++  {
++    constexpr wchar_t kRustTipEntry[] =
++        L"0411:{797AD563-3368-4DCB-B3E7-8B0306B42B67}{D8E58E42-4B5C-4E34-88D5-355F38FE91A4}";
++    HKEY profiles = nullptr;
++    if (::RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\International\\User Profile", 0,
++                        KEY_READ | KEY_SET_VALUE, &profiles) == ERROR_SUCCESS) {
++      wchar_t lang[128];
++      for (DWORD i = 0;; ++i) {
++        DWORD len = static_cast<DWORD>(std::size(lang));
++        if (::RegEnumKeyExW(profiles, i, lang, &len, nullptr, nullptr, nullptr, nullptr) !=
++            ERROR_SUCCESS) {
++          break;
++        }
++        ::RegDeleteKeyValueW(profiles, lang, kRustTipEntry);
++      }
++      ::RegCloseKey(profiles);
++    }
++  }
 +
    // 0x0411 == MAKELANGID(LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN)
    const auto desc = ::mozc::win32::StrCatW(L"0x0411:", clsid, profile_id);
  
-@@ -461,7 +622,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -461,7 +638,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
                             &native_machine);
    const bool is_arm64_machine =
        SUCCEEDED(result) && native_machine == IMAGE_FILE_MACHINE_ARM64;
@@ -55212,7 +55228,7 @@ index 7dc47c2f6..34295f61b 100644
        is_arm64_machine ? mozc::kMozcTIP64X : mozc::kMozcTIP64);
  
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
-@@ -474,7 +635,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -474,7 +651,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
    }
  
    // Register 32-bit TIP COM server.
@@ -55221,7 +55237,7 @@ index 7dc47c2f6..34295f61b 100644
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
        tip32_path.c_str(), tip32_path.length(),
        mozc::win32::COMServerBitness::k32bit);
-@@ -525,6 +686,241 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
+@@ -525,6 +702,241 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
    return ERROR_SUCCESS;
  }
  
