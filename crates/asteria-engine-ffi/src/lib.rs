@@ -154,6 +154,12 @@ pub fn load_engine(
     if let Some(u) = user {
         engine = engine.with_user_history(u);
     }
+    // 英単語の一覧(Mozc 版と同じ KotoriEnglish.tsv。モデルと同じフォルダにある)。
+    if let Some(text) =
+        model_dir.and_then(|d| std::fs::read_to_string(d.join("KotoriEnglish.tsv")).ok())
+    {
+        engine = engine.with_english_lexicon(asteria_dict::EnglishLexicon::parse_tsv(&text));
+    }
     Ok(engine)
 }
 
@@ -172,6 +178,7 @@ fn to_result(r: ChooseResult) -> AsteriaEngineResult {
                     Source::Lattice => 0,
                     Source::Extra => 1,
                     Source::Generated => 2,
+                    Source::Corrected => 3,
                 },
                 reading: cstring(&c.reading),
                 surface: cstring(&c.surface()),

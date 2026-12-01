@@ -35975,10 +35975,10 @@ index 4bbcddeca..316109032 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..74e98193c
+index 000000000..835f2b8a1
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,120 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -36014,6 +36014,7 @@ index 000000000..74e98193c
 +#define ASTERIA_ENGINE_SOURCE_LATTICE 0   /* Rust のラティス */
 +#define ASTERIA_ENGINE_SOURCE_EXTRA 1     /* 呼び出し側が渡した文 */
 +#define ASTERIA_ENGINE_SOURCE_GENERATED 2 /* AI が生成した文(読み全体で 1 文節) */
++#define ASTERIA_ENGINE_SOURCE_CORRECTED 3 /* 打ち間違いを直した文(読みは直した読み、打った読み全体で 1 文節) */
 +
 +/* AI の結果 */
 +#define ASTERIA_ENGINE_AI_RANKED 0
@@ -42400,10 +42401,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..b9516ef09
+index 000000000..7f85430c7
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5634 @@
+@@ -0,0 +1,5637 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42457,6 +42458,7 @@ index 000000000..b9516ef09
 +#include "protocol/commands.pb.h"
 +#include "protocol/config.pb.h"
 +#include "request/conversion_request.h"
++#include "rewriter/asteria_engine.h"
 +#include "rewriter/asteria_engine_client.h"
 +#include "rewriter/kotori_model_catalog.h"
 +#include "rewriter/kotori_romaji_english.h"
@@ -46061,11 +46063,13 @@ index 000000000..b9516ef09
 +                 fitted ? "current" : "resize", best.keys.size(), current_keys.size());
 +  }
 +  // AI を使わない軽い打ち間違いの補正(docs/adr/0089、既定の経路)。C++ の経路と同じ条件。
++  // エンジンが打ったキーから打ち間違いを直したとき(docs/adr/0093 の段 2c)は、それを使い、ここでは直さない。
 +  // AI での補正(kotori_ai_typo_correction)と英語の名前(kotori_romaji_english)は C++ のモデルが要るので、
-+  // エンジンの経路ではまだ行わない(段 2c でエンジンに移す)。
++  // エンジンの経路では行わない。
++  const bool engine_corrected = top.source == ASTERIA_ENGINE_SOURCE_CORRECTED;
 +  std::string fixed;
 +  const std::function<bool()> typo_over = [&] { return cancelled(); };
-+  if (!request.config().kotori_ai_typo_correction() && light_typo_ &&
++  if (!engine_corrected && !request.config().kotori_ai_typo_correction() && light_typo_ &&
 +      request.config().kotori_lm_correction() && dictionary_ != nullptr && connector_ != nullptr &&
 +      !reading.empty() && reading_len <= kMaxTypoChars &&
 +      FindLightTypoCorrection(reading, TypingKeys(request), typo_over, &fixed)) {

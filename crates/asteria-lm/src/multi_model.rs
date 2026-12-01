@@ -575,6 +575,20 @@ impl Scorer for MultiModelScorer {
     fn scored_window(&self) -> Option<usize> {
         Some(self.tier.params().k.clamp(4, MAX_CANDS))
     }
+
+    fn lm_scores(
+        &mut self,
+        left_context: &str,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        let rx = self.judge.as_ref()?.submit(
+            left_context.to_owned(),
+            candidates.to_vec(),
+            cancel.clone(),
+        )?;
+        rx.recv().ok().flatten()
+    }
 }
 
 impl MultiModelScorer {
