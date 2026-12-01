@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.0/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.1/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,12 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.6.1 で変わったこと
+
+- **打ち間違いを直すようになりました。** キーを 1 つ押し間違えた・抜かした・余分に押した・入れ替えたときに、打ったキーから正しい文を推し量って直します(「おそくあるかも」→「遅くなるかも」など)。正しく打った文は変えません。
+- **ローマ字で打った英語の名前を英語にします。** 「github」「python」などを打つと、「GitHub」「Python」になります。日本語として読める語(「sake」→「酒」など)はそのままです。
+- 打ち間違いを含む文の正解が v5.4.0 の 62% から 71% に、英語の名前は 0% から 75% になりました(専用 GPU のある PC)。
 
 ## v5.6.0 で変わったこと
 
