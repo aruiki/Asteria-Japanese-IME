@@ -41,6 +41,9 @@ def rewrite(bzl: str, major: int, minor: int) -> str:
 
 
 def main() -> int:
+    # CI のランナーはコンソールが cp1252 で、日本語の表示が UnicodeEncodeError で落ちた(2026-12-01)。
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("version_bzl", type=Path)
     ap.add_argument("--version-file", type=Path, default=ROOT / "mozc" / "VERSION")
