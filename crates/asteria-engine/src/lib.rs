@@ -12,7 +12,9 @@
 //! 打ったキーの並び([`KeyStroke`])は受け取るだけで、まだ使わない(ADR 0093 の段 2c で読みの候補を作るのに使う)。
 //! 受け渡しの形を先に決めておき、段 2c で Mozc を作り直さずに済むようにする。
 
+mod english;
 mod scorer;
+mod typo;
 mod worker;
 
 #[cfg(test)]
@@ -28,7 +30,9 @@ use asteria_lm::rerank::{CancelToken, RerankRequest, Scorer};
 use asteria_lm::ScoreWeights;
 use asteria_proto::ipc::InputScope;
 
+pub use english::EnglishFixer;
 pub use scorer::{open_scorer, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN};
+pub use typo::{TypoFix, TypoFixer};
 pub use worker::{ChooseError, EngineHandle, EngineStatus};
 
 /// 既定で AI が採点する上位の件数(REQ-6-1 の K)。
@@ -79,6 +83,8 @@ pub enum Source {
     Extra,
     /// AI が生成した文(文節の区切りはない。読み全体を 1 文節にする)。
     Generated,
+    /// 打ったキーの打ち間違いを直した文(読みは直した読み。打った読み全体を 1 文節にする)。
+    Corrected,
 }
 
 /// 選んだ文の候補 1 つ。
@@ -228,6 +234,8 @@ pub struct Engine {
     weights: ScoreWeights,
     k: usize,
     user_history: Option<Arc<ContextHistory>>,
+    typo: Option<TypoFixer>,
+    english: Option<EnglishFixer>,
 }
 
 impl Engine {
@@ -244,7 +252,20 @@ impl Engine {
             weights,
             k,
             user_history: None,
+            // ASTERIA_ENGINE_TYPO=0 で打ち間違いを直さない(比べるため)。
+            typo: (std::env::var("ASTERIA_ENGINE_TYPO").as_deref() != Ok("0"))
+                .then(TypoFixer::default),
+            // ASTERIA_ENGINE_ENGLISH=0 で英語の名前を試さない(比べるため)。
+            english: (std::env::var("ASTERIA_ENGINE_ENGLISH").as_deref() != Ok("0"))
+                .then(EnglishFixer::default),
         }
+    }
+
+    /// 英単語の一覧(KotoriEnglish.tsv)を英語の名前の判定に足す。
+    #[must_use]
+    pub fn with_english_lexicon(mut self, lexicon: asteria_dict::EnglishLexicon) -> Self {
+        self.english = self.english.take().map(|e| e.with_lexicon(lexicon));
+        self
     }
 
     /// 利用者の文脈の学習。採点器の [`HistoryScorer`] に同じものを渡しておくと、学習が次の選択に効く。
@@ -341,6 +362,53 @@ impl Engine {
                 reading: reading.clone(),
                 source,
             });
+        }
+        // 打ったキーから、英語の名前と打ち間違いを直す(docs/adr/0093 の段 2c)。AI で並べ替えられたときだけ。
+        if ai == AiOutcome::Ranked && !req.keys.is_empty() && !cancel.is_cancelled() {
+            if let (Some(fixer), Some(scorer), Some(first)) =
+                (self.typo.as_ref(), self.scorer.as_mut(), choices.first())
+            {
+                let typed: String = req.keys.iter().map(|k| k.key.as_str()).collect();
+                let typed = typed.to_ascii_lowercase();
+                let first = first.surface();
+                let english = self.english.as_ref().and_then(|e| {
+                    e.fix(
+                        &self.dict,
+                        fixer,
+                        scorer.as_mut(),
+                        &typed,
+                        &reading,
+                        &first,
+                        &req.left_context,
+                        cancel,
+                    )
+                });
+                let fix = match english {
+                    Some(surface) => Some((reading.clone(), surface)),
+                    None => fixer
+                        .fix(
+                            &self.dict,
+                            scorer.as_mut(),
+                            &typed,
+                            &reading,
+                            &first,
+                            &req.left_context,
+                            cancel,
+                        )
+                        .map(|f| (f.reading, f.surface)),
+                };
+                if let Some((fixed_reading, surface)) = fix {
+                    choices.retain(|c| c.surface() != surface);
+                    choices.insert(
+                        0,
+                        Choice {
+                            segments: vec![(reading_len, surface)],
+                            reading: fixed_reading,
+                            source: Source::Corrected,
+                        },
+                    );
+                }
+            }
         }
         ChooseResult { choices, ai }
     }

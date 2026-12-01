@@ -108,6 +108,17 @@ pub trait Scorer: 'static {
     fn scored_window(&self) -> Option<usize> {
         None
     }
+
+    /// 前の文に続く文としての自然さ(LLM の対数確率、読みは見ない)。LLM がなければ `None`。
+    /// 読みの違う文どうしを比べるのに使う(打ち間違いの補正、docs/adr/0093 の段 2c)。
+    fn lm_scores(
+        &mut self,
+        _left_context: &str,
+        _candidates: &[String],
+        _cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        None
+    }
 }
 
 /// 推論の結果。

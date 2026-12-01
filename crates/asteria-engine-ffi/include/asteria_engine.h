@@ -33,6 +33,7 @@ extern "C" {
 #define ASTERIA_ENGINE_SOURCE_LATTICE 0   /* Rust のラティス */
 #define ASTERIA_ENGINE_SOURCE_EXTRA 1     /* 呼び出し側が渡した文 */
 #define ASTERIA_ENGINE_SOURCE_GENERATED 2 /* AI が生成した文(読み全体で 1 文節) */
+#define ASTERIA_ENGINE_SOURCE_CORRECTED 3 /* 打ち間違いを直した文(読みは直した読み、打った読み全体で 1 文節) */
 
 /* AI の結果 */
 #define ASTERIA_ENGINE_AI_RANKED 0

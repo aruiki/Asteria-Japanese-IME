@@ -354,3 +354,97 @@ fn symbols_follow_reading_width() {
     assert_eq!(symbols_like_reading("200m", "２００メートル"), "200m");
     assert_eq!(symbols_like_reading("今日は", "キョウハ"), "今日は");
 }
+
+#[test]
+fn typo_hypotheses_include_one_key_fixes() {
+    let fixer = crate::TypoFixer::default();
+    let typed = "osokuarukamo";
+    let typed_reading = fixer.reading_of(typed).expect("typed keys are kana");
+    assert_eq!(typed_reading, "オソクアルカモ");
+    let hyps = fixer.hypotheses(typed, &typed_reading);
+    // 抜けた n を足すと「おそくなるかも」。
+    let want = fixer.reading_of("osokunarukamo").unwrap();
+    assert!(hyps.iter().any(|(r, ch)| *r == want && ch.is_finite()));
+    // 打ったままの読みは入れない。
+    assert!(hyps.iter().all(|(r, _)| *r != typed_reading));
+    // かなにならない並び(子音が残る)は入れない。
+    assert!(hyps
+        .iter()
+        .all(|(r, _)| !r.chars().any(|c| c.is_ascii_alphabetic())));
+}
+
+#[test]
+fn typo_reading_rejects_leftover_letters() {
+    let fixer = crate::TypoFixer::default();
+    assert_eq!(fixer.reading_of("yasumimas"), None);
+    assert_eq!(
+        fixer.reading_of("yasumimasu").as_deref(),
+        Some("ヤスミマス")
+    );
+}
+
+/// 英字を含む文を高く採点する(英語の名前の試験)。
+struct LikesAscii;
+
+impl Scorer for LikesAscii {
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        Some(vec![0.0; request.candidates.len()])
+    }
+
+    fn lm_scores(
+        &mut self,
+        _left_context: &str,
+        candidates: &[String],
+        _cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        Some(
+            candidates
+                .iter()
+                .map(|c| {
+                    if c.is_ascii() || c.chars().any(|ch| ch.is_ascii_alphabetic()) {
+                        0.0
+                    } else {
+                        -10.0
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+#[test]
+fn english_name_replaces_romaji_and_general_words_need_kana_boundary() {
+    let d = dict();
+    let kana = crate::TypoFixer::default();
+    let fixer = crate::EnglishFixer::default().with_lexicon(
+        asteria_dict::EnglishLexicon::parse_tsv("ハンドアウト\thandout\n"),
+    );
+    let mut scorer = LikesAscii;
+    let cancel = no_cancel();
+    // 製品名などの一覧の語は、かなの区切りに関係なく試す。
+    let reading = "ギテュb";
+    let got = fixer.fix(
+        &d,
+        &kana,
+        &mut scorer,
+        "github",
+        reading,
+        "技手",
+        "",
+        &cancel,
+    );
+    assert_eq!(got.as_deref(), Some("GitHub"));
+    // 一般の英単語が「はんどうたい」の「た」の途中で切れるなら試さない。
+    let reading = kana.reading_of("handoutai").unwrap();
+    let got = fixer.fix(
+        &d,
+        &kana,
+        &mut scorer,
+        "handoutai",
+        &reading,
+        "半導体",
+        "",
+        &cancel,
+    );
+    assert_eq!(got, None);
+}
