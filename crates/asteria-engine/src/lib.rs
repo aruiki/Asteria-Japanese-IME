@@ -175,6 +175,48 @@ pub fn rank_surfaces(
     )
 }
 
+/// 表記の半角の記号を、読みにある書き方(全角)に合わせる。
+///
+/// Mozc は読み(入力中の文字)の記号の書き方をそのまま変換の結果に使う(既定の「前回の書き方」は、
+/// 選んだことがなければ変えない)。Rust の辞書や AI の生成は「（」を「(」にすることがあるので、読みに全角の
+/// 記号があって同じ半角の記号がないときだけ全角に戻す。英数字は変えない。
+pub fn symbols_like_reading(surface: &str, reading: &str) -> String {
+    if !surface.chars().any(|c| c.is_ascii_punctuation()) {
+        return surface.to_owned();
+    }
+    surface
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_punctuation() || reading.contains(c) {
+                return c;
+            }
+            match char::from_u32(c as u32 + 0xFEE0) {
+                Some(w) if reading.contains(w) => w,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// 採点器が採点する先頭の `window` 件に、外から渡す文が入るように並べる(ADR 0093 の段 2)。
+///
+/// 外の文(Mozc の文など)をラティスの候補の後ろに置くと、採点器が先頭の数件しか採点しないとき、
+/// 一度も採点されずに最下位になる。外の文には窓の半分までを譲り、残りをラティスの上位に使う。
+/// 外の文がなければ `lattice` のまま(Rust だけの評価の数値は変わらない)。
+pub fn place_extras(
+    lattice: &[(String, i64)],
+    extras: Vec<(String, i64)>,
+    window: usize,
+) -> Vec<(String, i64)> {
+    let keep = extras.len().min(window / 2);
+    let lattice_head = window.saturating_sub(keep).min(lattice.len());
+    let mut out = Vec::with_capacity(lattice.len() + extras.len());
+    out.extend_from_slice(&lattice[..lattice_head]);
+    out.extend(extras);
+    out.extend_from_slice(&lattice[lattice_head..]);
+    out
+}
+
 /// 表記と、その文節・出どころ。
 type Known = (String, Vec<(usize, String)>, Source);
 
@@ -246,17 +288,23 @@ impl Engine {
         } else {
             0
         };
-        let mut head: Vec<(String, i64)> = lattice_cands[..head_len].to_vec();
-        let tail: Vec<(String, i64)> = lattice_cands[head_len..].to_vec();
         let base_cost = lattice_cands.first().map_or(0, |c| c.1);
+        let mut extras: Vec<(String, i64)> = Vec::new();
         for e in &req.extra {
             let surface = e.surface();
             if surface.is_empty() || known.iter().any(|(s, _, _)| *s == surface) {
                 continue;
             }
             known.push((surface.clone(), e.segments.clone(), Source::Extra));
-            head.push((surface, base_cost));
+            extras.push((surface, base_cost));
         }
+        let window = self
+            .scorer
+            .as_ref()
+            .and_then(|s| s.scored_window())
+            .unwrap_or(usize::MAX);
+        let head = place_extras(&lattice_cands[..head_len], extras, window);
+        let tail: Vec<(String, i64)> = lattice_cands[head_len..].to_vec();
 
         let (ranked, ai) = match self.scorer.as_mut() {
             None => (head, AiOutcome::NoScorer),
@@ -276,13 +324,18 @@ impl Engine {
 
         let mut choices = Vec::with_capacity(ranked.len() + tail.len());
         for (surface, _) in ranked.into_iter().chain(tail) {
-            if choices.iter().any(|c: &Choice| c.surface() == surface) {
-                continue;
-            }
             let (segments, source) = match known.iter().find(|(s, _, _)| *s == surface) {
                 Some((_, segs, src)) => (segs.clone(), *src),
                 None => (vec![(reading_len, surface)], Source::Generated),
             };
+            let segments: Vec<(usize, String)> = segments
+                .into_iter()
+                .map(|(n, s)| (n, symbols_like_reading(&s, &reading)))
+                .collect();
+            let surface: String = segments.iter().map(|(_, s)| s.as_str()).collect();
+            if choices.iter().any(|c: &Choice| c.surface() == surface) {
+                continue;
+            }
             choices.push(Choice {
                 segments,
                 reading: reading.clone(),

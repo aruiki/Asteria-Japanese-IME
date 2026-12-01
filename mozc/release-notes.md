@@ -1,11 +1,11 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.4.0/Asteria-5.4.0-x64.msi">
-    ⬇ Asteria-5.4.0-x64.msi をダウンロード
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.0/Asteria-Setup.exe">
+    ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
 
 <p align="center">
-  <strong>Windows 10 / 11・64bit</strong>　·　約1.7 GB　·　無料・オープンソース
+  <strong>Windows 10 / 11・64bit</strong>　·　インストーラー約1.5 MB(本体はインストール中に受け取ります)　·　無料・オープンソース
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
   <sub>Google日本語入力 3.34.6260、2026年11月。[測り方と全結果](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/docs/verification/accuracy-realinput-20261111.md)</sub>
 - **打った文章は PC の外へ出ません。** AI のモデルも辞書も PC の中にあり、変換にインターネットを使いません。パスワード欄では日本語入力にならず、学習もしません。
 - **入力モードがアプリごとに戻りません。** アプリや入力欄を移っても、最後に切り替えた日本語・英字のモードを保ちます。
-- **NVIDIA の GPU ならさらに速く(任意)。** 本体を入れたあとに `AsteriaCuda64.msi` を入れると、AI の計算に CUDA を使います。入れなくても動きます。
+- **NVIDIA の GPU なら自動で速く。** インストーラーが NVIDIA の GPU(ドライバー 580 以降)を見分けて、AI の計算に CUDA を使う部品も入れます。
 - **完全無料・オープンソース。** 有料版も課金も、アカウント登録もありません。
 
 > [!NOTE]
@@ -41,17 +41,23 @@
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
 
+## v5.6.0 で変わったこと
+
+- **AI がもう一度文を選び直すようになりました。** Mozc の候補に加えて、別の AI のエンジンが文の候補を作り、前の文も見て選び直します。
+- **v5.5 から更新できます。** v5.5.x を入れた PC でも、そのまま上から入れられます。古い版の部品と「インストールされているアプリ」の項目は自動で片付けます。
+- **インストーラーが 1 つの小さな exe になりました。** 本体(約 1.6 GB)はインストール中にダウンロードします。
+
 ---
 
 ## インストールの流れ
 
-1. 上の **Asteria-5.4.0-x64.msi** をダウンロードして開きます。
+1. 上の **Asteria-Setup.exe** をダウンロードして開きます(インターネットにつながった状態で)。
 2. SmartScreen が出たら、**詳細情報 → 実行**（下の説明）。
-3. **「インストール」**（入っている場合は「更新」）を押し、Windows の確認（UAC）を許可します。完了の画面が出たら終わりです。
+3. **「インストール」** を押し、Windows の確認（UAC）を許可します。本体をダウンロードして入れ、完了の画面が出たら終わりです。
 4. **Windows + Space** で「Asteria日本語入力」を選ぶと使えます。
 
 「開いているアプリを閉じてください」と求めることはありません。
-古い版(v2.0.0 以前)から更新したときだけ、最後に Windows を再起動してください。設定・学習・ユーザー辞書は引き継ぎます。
+v5.5 から更新したときは、古い版のファイルが Windows の再起動で消えます。
 
 ---
 
@@ -59,7 +65,7 @@
 
 > [!IMPORTANT]
 > このGitHub Releaseからダウンロードした
-> **`Asteria-5.4.0-x64.msi`**（または `Asteria64.msi`）であることを確認してください。
+> **`Asteria-Setup.exe`** であることを確認してください。
 
 **1. <kbd>詳細情報</kbd> をクリック**
 
@@ -88,7 +94,7 @@ Asteriaのインストーラーはコード署名をしていないため、こ�
 
 - [ソースコード](https://github.com/aruiki/Asteria-Japanese-IME)
 - [Security Policy](https://github.com/aruiki/Asteria-Japanese-IME/security/policy)
-- ファイルの照合: PowerShell で `Get-FileHash -Algorithm SHA256 .\Asteria-5.4.0-x64.msi` を実行し、添付の `Asteria-5.4.0-x64.msi.sha256` と同じか確かめます。
+- ファイルの照合: PowerShell で `Get-FileHash -Algorithm SHA256 .\Asteria-Setup.exe` を実行し、添付の `checksums.txt` の値と同じか確かめます(インストールには不要です)。インストーラーがダウンロードする本体も、作ったときの大きさとハッシュが一致しなければ使いません。
 
 AsteriaのAIモデル・辞書・日本語変換はPCの中で動き、
 **入力した文章をAsteriaのサーバーや外部AIサービスへ送信しません。**
@@ -103,7 +109,7 @@ AsteriaのAIモデル・辞書・日本語変換はPCの中で動き、
 
 ## 動作環境
 
-- Windows 10 1809 以降 / Windows 11（64bit）、メモリ 8 GB 以上（16 GB 推奨）、ディスク約 1.7 GB
+- Windows 10 1809 以降 / Windows 11（64bit）、メモリ 8 GB 以上（16 GB 推奨）、ディスク約 1.7 GB（NVIDIA の GPU では約 2.2 GB）
 - AI は Vulkan 対応の専用 GPU（VRAM 3 GiB 以上）で動きます。GPU のない PC は CPU 向けの設定で動きます。
 
 [使い方と紹介（README）](https://github.com/aruiki/Asteria-Japanese-IME#readme) ／ [不具合・誤変換を報告](https://github.com/aruiki/Asteria-Japanese-IME/issues/new/choose)

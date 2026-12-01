@@ -102,6 +102,12 @@ pub trait Scorer: 'static {
 
     /// 入力中に前置き KV キャッシュを事前計算する。
     fn prewarm(&mut self, _left_context: &str, _reading: &str) {}
+
+    /// [`Scorer::score_and_generate`] が採点する候補の件数(先頭から)。これより後ろの候補は採点せず、
+    /// 後ろにそのまま付ける。`None` なら全部採点する。
+    fn scored_window(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// 推論の結果。
