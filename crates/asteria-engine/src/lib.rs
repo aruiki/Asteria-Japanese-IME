@@ -13,6 +13,7 @@
 //! 受け渡しの形を先に決めておき、段 2c で Mozc を作り直さずに済むようにする。
 
 mod english;
+pub(crate) mod review;
 mod scorer;
 mod typo;
 mod worker;
@@ -440,6 +441,37 @@ impl Engine {
                             source: Source::Corrected,
                         },
                     );
+                }
+            }
+        }
+        // 見直し(思考時間の 2 回目): 選んだ文の文節を 1 か所ずつ同じ読みの別の表記にした文と比べる。
+        if ai == AiOutcome::Ranked && review::review_enabled() && !cancel.is_cancelled() {
+            if let (Some(scorer), Some(first)) = (self.scorer.as_mut(), choices.first().cloned()) {
+                let t = std::time::Instant::now();
+                let reviewed = review::review(
+                    &self.dict,
+                    scorer.as_mut(),
+                    &first.reading,
+                    &first.segments,
+                    &req.left_context,
+                    cancel,
+                );
+                if timing {
+                    eprintln!(
+                        "[review-time] {:.1} changed={}",
+                        t.elapsed().as_secs_f64() * 1000.0,
+                        reviewed.is_some()
+                    );
+                }
+                if let Some(segments) = reviewed {
+                    let choice = Choice {
+                        segments,
+                        reading: first.reading.clone(),
+                        source: first.source,
+                    };
+                    let surface = choice.surface();
+                    choices.retain(|c| c.surface() != surface);
+                    choices.insert(0, choice);
                 }
             }
         }

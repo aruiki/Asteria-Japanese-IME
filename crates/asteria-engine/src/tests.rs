@@ -532,3 +532,18 @@ fn english_name_replaces_romaji_and_general_words_need_kana_boundary() {
     );
     assert_eq!(got, None);
 }
+
+#[test]
+fn review_swaps_one_segment_to_same_reading_word() {
+    let d = dict();
+    let segs = vec![(4, "今日は".to_owned()), (3, "天気".to_owned())];
+    let alts = crate::review::segment_alternatives(&d, "キョウハテンキ", &segs);
+    let texts: Vec<String> = alts
+        .iter()
+        .map(|s| s.iter().map(|(_, t)| t.as_str()).collect())
+        .collect();
+    assert!(texts.contains(&"京は天気".to_owned()), "{texts:?}");
+    assert!(texts.contains(&"今日は転機".to_owned()));
+    // 入れ替えるのは 1 か所だけ。
+    assert!(!texts.contains(&"京は転機".to_owned()));
+}
