@@ -21,8 +21,12 @@ const MAX_KEYS: usize = 48;
 const MAX_READINGS: usize = 2000;
 /// 直した所の前後に含めるかなの数(ラティスのコストを比べる範囲)。
 const WINDOW: usize = 4;
-/// AI で比べる直した文の数。
-const MAX_AI: usize = 4;
+/// AI で比べる読みの数(子音が残らない打ち間違い)。正しい読み(いまから)が 4 件に絞ると落ちていた。
+const MAX_AI: usize = 6;
+/// 読みごとに AI に選ばせる文の数(子音が残らない打ち間違い)。辞書の 1 位の文だけだと、読みが合っていても
+/// 「もうすぐつきます」「早く走る」のように書き方で外れた(2026-12-02。4 件・1 文 → 6 件・3 文・差 0 で、
+/// 調整用の打ち間違い 192 → 202/241、正しく打った文・日常・同音語・短文は変わらず)。
+const NORMAL_SENTENCES: usize = 3;
 /// 1 番目に子音が残るときに AI で比べる読みの数と、読みごとの文の数。子音を消す直し方は残った所のまわりにしかないので
 /// 仮説が少なく、文全体のラティスで比べられる。読みが合っていても辞書の 1 位の文だと「にし九州新幹線」になるので、
 /// 文も数件ずつ AI に選ばせる(2026-12-02)。
@@ -48,7 +52,8 @@ const LEFTOVER_MARGIN: f64 = 0.0;
 pub struct TypoFixer {
     table: std::sync::Arc<RomajiTable>,
     channel: TypoChannel,
-    /// 直すのに要る差(自然対数)。調整用のセットで決める。
+    /// 直すのに要る差(自然対数)。打ち間違いの起こりやすさ(1 か所で約 -4.8)に加えて要る分。2.0 → 0.0 で
+    /// 調整用のセットの正しく打った文は変わらず、打ち抜け(充電が切れす)が直った(2026-12-02)。
     pub margin: f64,
 }
 
@@ -66,7 +71,7 @@ fn default_margin() -> f64 {
     std::env::var("ASTERIA_ENGINE_TYPO_MARGIN")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(2.0)
+        .unwrap_or(0.0)
 }
 
 /// 直した結果。
@@ -358,7 +363,12 @@ impl TypoFixer {
         };
         let t_loop = started.elapsed();
         let n_normal = normal.len();
-        let normal = expand(normal, MAX_AI, 1);
+        // 子音が残らない打ち間違いで AI に比べさせる読みの数と、読みごとの文の数(評価で変えられる)。
+        let normal = expand(
+            normal,
+            env_usize("ASTERIA_ENGINE_TYPO_READINGS", MAX_AI),
+            env_usize("ASTERIA_ENGINE_TYPO_SENTENCES", NORMAL_SENTENCES),
+        );
         let leftover = if raw_has_letters {
             expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)
         } else {
@@ -478,4 +488,11 @@ fn worker_threads() -> usize {
         .unwrap_or(1)
         .saturating_sub(2)
         .clamp(1, 4)
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }

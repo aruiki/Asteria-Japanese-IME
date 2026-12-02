@@ -438,7 +438,7 @@ fn typo_fixes_leftover_consonant() {
         .expect("leftover consonant is fixed");
     assert_eq!(got.reading, "キョウハテンキ");
     assert_eq!(got.surface, "今日は天気");
-    // 1 番目にもう子音が残っていなければ、ふつうの差(2.0)で比べる。この採点では差 0 なので直さない。
+    // 1 番目にもう子音が残っていなければ、ふつうに比べる。この採点では「今日は天気」がいちばん高いので直さない。
     let mut flat = DislikesLetters;
     assert_eq!(
         fixer.fix(
