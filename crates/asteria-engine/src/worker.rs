@@ -75,7 +75,12 @@ impl EngineHandle {
                 }
             };
             let mut engine = match load() {
-                Ok(e) => {
+                Ok(mut e) => {
+                    // 読み込んだ後に 1 回だけ試しに変換して、GPU と CPU の最初の 1 回の遅さをここで済ませる
+                    // (最初の変換が 2 倍ほど遅かった、2026-12-02)。ASTERIA_ENGINE_WARMUP=0 でしない。
+                    if std::env::var("ASTERIA_ENGINE_WARMUP").as_deref() != Ok("0") {
+                        warm_up(&mut e);
+                    }
                     set(EngineStatus::Ready);
                     e
                 }
@@ -186,4 +191,24 @@ impl Drop for EngineHandle {
             let _ = w.join();
         }
     }
+}
+
+/// 試しに 1 回変換する(結果は捨てる)。打ったキーも渡して、打ち間違いの直しの道具も温める。
+fn warm_up(engine: &mut Engine) {
+    let keys = "kyouhaiitenkidesune"
+        .chars()
+        .map(|c| crate::KeyStroke {
+            key: c.to_string(),
+            time_ms: 0,
+        })
+        .collect();
+    let request = crate::ChooseRequest {
+        keys,
+        reading: "きょうはいいてんきですね".to_owned(),
+        left_context: String::new(),
+        following: String::new(),
+        extra: Vec::new(),
+    };
+    let cancel = Generation::new().token(0);
+    let _ = engine.choose(&request, &cancel);
 }
