@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.1/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.2/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -25,12 +25,12 @@
 
 - **前の文で決まる同音語に強い。** 同じ PC・同じ打ち方で、調整に使っていない問題を変換し、最初の候補が正しかった割合を比べました。
 
-  | | Asteria | Google日本語入力 |
-  | --- | ---: | ---: |
-  | 前の文で正解が決まる同音語（300問） | **91%** | 45% |
-  | 日常の短い文（500問） | **95%** | 87% |
+  | | Asteria | Google日本語入力 | Microsoft IME |
+  | --- | ---: | ---: | ---: |
+  | 前の文で正解が決まる同音語（300問） | **91%** | 45% | 48% |
+  | 日常の短い文（500問） | **95%** | 87% | 85% |
 
-  <sub>Google日本語入力 3.34.6260、2026年11月。[測り方と全結果](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/docs/verification/accuracy-realinput-20261111.md)</sub>
+  <sub>Google日本語入力 3.34.6260 は 2026年11月、Microsoft IME は 2026年12月に同じ問題で測定。[測り方と全結果](https://github.com/aruiki/Asteria-Japanese-IME/blob/main/docs/verification/accuracy-realinput-20261111.md)</sub>
 - **打った文章は PC の外へ出ません。** AI のモデルも辞書も PC の中にあり、変換にインターネットを使いません。パスワード欄では日本語入力にならず、学習もしません。
 - **入力モードがアプリごとに戻りません。** アプリや入力欄を移っても、最後に切り替えた日本語・英字のモードを保ちます。
 - **NVIDIA の GPU なら自動で速く。** インストーラーが NVIDIA の GPU を見分けて、AI を速く動かす部品も入れます。
@@ -40,6 +40,11 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.6.2 で変わったこと
+
+- **打ち間違いの直しが強くなりました。** 打ち間違いで子音が残ったまま変換されていた文(「休みまs」「魚をtsる」など)も、正しい文に直します。打ち間違いを含む文の正解が 71% から 79% になりました(専用 GPU のある PC)。正しく打った文の結果と、変換の待ち時間は変わりません。
+- **ライセンスを AGPL-3.0 に変えました。** これまでどおり無料で使えます。改変したものを配るときは、ソースコードも公開する決まりになります。著作権の表示は「Copyright (C) 2026 aruiki, stemstudio.jp」です。
 
 ## v5.6.1 で変わったこと
 
