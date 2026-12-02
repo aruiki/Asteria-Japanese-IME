@@ -27,7 +27,7 @@
   <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/latest/download/Asteria-Setup.exe">↓ 無料でダウンロード（Windows 10 / 11）</a>
 </h3>
 
-<p align="center"><sub>v5.6.2 · インストーラー約1.5 MB（本体の約1.6 GBはインストール中に受け取ります） · アカウント登録なし</sub></p>
+<p align="center"><sub>v5.6.3 · インストーラー約1.5 MB（本体の約1.6 GBはインストール中に受け取ります） · アカウント登録なし</sub></p>
 
 ---
 
