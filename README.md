@@ -125,7 +125,7 @@ LLM は PC の GPU で動きます。NVIDIA の GPU なら、インストーラ�
 | OS | Windows 10 1809 以降 / Windows 11（64bit） |
 | メモリ | 8 GB 以上 |
 | ディスク | 約 1.7 GB（NVIDIA の GPU では約 2.2 GB） |
-| LLM | 専用 GPU（ビデオメモリ 3 GB 以上）で動かします。NVIDIA の GPU ではさらに速くなります。GPU がない PC は CPU で動く軽い設定になります |
+| LLM | 専用 GPU（ビデオメモリ 3 GB 以上）で動かします。NVIDIA の GPU ではさらに速くなります。打ち間違いの直しと、ローマ字で打った英語の名前は、ビデオメモリ 6 GB 以上の GPU で働きます。GPU がない PC は CPU で動く軽い設定になります |
 
 </details>
 

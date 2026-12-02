@@ -41645,10 +41645,10 @@ index 000000000..a2f153529
 +}  // namespace mozc
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..475c15218
+index 000000000..cdda8ad9c
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,444 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
@@ -41763,6 +41763,14 @@ index 000000000..475c15218
 +bool LlamaGpuIsCuda() {
 +  ggml_backend_dev_t dev = LlamaGpuDevice();
 +  return dev != nullptr && IsCudaName(ggml_backend_dev_name(dev));
++}
++
++size_t LlamaGpuMemoryMb() {
++  ggml_backend_dev_t dev = LlamaGpuDevice();
++  if (dev == nullptr) return 0;
++  size_t free = 0, total = 0;
++  ggml_backend_dev_memory(dev, &free, &total);
++  return total >> 20;
 +}
 +
 +std::string LlamaGpuName() {
@@ -41965,6 +41973,14 @@ index 000000000..475c15218
 +  return dev != nullptr && IsCudaName(g_api.dev_name(dev));
 +}
 +
++size_t LlamaGpuMemoryMb() {
++  ggml_backend_dev_t dev = LlamaGpuDevice();
++  if (dev == nullptr) return 0;
++  size_t free = 0, total = 0;
++  g_api.dev_memory(dev, &free, &total);
++  return total >> 20;
++}
++
 +std::string LlamaGpuName() {
 +  ggml_backend_dev_t dev = LlamaGpuDevice();
 +  if (dev == nullptr) return std::string();
@@ -42079,10 +42095,10 @@ index 000000000..475c15218
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..018d2577d
+index 000000000..bf4fa3cc4
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,52 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -42126,6 +42142,9 @@ index 000000000..018d2577d
 +// LlamaGpuDevice() が CUDA の機器か(追加パッケージを入れた NVIDIA の GPU。docs/adr/0088)。
 +// 同じ GPU が CUDA と Vulkan の両方に出るときは CUDA を選ぶ。
 +bool LlamaGpuIsCuda();
++
++// Asteria: AI を載せる GPU のメモリの合計(MiB)。GPU がなければ 0。
++size_t LlamaGpuMemoryMb();
 +// LlamaGpuDevice() の名前(設定画面の AI の状態に出す)。CUDA なら「(CUDA)」を付ける。なければ空。
 +std::string LlamaGpuName();
 +
@@ -42449,10 +42468,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..472c2c28a
+index 000000000..7126e0435
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5641 @@
+@@ -0,0 +1,5653 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -44984,6 +45003,18 @@ index 000000000..472c2c28a
 +  return EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu() && !LlamaGpuIsIntegrated();
 +}
 +
++bool LmRewriter::EngineFits() const {
++  if (!HasGpu()) return false;
++  // GPU のメモリの合計がこれ以上(MiB)。6 GB の GPU を入れ、4 GB の GPU を外す。
++  // エンジンを入れると変換サーバーの GPU のメモリは 2.1 → 3.9 GB(RTX 3060、日常の文、2026-12-02)。
++  // ASTERIA_ENGINE_MIN_VRAM_MB で変えられる(弱い GPU を真似て確かめるため)。
++  static const size_t min_mb = [] {
++    const char* v = std::getenv("ASTERIA_ENGINE_MIN_VRAM_MB");
++    return v != nullptr ? static_cast<size_t>(std::atoll(v)) : size_t{5632};
++  }();
++  return LlamaGpuMemoryMb() >= min_mb;
++}
++
 +bool LmRewriter::UsesLlm(const config::Config& config) const {
 +  // AI モデルが「zenz のみ」でなく、AI を載せられる GPU があるとき(docs/adr/0016、0024)。
 +  return config.kotori_lm_model() != config::Config::KOTORI_LM_MODEL_ZENZ &&
@@ -45975,7 +46006,7 @@ index 000000000..472c2c28a
 +  // Asteria: エンジンは専用 GPU があるときだけ使う。GPU のない PC は今までどおり C++ の経路の軽い設定
 +  // (docs/adr/0024)。エンジンは Standard のモデルを使うので、CPU では変換が遅くなり、CI の受入れ
 +  // (GPU のないランナー)で F6 → Enter の確定が間に合わなかった(2026-12-01)。
-+  if (!HasGpu()) return std::nullopt;
++  if (!EngineFits()) return std::nullopt;
 +  AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
 +  if (engine == nullptr) return std::nullopt;
 +  const bool debug = Env("KOTORI_LM_DEBUG") != nullptr;
@@ -47139,7 +47170,7 @@ index 000000000..472c2c28a
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
 +            // 辞書とモデルは自分のスレッドで読む。
-+            if (gpu_available_.load()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
++            if (EngineFits()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
 +          }
 +          // Asteria: 取り直しの時間は、変換の要求(Touch)を待たずにここでも決める(起動して最初の入力から
 +          // 先回りの変換を始めるため。打鍵ごとの要求に頼ると、要求が来ない経路で最初の Space が
@@ -48096,10 +48127,10 @@ index 000000000..472c2c28a
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..154eb03f8
+index 000000000..221196e49
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,739 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -48527,6 +48558,9 @@ index 000000000..154eb03f8
 +  void ClearPredictions() const;
 +  // AI を載せる GPU があるか。通常入力ではワーカーの判定済み結果だけを読む。
 +  bool HasGpu() const;
++  // Asteria: AI で文を選び直すエンジンも載せられる GPU か(エンジンは自分のモデルを読むので、GPU のメモリを
++  // C++ の分と合わせて 4 GB ほど使う。足りない GPU では C++ の経路だけにする。2026-12-02)。
++  bool EngineFits() const;
 +  // この設定で LLM を使うか(GPU があり、AI モデルが zenz のみでない)。
 +  bool UsesLlm(const config::Config& config) const;
 +  // 変換で AI に使う時間の上限(ms)。
