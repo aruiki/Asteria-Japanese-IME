@@ -150,6 +150,8 @@ def run_one(args, variant, set_path, label, out_dir):
         env.pop("KOTORI_LM_PRELOAD", None)
     extra = dict(e.split("=", 1) for e in env_items)
     models = extra.pop("MODELS", DEFAULT_MODELS)
+    # AI_STATE=<状態>: session_eval.py の --ai-state(CPU は zenz しか立たない。2026-12-02)。
+    ai_state = extra.pop("AI_STATE", None)
     env.update(KOTORI_MODEL_DIR=models, KOTORI_RUNTIME_DIR=models)
     env.update(extra)
     exe = resolve_exe(folder, args.session)
@@ -162,6 +164,8 @@ def run_one(args, variant, set_path, label, out_dir):
             cmd.append("--immediate-space")
         elif args.timing == "gap150":
             cmd += ["--space-gap", "150"]
+        if ai_state:
+            cmd += ["--ai-state", ai_state]
         cmd += [f"{k}={v}" for k, v in extra.items()]
     else:
         cmd = [sys.executable, "-X", "utf8", str(ROOT / "mozc/eval_baseline.py"), str(exe),
