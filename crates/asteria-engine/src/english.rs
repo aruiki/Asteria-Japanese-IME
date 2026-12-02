@@ -256,8 +256,15 @@ fn free_english(kana: &TypoFixer, keys: &str, reading: &str) -> Vec<(String, Str
                 continue;
             }
             let (before, after) = (keys[..a].to_owned(), keys[b..].to_owned());
+            let spaced = split_english_words(word);
+            // 読めないキーが残らず、日本語では打たないかなだけのときは、よく使う英単語に区切れるもの(iloveyou)だけ。
+            // かなだけの打ち間違い(yegami → yえがみ、lansen → ぁんせん)を英字にしない(判定用で 2 問外れた)。
+            let leftover = word_raw.chars().any(|c| c.is_ascii_alphabetic());
+            if !leftover && spaced.is_none() {
+                continue;
+            }
             out.push((before.clone(), word.to_owned(), after.clone()));
-            if let Some(spaced) = split_english_words(word) {
+            if let Some(spaced) = spaced {
                 out.push((before, spaced, after));
             }
         }
