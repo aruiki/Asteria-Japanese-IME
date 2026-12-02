@@ -110,22 +110,7 @@ impl TypoFixer {
         let bytes = typed.as_bytes();
         let n = bytes.len();
         let letters = b"abcdefghijklmnopqrstuvwxyz";
-        let mut best: HashMap<String, f64> = HashMap::new();
-        let mut try_keys = |v: Vec<u8>| {
-            let Ok(v) = String::from_utf8(v) else { return };
-            let Some(r) = self.reading_of(&v) else { return };
-            if r == typed_reading {
-                return;
-            }
-            let ch = typo_log_ratio(typed, &v, self.channel);
-            if !ch.is_finite() {
-                return;
-            }
-            let e = best.entry(r).or_insert(f64::NEG_INFINITY);
-            if ch > *e {
-                *e = ch;
-            }
-        };
+        let mut variants: Vec<Vec<u8>> = Vec::new();
         for i in 0..n {
             if !bytes[i].is_ascii_lowercase() {
                 continue;
@@ -133,19 +118,19 @@ impl TypoFixer {
             // 余分に打った(消す)。
             let mut v = bytes.to_vec();
             v.remove(i);
-            try_keys(v);
+            variants.push(v);
             // 隣どうしの入れ替え。
             if i + 1 < n && bytes[i + 1].is_ascii_lowercase() && bytes[i] != bytes[i + 1] {
                 let mut v = bytes.to_vec();
                 v.swap(i, i + 1);
-                try_keys(v);
+                variants.push(v);
             }
             // 別のキーを打った(置き換え)。
             for &c in letters {
                 if c != bytes[i] {
                     let mut v = bytes.to_vec();
                     v[i] = c;
-                    try_keys(v);
+                    variants.push(v);
                 }
             }
         }
@@ -154,7 +139,49 @@ impl TypoFixer {
             for &c in letters {
                 let mut v = bytes.to_vec();
                 v.insert(i, c);
-                try_keys(v);
+                variants.push(v);
+            }
+        }
+        // かなにするのは数百〜千回あり、1 つの CPU では 90 ms ほどかかったので、いくつかに分けて並べて動かす
+        // (2026-12-02)。読みごとに最大を取るので、分け方で結果は変わらない。
+        let try_all = |chunk: &[Vec<u8>]| -> HashMap<String, f64> {
+            let mut best: HashMap<String, f64> = HashMap::new();
+            for v in chunk {
+                let Ok(v) = std::str::from_utf8(v) else {
+                    continue;
+                };
+                let Some(r) = self.reading_of(v) else {
+                    continue;
+                };
+                if r == typed_reading {
+                    continue;
+                }
+                let ch = typo_log_ratio(typed, v, self.channel);
+                if !ch.is_finite() {
+                    continue;
+                }
+                let e = best.entry(r).or_insert(f64::NEG_INFINITY);
+                if ch > *e {
+                    *e = ch;
+                }
+            }
+            best
+        };
+        let chunk = variants.len().div_ceil(worker_threads()).max(1);
+        let parts: Vec<HashMap<String, f64>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = variants
+                .chunks(chunk)
+                .map(|c| scope.spawn(move || try_all(c)))
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        let mut best: HashMap<String, f64> = HashMap::new();
+        for part in parts {
+            for (r, ch) in part {
+                let e = best.entry(r).or_insert(f64::NEG_INFINITY);
+                if ch > *e {
+                    *e = ch;
+                }
             }
         }
         let mut out: Vec<(String, f64)> = best.into_iter().collect();
@@ -220,58 +247,93 @@ impl TypoFixer {
             lattice.best_path(dict).map(|(_, c)| c)
         };
         let typed_chars: Vec<char> = typed_reading.chars().collect();
-        let mut typed_cache: HashMap<(usize, usize), Option<i64>> = HashMap::new();
         let started = std::time::Instant::now();
         let hyps = self.hypotheses(typed, typed_reading);
+        let t_hyps = started.elapsed();
         let n_hyps = hyps.len();
-        let mut normal: Vec<(f64, TypoFix)> = Vec::new();
-        let mut leftover: Vec<(f64, TypoFix)> = Vec::new();
-        for (reading, channel) in hyps {
-            if cancel.is_cancelled() {
-                return None;
-            }
-            let fix = TypoFix {
-                reading,
-                surface: String::new(),
-                channel,
-            };
-            // 1 番目に子音が残るときの比べ方(子音が残る読みのときだけ要る)。
-            if raw_has_letters {
-                if let Some(cost) = whole_cost(&fix.reading) {
-                    leftover.push((channel - cost as f64 / COST_PER_NAT, fix.clone()));
+        // 仮説ごとのラティスのコストも、いくつかに分けて並べて動かす(1 つの CPU では 46 ms ほど、2026-12-02)。
+        // 番号を付けておき、つなげた後に元の順に戻す(同じ点のときの並びを、分けなかったときと同じにする)。
+        type Scored = Vec<(usize, f64, TypoFix)>;
+        let score_chunk = |base: usize, chunk: &[(String, f64)]| -> Option<(Scored, Scored)> {
+            let mut typed_cache: HashMap<(usize, usize), Option<i64>> = HashMap::new();
+            let mut normal: Scored = Vec::new();
+            let mut leftover: Scored = Vec::new();
+            for (j, (reading, channel)) in chunk.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let idx = base + j;
+                let channel = *channel;
+                let fix = TypoFix {
+                    reading: reading.clone(),
+                    surface: String::new(),
+                    channel,
+                };
+                // 1 番目に子音が残るときの比べ方(子音が残る読みのときだけ要る)。
+                if raw_has_letters {
+                    if let Some(cost) = whole_cost(&fix.reading) {
+                        leftover.push((idx, channel - cost as f64 / COST_PER_NAT, fix.clone()));
+                    }
+                }
+                let chars: Vec<char> = fix.reading.chars().collect();
+                let prefix = typed_chars
+                    .iter()
+                    .zip(&chars)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let max_suffix = typed_chars.len().min(chars.len()) - prefix;
+                let suffix = typed_chars
+                    .iter()
+                    .rev()
+                    .zip(chars.iter().rev())
+                    .take(max_suffix)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let start = prefix.saturating_sub(WINDOW);
+                let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
+                let end = (chars.len() - suffix + WINDOW).min(chars.len());
+                let Some(cost) = local_cost(&chars[start..end]) else {
+                    continue;
+                };
+                let typed_cost = *typed_cache
+                    .entry((start, typed_end))
+                    .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
+                let Some(typed_cost) = typed_cost else {
+                    continue;
+                };
+                let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
+                if prior > -PREFILTER_SLACK {
+                    normal.push((idx, prior, fix));
                 }
             }
-            let chars: Vec<char> = fix.reading.chars().collect();
-            let prefix = typed_chars
-                .iter()
-                .zip(&chars)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let max_suffix = typed_chars.len().min(chars.len()) - prefix;
-            let suffix = typed_chars
-                .iter()
-                .rev()
-                .zip(chars.iter().rev())
-                .take(max_suffix)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let start = prefix.saturating_sub(WINDOW);
-            let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
-            let end = (chars.len() - suffix + WINDOW).min(chars.len());
-            let Some(cost) = local_cost(&chars[start..end]) else {
-                continue;
-            };
-            let typed_cost = *typed_cache
-                .entry((start, typed_end))
-                .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
-            let Some(typed_cost) = typed_cost else {
-                continue;
-            };
-            let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
-            if prior > -PREFILTER_SLACK {
-                normal.push((prior, fix));
-            }
+            Some((normal, leftover))
+        };
+        let chunk = hyps.len().div_ceil(worker_threads()).max(1);
+        let parts: Vec<Option<(Scored, Scored)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = hyps
+                .chunks(chunk)
+                .enumerate()
+                .map(|(k, c)| {
+                    let score_chunk = &score_chunk;
+                    scope.spawn(move || score_chunk(k * chunk, c))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        let mut normal: Scored = Vec::new();
+        let mut leftover: Scored = Vec::new();
+        for part in parts {
+            let (n, l) = part?;
+            normal.extend(n);
+            leftover.extend(l);
         }
+        normal.sort_by_key(|x| x.0);
+        leftover.sort_by_key(|x| x.0);
+        let normal: Vec<(f64, TypoFix)> = normal.into_iter().map(|(_, p, f)| (p, f)).collect();
+        let leftover: Vec<(f64, TypoFix)> = leftover.into_iter().map(|(_, p, f)| (p, f)).collect();
         // 読みを絞り、読みごとに文を作る。2 番目以降の文には減点を付ける。
         let expand = |mut pool: Vec<(f64, TypoFix)>, readings: usize, per_reading: usize| {
             pool.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -294,12 +356,23 @@ impl TypoFixer {
             }
             out
         };
+        let t_loop = started.elapsed();
+        let n_normal = normal.len();
         let normal = expand(normal, MAX_AI, 1);
         let leftover = if raw_has_letters {
             expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)
         } else {
             Vec::new()
         };
+        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+            eprintln!(
+                "[prep-time] keys={} hyps={n_hyps} kept={n_normal} hyps_ms={:.1} lattice_ms={:.1} expand_ms={:.1}",
+                typed.len(),
+                t_hyps.as_secs_f64() * 1000.0,
+                (t_loop - t_hyps).as_secs_f64() * 1000.0,
+                (started.elapsed() - t_loop).as_secs_f64() * 1000.0
+            );
+        }
         Some(TypoPlan {
             raw_has_letters,
             normal,
@@ -396,4 +469,13 @@ fn fold_letters(s: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+/// 打ち間違いの候補作りを分けるスレッドの数(AI の計算に CPU を残すため、多くても 4)。
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .saturating_sub(2)
+        .clamp(1, 4)
 }

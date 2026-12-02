@@ -569,7 +569,16 @@ impl Scorer for MultiModelScorer {
         request: &RerankRequest,
         cancel: &CancelToken,
     ) -> Option<GenerationResult> {
-        self.score_impl(request, true, cancel)
+        let t = Instant::now();
+        let r = self.score_impl(request, true, cancel);
+        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+            eprintln!(
+                "[impl-time] total={:.1} ok={}",
+                t.elapsed().as_secs_f64() * 1000.0,
+                r.is_some()
+            );
+        }
+        r
     }
 
     fn scored_window(&self) -> Option<usize> {
@@ -619,6 +628,8 @@ impl MultiModelScorer {
             && (self.has_gpu || reading_chars <= 60)
             && !request.reading.is_empty()
             && reading_chars <= MAX_GENERATE_CHARS
+            // 評価用: ASTERIA_LM_GEN=0 で生成をしない(生成がどれだけ効いているかを測る、2026-12-02)。
+            && std::env::var("ASTERIA_LM_GEN").as_deref() != Ok("0")
             && !cancel.is_cancelled();
 
         // 0) genmai 生成の裏で LLM がラティス上位候補を先行並列採点 (`prescore`, ADR 0090)
@@ -642,9 +653,47 @@ impl MultiModelScorer {
             None
         };
 
+        // 0b) 評価用: ASTERIA_LM_GEN_GAP=<自然対数> で、先にラティスの候補だけをプライマリで採点し、1 位と 2 位の差が
+        // これより大きければ生成を省く。調整用のセットでは正解が変わらず速くなったが、判定用(AJIMEE 189 → 177、
+        // heldout 294 → 288。数字や長い文で生成の文が正しかった)で外れが増えたので、既定では省かない(2026-12-02)。
+        let gen_gap: Option<f32> = std::env::var("ASTERIA_LM_GEN_GAP")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let mut lattice_z: Option<Vec<f32>> = None;
+        let mut skip_gen = false;
+        if do_gen {
+            if let Some(gap) = gen_gap {
+                let z = self
+                    .primary
+                    .score_all(
+                        &request.left_context,
+                        &request.reading,
+                        &candidates,
+                        Some(cancel),
+                    )
+                    .ok()
+                    .flatten()?;
+                let mut sorted = z.clone();
+                sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
+                skip_gen = sorted.len() < 2 || sorted[0] - sorted[1] > gap;
+                if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+                    eprintln!(
+                        "[gen-gap] n={} gap={:.2} skip={skip_gen}",
+                        sorted.len(),
+                        if sorted.len() >= 2 {
+                            sorted[0] - sorted[1]
+                        } else {
+                            f32::INFINITY
+                        }
+                    );
+                }
+                lattice_z = Some(z);
+            }
+        }
+
         // 1) genmai / zenz による下書き付きビーム候補生成 (`DraftedBeamSearch`) + 整合ガード
         let lat0 = request.candidates.first().cloned().unwrap_or_default();
-        if do_gen {
+        if do_gen && !skip_gen {
             let gen_beams = if self.has_gpu {
                 params.beams.min(8)
             } else {
@@ -704,22 +753,39 @@ impl MultiModelScorer {
             return None;
         }
 
+        let t_gen = start.elapsed();
         // 2) プライマリ LM (`zenz` / `genmai`) で全候補を一括採点
-        let zlogp = self
-            .primary
-            .score_all(
-                &request.left_context,
-                &request.reading,
-                &candidates,
-                Some(cancel),
-            )
-            .ok()
-            .flatten()?;
+        let zlogp = match lattice_z {
+            // ラティスの候補は採点済み。足した候補(生成・展開)だけを採点してつなげる。
+            Some(mut z) => {
+                let rest = &candidates[z.len()..];
+                if !rest.is_empty() {
+                    z.extend(
+                        self.primary
+                            .score_all(&request.left_context, &request.reading, rest, Some(cancel))
+                            .ok()
+                            .flatten()?,
+                    );
+                }
+                z
+            }
+            None => self
+                .primary
+                .score_all(
+                    &request.left_context,
+                    &request.reading,
+                    &candidates,
+                    Some(cancel),
+                )
+                .ok()
+                .flatten()?,
+        };
 
         if cancel.is_cancelled() {
             return None;
         }
 
+        let t_zenz = start.elapsed();
         // 先行並列採点結果の回収
         let mut cached_llm: HashMap<String, f32> = HashMap::new();
         if let Some(rx) = prescore_rx {
@@ -730,6 +796,7 @@ impl MultiModelScorer {
             }
         }
 
+        let t_pre = start.elapsed();
         // 3) LLM Judge 統合 (未採点の生成/展開候補・同音対・近接候補を追加採点)
         let mut order: Vec<usize> = (0..candidates.len()).collect();
         order.sort_by(|&a, &b| zlogp[b].partial_cmp(&zlogp[a]).unwrap_or(Ordering::Equal));
@@ -815,6 +882,17 @@ impl MultiModelScorer {
                 }
             }
 
+            if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+                eprintln!(
+                    "[rank-time] cands={} gen={:.1} zenz={:.1} prescore_wait={:.1} judge={:.1} judged={}",
+                    candidates.len(),
+                    t_gen.as_secs_f64() * 1000.0,
+                    (t_zenz - t_gen).as_secs_f64() * 1000.0,
+                    (t_pre - t_zenz).as_secs_f64() * 1000.0,
+                    (start.elapsed() - t_pre).as_secs_f64() * 1000.0,
+                    eval_indices.len()
+                );
+            }
             if judge_ok {
                 includes_llm = true;
                 let has_ctx = !request.left_context.is_empty();
