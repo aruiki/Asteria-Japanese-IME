@@ -16,7 +16,7 @@
   (ソフトの「Asteria について」、DLL・EXE の詳細、インストーラの発行元・使用許諾、README)。
 - **README**: いつもの IME(Microsoft IME・Google日本語入力)との比べ方、Microsoft IME の実測(48% / 85%)、
   中身は「LLM(大規模言語モデル)」、支援リンク「Claude の利用料を支援する」。
-- **公式サイト**: stemstudio.jp/asteria の書き出しを `D:\devsteria-site-export`(v5.6.3 に合わせ済み)。サイトのプロジェクトで
+- **公式サイト**: stemstudio.jp/asteria の書き出しを `D:\dev\asteria-site-export`(v5.6.3 に合わせ済み)。サイトのプロジェクトで
   置き換えるのは利用者の判断。
 - 残り:
   - エンジンと C++ が同じモデルを 2 回読む。1 つにまとめれば 4 GB の GPU でも打ち間違いの直しが使える。
