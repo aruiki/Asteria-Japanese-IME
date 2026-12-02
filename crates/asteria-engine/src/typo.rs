@@ -175,6 +175,19 @@ impl TypoFixer {
         left_context: &str,
         cancel: &CancelToken,
     ) -> Option<TypoFix> {
+        let plan = self.prepare(dict, typed, typed_reading, cancel)?;
+        self.decide(plan, scorer, typed, typed_surface, left_context, cancel)
+    }
+
+    /// 直した文の候補を作る(CPU だけ。AI で文を選び直している間に、別のスレッドで作れる。2026-12-02)。
+    /// 今の 1 番目の文はまだ要らない。
+    pub fn prepare(
+        &self,
+        dict: &Dictionary,
+        typed: &str,
+        typed_reading: &str,
+        cancel: &CancelToken,
+    ) -> Option<TypoPlan> {
         if typed.len() < MIN_KEYS || typed.len() > MAX_KEYS || !typed.is_ascii() {
             return None;
         }
@@ -183,12 +196,7 @@ impl TypoFixer {
         if raw.is_empty() || fold_letters(&raw) != fold_letters(typed_reading) {
             return None;
         }
-        // 今の 1 番目に子音が残っているときだけ(Mozc の側の補正で「西九州新幹線」のように直っていれば、ふつうに比べる。
-        // 直っている文まで差 0 で置き換えて 4 問外した、2026-12-02)。
-        let leftover = raw.chars().any(|c| c.is_ascii_alphabetic())
-            && fold_letters(typed_surface)
-                .chars()
-                .any(|c| c.is_ascii_alphabetic());
+        let raw_has_letters = raw.chars().any(|c| c.is_ascii_alphabetic());
         // 全体の文(AI に渡す)。
         let sentences = |reading: &str, k: usize| -> Vec<String> {
             let mut lattice = Lattice::new(Config::default());
@@ -216,12 +224,24 @@ impl TypoFixer {
         let started = std::time::Instant::now();
         let hyps = self.hypotheses(typed, typed_reading);
         let n_hyps = hyps.len();
-        let mut pool: Vec<(f64, TypoFix)> = Vec::new();
+        let mut normal: Vec<(f64, TypoFix)> = Vec::new();
+        let mut leftover: Vec<(f64, TypoFix)> = Vec::new();
         for (reading, channel) in hyps {
             if cancel.is_cancelled() {
                 return None;
             }
-            let chars: Vec<char> = reading.chars().collect();
+            let fix = TypoFix {
+                reading,
+                surface: String::new(),
+                channel,
+            };
+            // 1 番目に子音が残るときの比べ方(子音が残る読みのときだけ要る)。
+            if raw_has_letters {
+                if let Some(cost) = whole_cost(&fix.reading) {
+                    leftover.push((channel - cost as f64 / COST_PER_NAT, fix.clone()));
+                }
+            }
+            let chars: Vec<char> = fix.reading.chars().collect();
             let prefix = typed_chars
                 .iter()
                 .zip(&chars)
@@ -235,20 +255,6 @@ impl TypoFixer {
                 .take(max_suffix)
                 .take_while(|(a, b)| a == b)
                 .count();
-            if leftover {
-                let Some(cost) = whole_cost(&reading) else {
-                    continue;
-                };
-                pool.push((
-                    channel - cost as f64 / COST_PER_NAT,
-                    TypoFix {
-                        reading,
-                        surface: String::new(),
-                        channel,
-                    },
-                ));
-                continue;
-            }
             let start = prefix.saturating_sub(WINDOW);
             let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
             let end = (chars.len() - suffix + WINDOW).min(chars.len());
@@ -263,47 +269,70 @@ impl TypoFixer {
             };
             let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
             if prior > -PREFILTER_SLACK {
-                pool.push((
-                    prior,
-                    TypoFix {
-                        reading,
-                        surface: String::new(),
-                        channel,
-                    },
-                ));
+                normal.push((prior, fix));
             }
         }
-        if pool.is_empty() {
-            return None;
-        }
-        pool.sort_by(|a, b| b.0.total_cmp(&a.0));
-        pool.truncate(if leftover { LEFTOVER_READINGS } else { MAX_AI });
-        let per_reading = if leftover { LEFTOVER_SENTENCES } else { 1 };
-        let mut pool: Vec<(f64, TypoFix)> = pool
-            .into_iter()
-            .flat_map(|(_, f)| {
-                let penalty = rank_penalty();
-                sentences(&f.reading, per_reading)
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(rank, surface)| {
-                        (
+        // 読みを絞り、読みごとに文を作る。2 番目以降の文には減点を付ける。
+        let expand = |mut pool: Vec<(f64, TypoFix)>, readings: usize, per_reading: usize| {
+            pool.sort_by(|a, b| b.0.total_cmp(&a.0));
+            pool.truncate(readings);
+            let penalty = rank_penalty();
+            let mut out: Vec<(f64, TypoFix)> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for (_, f) in pool {
+                for (rank, surface) in sentences(&f.reading, per_reading).into_iter().enumerate() {
+                    if !surface.is_empty() && seen.insert(surface.clone()) {
+                        out.push((
                             -penalty * rank as f64,
                             TypoFix {
                                 surface,
                                 ..f.clone()
                             },
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        pool.retain(|(_, f)| seen.insert(f.surface.clone()));
-        pool.retain(|(_, f)| !f.surface.is_empty() && f.surface != typed_surface);
-        if pool.is_empty() {
+                        ));
+                    }
+                }
+            }
+            out
+        };
+        let normal = expand(normal, MAX_AI, 1);
+        let leftover = if raw_has_letters {
+            expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)
+        } else {
+            Vec::new()
+        };
+        Some(TypoPlan {
+            raw_has_letters,
+            normal,
+            leftover,
+            n_hyps,
+            cpu: started.elapsed(),
+        })
+    }
+
+    /// `prepare` で作った候補を、今の 1 番目の文 `typed_surface` と AI で比べる。
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide(
+        &self,
+        plan: TypoPlan,
+        scorer: &mut dyn Scorer,
+        typed: &str,
+        typed_surface: &str,
+        left_context: &str,
+        cancel: &CancelToken,
+    ) -> Option<TypoFix> {
+        // 今の 1 番目に子音が残っているときだけ(Mozc の側の補正で「西九州新幹線」のように直っていれば、ふつうに比べる。
+        // 直っている文まで差 0 で置き換えて 4 問外した、2026-12-02)。
+        let leftover = plan.raw_has_letters
+            && fold_letters(typed_surface)
+                .chars()
+                .any(|c| c.is_ascii_alphabetic());
+        let n_hyps = plan.n_hyps;
+        let mut pool = if leftover { plan.leftover } else { plan.normal };
+        pool.retain(|(_, f)| f.surface != typed_surface);
+        if pool.is_empty() || cancel.is_cancelled() {
             return None;
         }
+        let started = std::time::Instant::now();
         let mut texts = vec![typed_surface.to_owned()];
         texts.extend(pool.iter().map(|(_, f)| f.surface.clone()));
         let lm = scorer.lm_scores(left_context, &texts, cancel)?;
@@ -311,14 +340,19 @@ impl TypoFixer {
             return None;
         }
         let base = f64::from(lm[0]);
-        if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
             eprintln!(
-                "[typo] typed={typed} hyps={n_hyps} {:.0}ms base={base:.2} {typed_surface}",
+                "[typo-time] hyps={n_hyps} texts={} cpu={:.1} llm={:.1} leftover={leftover}",
+                texts.len(),
+                plan.cpu.as_secs_f64() * 1000.0,
                 started.elapsed().as_secs_f64() * 1000.0
             );
-            for (i, (prior, f)) in pool.iter().enumerate() {
+        }
+        if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+            eprintln!("[typo] typed={typed} hyps={n_hyps} base={base:.2} {typed_surface}");
+            for (i, (penalty, f)) in pool.iter().enumerate() {
                 eprintln!(
-                    "[typo]   prior={prior:.2} ch={:.2} lm={:.2} {} ({})",
+                    "[typo]   penalty={penalty:.2} ch={:.2} lm={:.2} {} ({})",
                     f.channel,
                     lm[i + 1],
                     f.surface,
@@ -340,6 +374,15 @@ impl TypoFixer {
         }
         best.map(|(_, f)| f.clone())
     }
+}
+
+/// `TypoFixer::prepare` の結果(直した文の候補)。
+pub struct TypoPlan {
+    raw_has_letters: bool,
+    normal: Vec<(f64, TypoFix)>,
+    leftover: Vec<(f64, TypoFix)>,
+    n_hyps: usize,
+    cpu: std::time::Duration,
 }
 
 /// 全角の英字を半角の小文字にそろえる(Mozc は残った子音を全角で渡す)。

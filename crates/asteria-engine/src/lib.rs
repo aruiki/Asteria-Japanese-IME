@@ -281,6 +281,9 @@ impl Engine {
 
     /// 読みと前後の文から文の候補を良い順に返す。
     pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
+        // ASTERIA_ENGINE_TIME があれば、段ごとの時間を標準エラーに出す(待ちの内訳を調べる、2026-12-02)。
+        let timing = std::env::var_os("ASTERIA_ENGINE_TIME").is_some();
+        let t0 = std::time::Instant::now();
         let reading = hira_to_kata(&req.reading);
         let reading_len = reading.chars().count();
         let mut lattice = Lattice::new(Config::default());
@@ -327,22 +330,42 @@ impl Engine {
         let head = place_extras(&lattice_cands[..head_len], extras, window);
         let tail: Vec<(String, i64)> = lattice_cands[head_len..].to_vec();
 
-        let (ranked, ai) = match self.scorer.as_mut() {
-            None => (head, AiOutcome::NoScorer),
-            Some(_) if head.is_empty() => (head, AiOutcome::Failed),
-            Some(scorer) => match rank_surfaces(
-                scorer.as_mut(),
-                &self.weights,
-                &req.left_context,
-                &reading,
-                &head,
-                cancel,
-            ) {
-                Some(r) => (r, AiOutcome::Ranked),
-                None => (head, AiOutcome::Failed),
-            },
-        };
+        let t_lattice = t0.elapsed();
+        let typed: String = req
+            .keys
+            .iter()
+            .map(|k| k.key.as_str())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        // 打ち間違いの直しの候補(CPU だけ)は、AI で文を選び直している間(GPU)に別のスレッドで作る。
+        // 打ってすぐ Space を押すと、直しの候補作りが Space の後の待ちに 70 ms ほど足されていた(2026-12-02)。
+        let dict = &self.dict;
+        let fixer = self
+            .typo
+            .as_ref()
+            .filter(|_| self.scorer.is_some() && !typed.is_empty());
+        let (ranked, ai, plan) = std::thread::scope(|scope| {
+            let planning = fixer.map(|f| scope.spawn(|| f.prepare(dict, &typed, &reading, cancel)));
+            let (ranked, ai) = match self.scorer.as_mut() {
+                None => (head, AiOutcome::NoScorer),
+                Some(_) if head.is_empty() => (head, AiOutcome::Failed),
+                Some(scorer) => match rank_surfaces(
+                    scorer.as_mut(),
+                    &self.weights,
+                    &req.left_context,
+                    &reading,
+                    &head,
+                    cancel,
+                ) {
+                    Some(r) => (r, AiOutcome::Ranked),
+                    None => (head, AiOutcome::Failed),
+                },
+            };
+            let plan = planning.and_then(|h| h.join().ok().flatten());
+            (ranked, ai, plan)
+        });
 
+        let t_rank = t0.elapsed();
         let mut choices = Vec::with_capacity(ranked.len() + tail.len());
         for (surface, _) in ranked.into_iter().chain(tail) {
             let (segments, source) = match known.iter().find(|(s, _, _)| *s == surface) {
@@ -368,8 +391,6 @@ impl Engine {
             if let (Some(fixer), Some(scorer), Some(first)) =
                 (self.typo.as_ref(), self.scorer.as_mut(), choices.first())
             {
-                let typed: String = req.keys.iter().map(|k| k.key.as_str()).collect();
-                let typed = typed.to_ascii_lowercase();
                 let first = first.surface();
                 let english = self.english.as_ref().and_then(|e| {
                     e.fix(
@@ -383,20 +404,32 @@ impl Engine {
                         cancel,
                     )
                 });
+                let t_english = t0.elapsed();
                 let fix = match english {
                     Some(surface) => Some((reading.clone(), surface)),
-                    None => fixer
-                        .fix(
-                            &self.dict,
-                            scorer.as_mut(),
-                            &typed,
-                            &reading,
-                            &first,
-                            &req.left_context,
-                            cancel,
-                        )
+                    None => plan
+                        .and_then(|p| {
+                            fixer.decide(
+                                p,
+                                scorer.as_mut(),
+                                &typed,
+                                &first,
+                                &req.left_context,
+                                cancel,
+                            )
+                        })
                         .map(|f| (f.reading, f.surface)),
                 };
+                if timing {
+                    eprintln!(
+                        "[engine] chars={reading_len} lattice={:.1} rank={:.1} english={:.1} typo={:.1} fixed={}",
+                        t_lattice.as_secs_f64() * 1000.0,
+                        (t_rank - t_lattice).as_secs_f64() * 1000.0,
+                        (t_english - t_rank).as_secs_f64() * 1000.0,
+                        (t0.elapsed() - t_english).as_secs_f64() * 1000.0,
+                        fix.is_some()
+                    );
+                }
                 if let Some((fixed_reading, surface)) = fix {
                     choices.retain(|c| c.surface() != surface);
                     choices.insert(
