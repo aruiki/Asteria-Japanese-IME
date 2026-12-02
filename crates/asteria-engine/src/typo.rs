@@ -23,6 +23,19 @@ const MAX_READINGS: usize = 2000;
 const WINDOW: usize = 4;
 /// AI で比べる直した文の数。
 const MAX_AI: usize = 4;
+/// 1 番目に子音が残るときに AI で比べる読みの数と、読みごとの文の数。子音を消す直し方は残った所のまわりにしかないので
+/// 仮説が少なく、文全体のラティスで比べられる。読みが合っていても辞書の 1 位の文だと「にし九州新幹線」になるので、
+/// 文も数件ずつ AI に選ばせる(2026-12-02)。
+const LEFTOVER_READINGS: usize = 6;
+const LEFTOVER_SENTENCES: usize = 3;
+/// 同じ読みの 2 番目以降の文に付ける減点(順位 1 つにつき、自然対数)。AI がはっきり好むときだけ辞書の 1 位から外す
+/// (付けないと「くすりを飲む」「郵貯銀行」のように、読みは合っていて書き方だけが外れた)。
+fn rank_penalty() -> f64 {
+    std::env::var("ASTERIA_ENGINE_TYPO_RANK_PENALTY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0)
+}
 /// ラティスのコストを対数確率(自然対数)に直す係数(Mozc のコストは約 -500 × log)。
 const COST_PER_NAT: f64 = 500.0;
 /// ラティスと打ち間違いの起こりやすさで、打ったままより悪くてもよい幅(自然対数)。
@@ -177,13 +190,19 @@ impl TypoFixer {
                 .chars()
                 .any(|c| c.is_ascii_alphabetic());
         // 全体の文(AI に渡す)。
-        let top_sentence = |reading: &str| -> Option<String> {
+        let sentences = |reading: &str, k: usize| -> Vec<String> {
             let mut lattice = Lattice::new(Config::default());
             lattice.set_reading(dict, reading);
-            generate_multi_boundary_sentences(&lattice, dict, 1)
+            generate_multi_boundary_sentences(&lattice, dict, k)
                 .into_iter()
-                .next()
                 .map(|h| h.surface())
+                .collect()
+        };
+        // 文全体のラティスのコスト(子音が残るとき、仮説どうしを比べる)。
+        let whole_cost = |reading: &str| -> Option<i64> {
+            let mut lattice = Lattice::new(Config::default());
+            lattice.set_reading(dict, reading);
+            lattice.best_path(dict).map(|(_, c)| c)
         };
         // 直した所のまわりだけのラティスのコスト(全体を毎回作ると、数百の仮説で 1 秒を超えた)。
         let local_cost = |chars: &[char]| -> Option<i64> {
@@ -216,25 +235,34 @@ impl TypoFixer {
                 .take(max_suffix)
                 .take_while(|(a, b)| a == b)
                 .count();
+            if leftover {
+                let Some(cost) = whole_cost(&reading) else {
+                    continue;
+                };
+                pool.push((
+                    channel - cost as f64 / COST_PER_NAT,
+                    TypoFix {
+                        reading,
+                        surface: String::new(),
+                        channel,
+                    },
+                ));
+                continue;
+            }
             let start = prefix.saturating_sub(WINDOW);
             let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
             let end = (chars.len() - suffix + WINDOW).min(chars.len());
             let Some(cost) = local_cost(&chars[start..end]) else {
                 continue;
             };
-            // 子音が残る読みはラティスで比べられないので、直した所のコストそのものと打ち間違いの起こりやすさで並べる。
-            let prior = if leftover {
-                channel - cost as f64 / COST_PER_NAT
-            } else {
-                let typed_cost = *typed_cache
-                    .entry((start, typed_end))
-                    .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
-                let Some(typed_cost) = typed_cost else {
-                    continue;
-                };
-                (typed_cost - cost) as f64 / COST_PER_NAT + channel
+            let typed_cost = *typed_cache
+                .entry((start, typed_end))
+                .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
+            let Some(typed_cost) = typed_cost else {
+                continue;
             };
-            if leftover || prior > -PREFILTER_SLACK {
+            let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
+            if prior > -PREFILTER_SLACK {
                 pool.push((
                     prior,
                     TypoFix {
@@ -249,10 +277,29 @@ impl TypoFixer {
             return None;
         }
         pool.sort_by(|a, b| b.0.total_cmp(&a.0));
-        pool.truncate(MAX_AI);
-        for (_, f) in &mut pool {
-            f.surface = top_sentence(&f.reading).unwrap_or_default();
-        }
+        pool.truncate(if leftover { LEFTOVER_READINGS } else { MAX_AI });
+        let per_reading = if leftover { LEFTOVER_SENTENCES } else { 1 };
+        let mut pool: Vec<(f64, TypoFix)> = pool
+            .into_iter()
+            .flat_map(|(_, f)| {
+                let penalty = rank_penalty();
+                sentences(&f.reading, per_reading)
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(rank, surface)| {
+                        (
+                            -penalty * rank as f64,
+                            TypoFix {
+                                surface,
+                                ..f.clone()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        pool.retain(|(_, f)| seen.insert(f.surface.clone()));
         pool.retain(|(_, f)| !f.surface.is_empty() && f.surface != typed_surface);
         if pool.is_empty() {
             return None;
@@ -285,8 +332,8 @@ impl TypoFixer {
             self.margin
         };
         let mut best: Option<(f64, &TypoFix)> = None;
-        for (i, (_, f)) in pool.iter().enumerate() {
-            let total = f64::from(lm[i + 1]) + f.channel;
+        for (i, (rank_penalty, f)) in pool.iter().enumerate() {
+            let total = f64::from(lm[i + 1]) + f.channel + rank_penalty;
             if total - base > margin && best.map_or(true, |(b, _)| total > b) {
                 best = Some((total, f));
             }
