@@ -81,7 +81,7 @@ def rtf_escape(s):
 
 text = """Asteria日本語入力 使用許諾と第三者ソフトウェアの表示
 
-Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.、BSD-3-Clause)を改変した日本語入力です。Asteria は Google が提供・推奨するものではありません。Asteria 独自の部分(Mozc への変更、AI で文を選び直すエンジン、設定画面など)は GNU Affero General Public License v3.0(AGPL-3.0)で提供します。全文はこの文書の最後にあります。ソースコードは https://github.com/aruiki/Asteria-Japanese-IME で入手できます。
+Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.、BSD-3-Clause)を改変した日本語入力です。Asteria は Google が提供・推奨するものではありません。Asteria 独自の部分(Mozc への変更、AI で文を選び直すエンジン、設定画面など、Copyright (C) 2026 aruiki(stemstudio.jp))は GNU Affero General Public License v3.0(AGPL-3.0)で提供します。全文はこの文書の最後にあります。ソースコードは https://github.com/aruiki/Asteria-Japanese-IME で入手できます。
 
 本ソフトウェアは「現状のまま」提供され、明示または黙示を問わず、いかなる保証もありません。
 
