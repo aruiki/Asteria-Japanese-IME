@@ -43,6 +43,6 @@ AI のモデルは容量とライセンスの都合で同梱していません�
 問題があれば、アプリ名と症状を https://github.com/aruiki/Asteria-Japanese-IME/issues に書いてください。
 
 ■ ライセンス
-Asteria は Apache-2.0 または MIT(LICENSE-APACHE、LICENSE-MIT)。
+Asteria は AGPL-3.0(LICENSE.txt)。v5.6.1 までの版は Apache-2.0 または MIT。
 同梱している辞書(Mozc 由来。IPAdic と沖縄辞書を含む)と部品のライセンスは
 THIRD_PARTY_NOTICES.txt にあります。
