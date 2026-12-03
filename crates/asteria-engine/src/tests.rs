@@ -547,3 +547,16 @@ fn review_swaps_one_segment_to_same_reading_word() {
     // 入れ替えるのは 1 か所だけ。
     assert!(!texts.contains(&"京は転機".to_owned()));
 }
+
+#[test]
+fn katakana_word_is_spelled_from_lexicon_parts() {
+    let lex = asteria_dict::EnglishLexicon::parse_tsv(
+        "クラウド\tcloud\nフレア\tflare\nスラック\tslack\n",
+    );
+    let c = crate::review::katakana_english_candidates(&lex, "クラウドフレア");
+    assert!(c.contains(&"Cloudflare".to_owned()), "{c:?}");
+    assert!(c.contains(&"CloudFlare".to_owned()), "{c:?}");
+    // 表にそのままある語は、その書き方。
+    let c = crate::review::katakana_english_candidates(&lex, "スラック");
+    assert_eq!(c, vec!["slack".to_owned()]);
+}
