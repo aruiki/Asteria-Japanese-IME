@@ -237,6 +237,8 @@ pub struct Engine {
     user_history: Option<Arc<ContextHistory>>,
     typo: Option<TypoFixer>,
     english: Option<EnglishFixer>,
+    /// カタカナ → 英語の表(カタカナの見直しに使う)。
+    katakana_english: Option<std::sync::Arc<asteria_dict::EnglishLexicon>>,
 }
 
 impl Engine {
@@ -259,12 +261,14 @@ impl Engine {
             // ASTERIA_ENGINE_ENGLISH=0 で英語の名前を試さない(比べるため)。
             english: (std::env::var("ASTERIA_ENGINE_ENGLISH").as_deref() != Ok("0"))
                 .then(EnglishFixer::default),
+            katakana_english: None,
         }
     }
 
     /// 英単語の一覧(KotoriEnglish.tsv)を英語の名前の判定に足す。
     #[must_use]
     pub fn with_english_lexicon(mut self, lexicon: asteria_dict::EnglishLexicon) -> Self {
+        self.katakana_english = Some(std::sync::Arc::new(lexicon.clone()));
         self.english = self.english.take().map(|e| e.with_lexicon(lexicon));
         self
     }
@@ -472,6 +476,33 @@ impl Engine {
                     let surface = choice.surface();
                     choices.retain(|c| c.surface() != surface);
                     choices.insert(0, choice);
+                }
+            }
+        }
+        // カタカナの見直し: 1 番目の文のカタカナの語を英語にした文(クラウドフレア → Cloudflare)と比べる。
+        if ai == AiOutcome::Ranked && review::katakana_enabled() && !cancel.is_cancelled() {
+            if let (Some(scorer), Some(lexicon), Some(first)) = (
+                self.scorer.as_mut(),
+                self.katakana_english.as_ref(),
+                choices.first().cloned(),
+            ) {
+                let surface = first.surface();
+                if let Some(text) = review::review_katakana(
+                    lexicon,
+                    scorer.as_mut(),
+                    &surface,
+                    &req.left_context,
+                    cancel,
+                ) {
+                    choices.retain(|c| c.surface() != text);
+                    choices.insert(
+                        0,
+                        Choice {
+                            segments: vec![(reading_len, text)],
+                            reading: first.reading.clone(),
+                            source: first.source,
+                        },
+                    );
                 }
             }
         }
