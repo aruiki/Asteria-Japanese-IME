@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.6.3/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.7.0/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,11 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.7.0 で変わったこと
+
+- **「思考時間」を選べるようになりました。** 設定の「AI 変換」に「速い・標準・じっくり」のつまみを足しました。同じ AI のまま、考える量だけを変えます。「じっくり」では、変換の後にもう一度見直し、同音語の取り違え(「速く起きる」→「早く起きる」)やカタカナ語(「クラウドフレア」→「Cloudflare」)を直します。打ち間違いを含む文の正解は、速い 194・標準 202・じっくり 206(241 問中)でした。既定は「標準」で、今までと同じ動きです。
+- **一覧にない英語もローマ字のまま出せるようになりました。** 「stemstudio」「iloveyou」のように、かなにならないローマ字を打ったとき、英字のままの候補も出します。
 
 ## v5.6.3 で変わったこと
 

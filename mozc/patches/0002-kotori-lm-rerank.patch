@@ -29632,10 +29632,10 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..df4b7c5cf
+index 000000000..507cbb7a8
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,736 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -29723,6 +29723,7 @@ index 000000000..df4b7c5cf
 +    // AI 変換
 +    {"kotori_lm_enabled", 0, 0},
 +    {"kotori_lm_quality", 0, 3},
++    {"asteria_think_level", 0, 2},
 +    {"kotori_lm_model", 0, 2},
 +    {"kotori_lm_correction", 0, 0},
 +    {"kotori_ai_typo_correction", 0, 0},
@@ -33006,10 +33007,10 @@ index 000000000..1913ea553
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..4b6550de5
+index 000000000..93313b4ce
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1404 @@
+@@ -0,0 +1,1417 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -33104,6 +33105,11 @@ index 000000000..4b6550de5
 +    '追加の AI で、さらに正確に採点します。',
 +    'いちばん大きい追加の AI で採点します。',
 +  ];
++  const THINK_NOTES = [
++    '待ち時間が短くなります。打ち間違いの直しは少し控えめになります。',
++    'おすすめ。速さと正確さのバランスがよい設定です。',
++    '変換の後に同じ AI でもう一度見直します。打ち間違いや同音語・カタカナ語の取り違えが減り、待ち時間は少し延びます。',
++  ];
 +  const TIER_OF = { high: 2, unreal: 3 };
 +  // その段階の追加の AI(入っていなければ選べない)。
 +  const modelForTier = (v) => (state.models || []).find((m) => TIER_OF[m.tier] === v);
@@ -33130,6 +33136,14 @@ index 000000000..4b6550de5
 +                if (m && !m.installed) return `${QUALITY_NOTES[v]}下の「追加の AI」から ${m.title} を入れると選べます。`;
 +                return QUALITY_NOTES[v] || '';
 +              },
++              recommended: 1, fallback: 1,
++              disabledWhen: () => !cfg().kotori_lm_enabled,
++            },
++            {
++              type: 'segmented', key: 'asteria_think_level', label: '思考時間',
++              options: [[0, '速い'], [1, '標準'], [2, 'じっくり']],
++              // 同じ AI のまま、考える量を変える。目安は docs/verification/think-time-20261203.md の実測。
++              note: (v) => THINK_NOTES[v] || '',
 +              recommended: 1, fallback: 1,
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
@@ -34348,7 +34362,7 @@ index 000000000..4b6550de5
 +      auto_conversion_key: 13, shift_key_mode_switch: 1, use_mode_indicator: true, kotori_share_input_mode: true,
 +      use_history_suggest: true, use_dictionary_suggest: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
-+      kotori_lm_quality: 1, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
++      kotori_lm_quality: 1, asteria_think_level: 1, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
 +      kotori_homophone_hints: false, kotori_romaji_english: false, kotori_use_integrated_gpu: false,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
@@ -34935,7 +34949,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..897c231b3 100644
+index 7d735374e..7b3f36eef 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -34947,7 +34961,7 @@ index 7d735374e..897c231b3 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,63 @@ message Config {
+@@ -360,6 +360,66 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -35007,6 +35021,9 @@ index 7d735374e..897c231b3 100644
 +  // Asteria: 打ち間違いの補正に AI(zenz で文を作り LLM で採点する。docs/adr/0074・0076)を使う。Space の待ちが
 +  // 延びるので既定はオフ。オフのときは AI を使わない軽い補正(docs/adr/0089)。kotori_lm_correction がオンのときだけ効く。
 +  optional bool kotori_ai_typo_correction = 216 [default = false];
++  // Asteria: 思考時間(同じモデルのまま、考える量を変える)。0 = 速い(打ち間違いの直しを絞る)、1 = 標準、
++  // 2 = じっくり(打ち間違いの読みを増やし、選んだ文を文節・カタカナで見直す)。
++  optional uint32 asteria_think_level = 217 [default = 1];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -36023,10 +36040,10 @@ index 4bbcddeca..316109032 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..835f2b8a1
+index 000000000..fa7ea72c6
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,124 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -36139,6 +36156,10 @@ index 000000000..835f2b8a1
 +/* 走っている採点を打ち切る。 */
 +void asteria_engine_cancel(AsteriaEngine* engine);
 +
++/* 思考時間(0 = 速い、1 = 標準、2 = じっくり。範囲の外は端に寄せる)。次の choose から効く。
++ * 後から足した関数なので、呼ぶ側は無くても動くようにする(版は上げない)。 */
++void asteria_engine_set_effort(AsteriaEngine* engine, int level);
++
 +/* 閉じる(走っている採点は打ち切る)。NULL は何もしない。 */
 +void asteria_engine_close(AsteriaEngine* engine);
 +
@@ -36149,10 +36170,10 @@ index 000000000..835f2b8a1
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..c35af7e72
+index 000000000..6cd090be6
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,197 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -36216,6 +36237,8 @@ index 000000000..c35af7e72
 +  decltype(&asteria_engine_result_segment_reading_chars) result_segment_reading_chars = nullptr;
 +  decltype(&asteria_engine_result_segment_surface) result_segment_surface = nullptr;
 +  decltype(&asteria_engine_result_free) result_free = nullptr;
++  // 後から足した関数(無くても動く)。
++  decltype(&asteria_engine_set_effort) set_effort = nullptr;
 +};
 +
 +AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
@@ -36256,6 +36279,8 @@ index 000000000..c35af7e72
 +    load(api.result_segment_reading_chars, "asteria_engine_result_segment_reading_chars");
 +    load(api.result_segment_surface, "asteria_engine_result_segment_surface");
 +    load(api.result_free, "asteria_engine_result_free");
++    api.set_effort = reinterpret_cast<decltype(api.set_effort)>(
++        ::GetProcAddress(module, "asteria_engine_set_effort"));
 +    if (!ok || api.abi_version() != ASTERIA_ENGINE_ABI_VERSION) {
 +      std::fprintf(stderr, "[asteria-engine] %s の関数か版が合わない\n", dll.c_str());
 +      return;
@@ -36289,6 +36314,12 @@ index 000000000..c35af7e72
 +      return State::kLoading;
 +    default:
 +      return State::kFailed;
++  }
++}
++
++void AsteriaEngineClient::SetEffort(int level) const {
++  if (api_->set_effort != nullptr) {
++    api_->set_effort(static_cast<AsteriaEngine*>(engine_), level);
 +  }
 +}
 +
@@ -36342,10 +36373,10 @@ index 000000000..c35af7e72
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..bdb7a14d2
+index 000000000..b333d0457
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,78 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -36400,6 +36431,9 @@ index 000000000..bdb7a14d2
 +                                  bool gpu);
 +
 +  State state() const;
++
++  // 思考時間(0 = 速い、1 = 標準、2 = じっくり)。次の Choose から効く。古い DLL では何もしない。
++  void SetEffort(int level) const;
 +
 +  // 文を選ぶ。keys は打ったキー(1 文字ずつ渡す)。失敗・時間切れは nullopt(呼んだ側は C++ の採点に戻る)。
 +  // ai には ASTERIA_ENGINE_AI_* を入れる。
@@ -42468,10 +42502,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..7126e0435
+index 000000000..b8f568c67
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5653 @@
+@@ -0,0 +1,5655 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -44985,7 +45019,7 @@ index 000000000..7126e0435
 +                      static_cast<int>(config.kotori_lm_model()), ",",
 +                      config.kotori_lm_model_path(), ",",
 +                      config.kotori_lm_correction(), ",", config.kotori_ai_typo_correction(),
-+                      "\x1f", context);
++                      ",", config.asteria_think_level(), "\x1f", context);
 +}
 +
 +void LmRewriter::ClearPredictions() const {
@@ -46020,6 +46054,8 @@ index 000000000..7126e0435
 +    case AsteriaEngineClient::State::kFailed:
 +      return std::nullopt;
 +  }
++  // 思考時間(設定画面のつまみ)。値を置くだけなので毎回渡す。
++  engine->SetEffort(static_cast<int>(request.config().asteria_think_level()));
 +  // Mozc の文全体の候補(区切り付き)を外の候補にする。ユーザー辞書の語と利用者の確定の学習が入るのはこの文。
 +  const std::vector<converter::Candidate>& sentences = segments.kotori_sentences();
 +  std::vector<AsteriaEngineClient::Sentence> extras;

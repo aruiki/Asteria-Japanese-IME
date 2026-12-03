@@ -504,6 +504,14 @@ pub unsafe extern "C" fn asteria_engine_cancel(engine: *mut AsteriaEngine) {
     }));
 }
 
+/// 思考時間の段を変える(0 = 速い、1 = 標準、2 = じっくり)。段はプロセス全体で 1 つ。
+#[no_mangle]
+pub extern "C" fn asteria_engine_set_effort(_engine: *mut AsteriaEngine, level: c_int) {
+    let _ = catch_unwind(|| {
+        asteria_engine::effort::set(u8::try_from(level.max(0)).unwrap_or(u8::MAX));
+    });
+}
+
 /// # Safety
 /// `engine` は NULL か open が返したもので、まだ閉じていない。
 #[no_mangle]

@@ -22,11 +22,11 @@ const MAX_READINGS: usize = 2000;
 /// 直した所の前後に含めるかなの数(ラティスのコストを比べる範囲)。
 const WINDOW: usize = 4;
 /// AI で比べる読みの数(子音が残らない打ち間違い)。正しい読み(いまから)が 4 件に絞ると落ちていた。
-const MAX_AI: usize = 6;
+pub(crate) const MAX_AI: usize = 6;
 /// 読みごとに AI に選ばせる文の数(子音が残らない打ち間違い)。辞書の 1 位の文だけだと、読みが合っていても
 /// 「もうすぐつきます」「早く走る」のように書き方で外れた(2026-12-02。4 件・1 文 → 6 件・3 文・差 0 で、
 /// 調整用の打ち間違い 192 → 202/241、正しく打った文・日常・同音語・短文は変わらず)。
-const NORMAL_SENTENCES: usize = 3;
+pub(crate) const NORMAL_SENTENCES: usize = 3;
 /// 1 番目に子音が残るときに AI で比べる読みの数と、読みごとの文の数。子音を消す直し方は残った所のまわりにしかないので
 /// 仮説が少なく、文全体のラティスで比べられる。読みが合っていても辞書の 1 位の文だと「にし九州新幹線」になるので、
 /// 文も数件ずつ AI に選ばせる(2026-12-02)。
@@ -364,10 +364,12 @@ impl TypoFixer {
         let t_loop = started.elapsed();
         let n_normal = normal.len();
         // 子音が残らない打ち間違いで AI に比べさせる読みの数と、読みごとの文の数(評価で変えられる)。
+        // 既定は思考時間の段で決まる(標準 = MAX_AI × NORMAL_SENTENCES)。
+        let (readings, sentences) = crate::effort::typo_budget();
         let normal = expand(
             normal,
-            env_usize("ASTERIA_ENGINE_TYPO_READINGS", MAX_AI),
-            env_usize("ASTERIA_ENGINE_TYPO_SENTENCES", NORMAL_SENTENCES),
+            env_usize("ASTERIA_ENGINE_TYPO_READINGS", readings),
+            env_usize("ASTERIA_ENGINE_TYPO_SENTENCES", sentences),
         );
         let leftover = if raw_has_letters {
             expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)

@@ -12,6 +12,7 @@
 //! 打ったキーの並び([`KeyStroke`])は受け取るだけで、まだ使わない(ADR 0093 の段 2c で読みの候補を作るのに使う)。
 //! 受け渡しの形を先に決めておき、段 2c で Mozc を作り直さずに済むようにする。
 
+pub mod effort;
 mod english;
 pub(crate) mod review;
 mod scorer;

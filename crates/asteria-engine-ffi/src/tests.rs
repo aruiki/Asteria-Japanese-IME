@@ -167,6 +167,19 @@ fn open_choose_read_and_free_without_ai() {
     };
     assert_eq!(rc, OK);
 
+    // 思考時間: 範囲の外は端に寄せる。最後は標準に戻す(段はプロセス全体で 1 つ)。
+    asteria_engine_set_effort(e, 99);
+    assert_eq!(
+        asteria_engine::effort::level(),
+        asteria_engine::effort::DEEP
+    );
+    asteria_engine_set_effort(e, -1);
+    assert_eq!(
+        asteria_engine::effort::level(),
+        asteria_engine::effort::FAST
+    );
+    asteria_engine_set_effort(e, 1);
+
     // SAFETY: open が返した engine を 1 回だけ閉じる。
     unsafe {
         asteria_engine_cancel(e);
