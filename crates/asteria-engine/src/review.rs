@@ -20,11 +20,11 @@ pub fn review_margin() -> f64 {
         .unwrap_or(1.0)
 }
 
-/// 見直しをするか。既定ではしない(ASTERIA_ENGINE_REVIEW=1 でする)。調整用では打ち間違い 202 → 206/241 で
+/// 見直しをするか。思考時間が「じっくり」のときにする(ASTERIA_ENGINE_REVIEW=1 / 0 で上書き)。調整用では打ち間違い 202 → 206/241 で
 /// 外れなしだったが、判定用では差し引き 0(直った 1・外れた 1)で、Space の待ちが中央値 +16 ms。思考時間の
 /// 「じっくり」の段で使う(2026-12-02)。
 pub fn review_enabled() -> bool {
-    std::env::var("ASTERIA_ENGINE_REVIEW").as_deref() == Ok("1")
+    crate::effort::switch("ASTERIA_ENGINE_REVIEW", crate::effort::DEEP)
 }
 
 fn has_kanji(s: &str) -> bool {
@@ -147,11 +147,11 @@ fn kana_tail(s: &str) -> String {
     tail.into_iter().rev().collect()
 }
 
-/// カタカナの見直しをするか。既定ではしない(ASTERIA_ENGINE_KATAKANA=1 でする)。調整用のカタカナのセットは
+/// カタカナの見直しをするか。思考時間が「じっくり」のときにする(ASTERIA_ENGINE_KATAKANA=1 / 0 で上書き)。調整用のカタカナのセットは
 /// 6 → 8/8 で外れなしだったが、判定用では差し引き 0(直った 1・外れた 1)で、Space の待ちが中央値 +16 ms。
 /// 思考時間の「じっくり」の段で使う(2026-12-03)。
 pub fn katakana_enabled() -> bool {
-    std::env::var("ASTERIA_ENGINE_KATAKANA").as_deref() == Ok("1")
+    crate::effort::switch("ASTERIA_ENGINE_KATAKANA", crate::effort::DEEP)
 }
 
 /// 英語にするのに要る差(自然対数)。英語の名前と同じ 2.0(ASTERIA_ENGINE_KATAKANA_MARGIN)。

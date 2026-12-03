@@ -110,6 +110,10 @@ int asteria_engine_learn(AsteriaEngine* engine, const char* reading, const char*
 /* 走っている採点を打ち切る。 */
 void asteria_engine_cancel(AsteriaEngine* engine);
 
+/* 思考時間(0 = 速い、1 = 標準、2 = じっくり。範囲の外は端に寄せる)。次の choose から効く。
+ * 後から足した関数なので、呼ぶ側は無くても動くようにする(版は上げない)。 */
+void asteria_engine_set_effort(AsteriaEngine* engine, int level);
+
 /* 閉じる(走っている採点は打ち切る)。NULL は何もしない。 */
 void asteria_engine_close(AsteriaEngine* engine);
 
