@@ -100,7 +100,8 @@ def paper_tile(c, small):
     c.drawRoundRect(rect, radius, radius, edge)
 
 
-ASTERIA_ICON = Path(__file__).resolve().parents[2] / "docs/design/2026-10-asteria/asteria-icon.png"
+# Asteria 5.8: 夜のマーク(night_mark.py が作る)。
+ASTERIA_ICON = Path(__file__).resolve().parents[2] / "docs/design/2026-12-night/asteria-icon.png"
 
 
 def legacy_product(c, small):
