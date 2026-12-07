@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.7.0/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.8.0/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,12 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.8.0 で変わったこと
+
+- **見た目を黒と虹色にしました。** 設定画面・変換候補の窓・インストーラー・アイコンを、黒と落ち着いたグレーでそろえました。虹色は、オンになっているスイッチ、選んでいる候補や項目、月のマークにだけ使います。
+- **変換候補の窓はいつも暗い色で表示します。** Windows を明るい色の設定にしていても、同じ配色になります。ハイコントラストを使っているときは、今までどおり Windows の色に合わせます。
+- 変換の結果や速さは変わりません。
 
 ## v5.7.0 で変わったこと
 
