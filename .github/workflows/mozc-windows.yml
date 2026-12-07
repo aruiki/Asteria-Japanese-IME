@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 120
     outputs:
       tag: ${{ steps.version.outputs.TAG }}
+      prerelease: ${{ steps.version.outputs.PRERELEASE }}
+      make_latest: ${{ steps.version.outputs.MAKE_LATEST }}
     steps:
       # Windows のランナーは既定で改行を CRLF にするので、パッチが当たらなくなる。LF のまま取得する。
       - run: git config --global core.autocrlf false
@@ -397,40 +399,9 @@ jobs:
           name: Asteria64.msi
           path: Asteria64.msi
           if-no-files-found: error
-      - name: 版とリリースの名前を決める
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        working-directory: kotori
-        run: |
-          $releaseName = python -X utf8 mozc/tools/release_name.py --tag $env:TAG
-          if ($LASTEXITCODE -ne 0) { throw 'リリース名を決められない' }
-          $hash = (Get-FileHash ../Asteria64.msi -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) '../Asteria64.msi.sha256'), "$hash  Asteria64.msi`n", [Text.Encoding]::ASCII)
-          # 配布ファイルの名前に版を入れる(利用者の依頼、2026-11-04)。README・サイト・出回っている
-          # latest/download の固定リンクのため、同じ中身の Asteria64.msi も添付する。Kotori64.msi はやめた
-          # (5.0.0・4.2.0 で各 1 回しか使われていない)。
-          $named = "Asteria-$($env:TAG.TrimStart('v'))-x64.msi"
-          Copy-Item ../Asteria64.msi "../$named"
-          [IO.File]::WriteAllText((Join-Path (Get-Location) "../$named.sha256"), "$hash  $named`n", [Text.Encoding]::ASCII)
-          Write-Host "版 $env:TAG、名前 $releaseName、ファイル $named"
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NAME=$releaseName`nASSET_NAMED=$named`n", [Text.UTF8Encoding]::new($false))
-      - if: github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          name: ${{ env.RELEASE_NAME }}
-          target_commitish: ${{ github.sha }}
-          prerelease: ${{ env.PRERELEASE == 'true' }}
-          make_latest: ${{ env.MAKE_LATEST }}
-          body_path: kotori/mozc/release-notes.md
-          files: |
-            ${{ env.ASSET_NAMED }}
-            ${{ env.ASSET_NAMED }}.sha256
-            Asteria64.msi
-            Asteria64.msi.sha256
 
   # NVIDIA の GPU 向けの追加パッケージ(docs/adr/0088)。llama.cpp の公式 CUDA 版から DLL を取り、版と SHA-256 を
-  # 固定して AsteriaCuda64.msi にする。本体のリリースには、同じ中身のものを毎回添付する。
+  # 固定して AsteriaCuda64.msi にする。公開のときは下の publish が配布用のリポジトリに置く。
   cuda-addon:
     name: AsteriaCuda64.msi (x64)
     needs: build
@@ -467,14 +438,95 @@ jobs:
           name: AsteriaCuda64.msi
           path: AsteriaCuda64.msi
           if-no-files-found: error
-      - name: リリースに添付する
-        if: github.event_name == 'workflow_dispatch'
+
+  # 公開する(手で実行したときだけ。docs/adr/0091・0092)。Setup.exe を作り、2 つの MSI を配布用のリポジトリ
+  # aruiki/asteria-downloads の v<版> に置いてから、本体のリリースに Asteria-Setup.exe と checksums.txt だけを付けて出す。
+  # リリースを最後に作るので、Setup.exe のない Latest が出ることはない(v5.8.0 では MSI だけが付いて、
+  # ダウンロードのリンクが切れていた)。配布用のリポジトリへの書き込みには、そのリポジトリの Contents を
+  # 書ける fine-grained token を secret の ASTERIA_DOWNLOADS_TOKEN に置く(github.token は他のリポジトリに書けない)。
+  publish:
+    name: Asteria-Setup.exe と公開
+    if: github.event_name == 'workflow_dispatch'
+    needs: [build, cuda-addon]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      DOWNLOADS_REPO: aruiki/asteria-downloads
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 配布用のリポジトリに書けるか確かめる
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ secrets.ASTERIA_DOWNLOADS_TOKEN }}
         run: |
-          $hash = (Get-FileHash AsteriaCuda64.msi -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'AsteriaCuda64.msi.sha256'), "$hash  AsteriaCuda64.msi`n", [Text.Encoding]::ASCII)
-          gh release upload $env:TAG AsteriaCuda64.msi AsteriaCuda64.msi.sha256 --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'リリースに添付できない' }
+          if (-not $env:GH_TOKEN) { throw 'secret の ASTERIA_DOWNLOADS_TOKEN がない(aruiki/asteria-downloads の Contents を書ける token)' }
+          $push = gh api "repos/$env:DOWNLOADS_REPO" --jq .permissions.push
+          if ($push -ne 'true') { throw "ASTERIA_DOWNLOADS_TOKEN で $env:DOWNLOADS_REPO に書けない" }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Asteria64.msi
+      - uses: actions/download-artifact@v4
+        with:
+          name: AsteriaCuda64.msi
+      - name: WiX を入れる
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Setup.exe を作る
+        shell: pwsh
+        run: |
+          pwsh mozc/bundle/build_bundle.ps1 -MainMsi Asteria64.msi -CudaMsi AsteriaCuda64.msi -Version $env:TAG.TrimStart('v') -Out Asteria-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Setup.exe を作れない' }
+          $hash = (Get-FileHash Asteria-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'checksums.txt'), "$hash *Asteria-Setup.exe`n", [Text.Encoding]::ASCII)
+          Get-Content checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Asteria-Setup.exe
+          path: |
+            Asteria-Setup.exe
+            checksums.txt
+          if-no-files-found: error
+      # Setup.exe は MSI のハッシュを持っていて、違う MSI は使わない。同じ版に古い MSI が残っていたら入れ替える(--clobber)。
+      - name: MSI を配布用のリポジトリに置く
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ASTERIA_DOWNLOADS_TOKEN }}
+        run: |
+          gh release view $env:TAG --repo $env:DOWNLOADS_REPO *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --repo $env:DOWNLOADS_REPO --title $env:TAG `
+              --notes "Installer payloads for Asteria $env:TAG. Asteria-Setup.exe downloads these automatically."
+            if ($LASTEXITCODE -ne 0) { throw '配布用のリリースを作れない' }
+          }
+          gh release upload $env:TAG Asteria64.msi AsteriaCuda64.msi --repo $env:DOWNLOADS_REPO --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'MSI を置けない' }
+          # 置いたものが手元の MSI と同じかを、GitHub の出す SHA-256 で確かめる。
+          $assets = gh api "repos/$env:DOWNLOADS_REPO/releases/tags/$env:TAG" | ConvertFrom-Json
+          foreach ($f in 'Asteria64.msi', 'AsteriaCuda64.msi') {
+            $want = 'sha256:' + (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $got = ($assets.assets | Where-Object name -eq $f).digest
+            if ($got -ne $want) { throw "$f の SHA-256 が違う: $got" }
+            Write-Host "$f $got"
+          }
+      - name: リリースの名前を決める
+        shell: pwsh
+        run: |
+          $releaseName = python -X utf8 mozc/tools/release_name.py --tag $env:TAG
+          if ($LASTEXITCODE -ne 0) { throw 'リリース名を決められない' }
+          Write-Host "版 $env:TAG、名前 $releaseName"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NAME=$releaseName`n", [Text.UTF8Encoding]::new($false))
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.RELEASE_NAME }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.build.outputs.make_latest }}
+          body_path: mozc/release-notes.md
+          files: |
+            Asteria-Setup.exe
+            checksums.txt
