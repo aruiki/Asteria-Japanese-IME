@@ -5,6 +5,8 @@
 使い方: python mozc/tools/space_latency.py [--interval 秒] [--n 文の数] [環境変数=値 ...]
   例(GPU を使わない。ノート PC の再現): python mozc/tools/space_latency.py KOTORI_LM_DEVICE=cpu
   KOTORI_CONVERTER_MAIN、KOTORI_INSTALL_DIR は typing_test.py と同じ。
+注意: converter_main に打鍵を送るだけで、製品の先回りの変換を通らない。人が感じる待ちは session_eval.py で測る
+(docs/verification/latency-20261209.md)。
 """
 import argparse
 import json
@@ -26,6 +28,7 @@ def main() -> None:
     ap.add_argument("--data", default="eval/sets/asteria-daily.json")
     ap.add_argument("--out", help="中央値・p95・項目ごとの時間をJSONで保存する")
     ap.add_argument("--warm", type=int, default=0, help="最初のN文を慣らしとして集計から外す(モデル読込後の測定)")
+    ap.add_argument("--stderr", help="変換器の stderr(KOTORI_LM_DEBUG・ASTERIA_ENGINE_TIME の出力)を保存するファイル")
     ap.add_argument("env", nargs="*")
     args = ap.parse_args()
     exe = os.environ.get("KOTORI_CONVERTER_MAIN",
@@ -36,7 +39,8 @@ def main() -> None:
     warmup = json.load(open("eval/sets/asteria-daily.json", encoding="utf-8"))[: args.warm]
     items = json.load(open(args.data, encoding="utf-8"))[: args.n]
     p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, cwd=exe + ".runfiles/_main", env=env)
+                         stderr=open(args.stderr, "wb") if args.stderr else subprocess.DEVNULL,
+                         cwd=exe + ".runfiles/_main", env=env)
     out = []
     threading.Thread(target=lambda: [out.append(x) for x in p.stdout], daemon=True).start()
 
@@ -79,12 +83,14 @@ def main() -> None:
     keys.sort()
     # p95は「遅い側から5%」の位置(最も近い順位)。GOALの速度条件と同じ定義。
     p95 = space[max(0, -(-len(space) * 95 // 100) - 1)]
+    key_p95 = keys[max(0, -(-len(keys) * 95 // 100) - 1)]
     print(f"Space: 中央値 {space[len(space) // 2]:.0f} ms、p95 {p95:.0f} ms、最大 {space[-1]:.0f} ms / "
-          f"入力中の候補: 最大 {keys[-1]:.0f} ms / 正解 {ok}/{len(items)}")
+          f"入力中の候補: 中央値 {keys[len(keys) // 2]:.0f} ms、p95 {key_p95:.0f} ms、最大 {keys[-1]:.0f} ms / "
+          f"正解 {ok}/{len(items)}")
     if args.out:
         json.dump(dict(data=args.data, interval=args.interval, pause=args.pause, env=args.env,
                        converter=exe, median_ms=space[len(space) // 2], p95_ms=p95, max_ms=space[-1],
-                       key_max_ms=keys[-1], correct=ok, n=len(items),
+                       key_median_ms=keys[len(keys) // 2], key_p95_ms=key_p95, key_max_ms=keys[-1], correct=ok, n=len(items),
                        items=[dict(reading=r, space_ms=round(ms, 1)) for r, ms in rows]),
                   open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 

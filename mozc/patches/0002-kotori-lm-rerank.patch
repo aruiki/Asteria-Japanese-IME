@@ -39012,10 +39012,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..b802c8522
+index 000000000..c22123732
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5691 @@
+@@ -0,0 +1,5716 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42624,6 +42624,30 @@ index 000000000..b802c8522
 +                                                converter::Attribute::TYPING_CORRECTION))) {
 +    return std::optional<ResizeSegmentsRequest>(std::nullopt);
 +  }
++  // Asteria: AI を使わない軽い打ち間違いの補正(CPU だけ。docs/adr/0089)は、エンジンの結果を使わないので、
++  // エンジンが選んでいる間(GPU)に別のスレッドで計算しておく。後から順に計算すると、Space の後の待ちに
++  // 10〜30 ms 足されていた(カード 99、2026-12-09)。エンジンが自分で打ち間違いを直したときは使わない。
++  const size_t typo_reading_len = Util::CharsLen(reading);
++  const bool light_typo_wanted =
++      !request.config().kotori_ai_typo_correction() && light_typo_ &&
++      request.config().kotori_lm_correction() && dictionary_ != nullptr && connector_ != nullptr &&
++      !reading.empty() && typo_reading_len <= kMaxTypoChars;
++  std::atomic<bool> typo_stop{false};
++  std::future<std::optional<std::string>> light_typo;
++  if (light_typo_wanted) {
++    light_typo = std::async(std::launch::async, [this, &typo_stop, &cancelled, reading,
++                                                 keys = TypingKeys(request)]() -> std::optional<std::string> {
++      const std::function<bool()> over = [&] { return typo_stop.load() || cancelled(); };
++      std::string fixed;
++      if (FindLightTypoCorrection(reading, keys, over, &fixed)) return fixed;
++      return std::nullopt;
++    });
++  }
++  // 途中で返るときは補正の計算をやめさせる(future は破棄のときに終わりを待つので、先に止める)。
++  struct StopOnExit {
++    std::atomic<bool>* stop;
++    ~StopOnExit() { stop->store(true); }
++  } stop_on_exit{&typo_stop};
 +  int ai = -1;
 +  const auto t0 = std::chrono::steady_clock::now();
 +  const auto choices = engine->Choose(TypingKeys(request), reading, llm_context, extras,
@@ -42728,14 +42752,15 @@ index 000000000..b802c8522
 +  // AI での補正(kotori_ai_typo_correction)と英語の名前(kotori_romaji_english)は C++ のモデルが要るので、
 +  // エンジンの経路では行わない。
 +  const bool engine_corrected = top.source == ASTERIA_ENGINE_SOURCE_CORRECTED;
-+  std::string fixed;
-+  const std::function<bool()> typo_over = [&] { return cancelled(); };
-+  if (!engine_corrected && !request.config().kotori_ai_typo_correction() && light_typo_ &&
-+      request.config().kotori_lm_correction() && dictionary_ != nullptr && connector_ != nullptr &&
-+      !reading.empty() && reading_len <= kMaxTypoChars &&
-+      FindLightTypoCorrection(reading, TypingKeys(request), typo_over, &fixed)) {
++  std::optional<std::string> fixed;
++  if (engine_corrected) {
++    typo_stop = true;
++  } else if (light_typo.valid()) {
++    fixed = light_typo.get();
++  }
++  if (fixed) {
 +    best.keys = {reading};
-+    best.values = {fixed};
++    best.values = {*fixed};
 +  } else {
 +    // エンジンが良い順に並べた別の文を、1 番目と同じ区切りに当てて候補一覧に残す(最大 8 件)。
 +    for (size_t i = 1; i < choices->size() && best.alternatives.size() < 8; ++i) {

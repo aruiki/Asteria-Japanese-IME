@@ -36,7 +36,9 @@
       `python -X utf8 mozc/tools/recent_failures.py` で `eval/local/user-failures.json` に足し、
       `DATA=eval/local/user-failures.json bash mozc/tools/user_failures.sh <converter_main.exe>` で種類ごとに数える。
       手元の試用版を入れてから集め始める(今の版は 20 件だけ)。
-- [ ] 短い語で外す例・待ち時間が気になる例を集めて測る。
+- [x] 待ち時間を測る。辞書を足しても変わらない。打ち間違いの補正をエンジンと同時に計算し、打ってすぐ Space の p95 を
+      281 → 219 ms、0.15 秒あけての p95 を 141 → 78 ms にした([記録](../verification/latency-20261209.md))。
+- [ ] 短い語で外す例は、普段の失敗集め(下)で集める。
 - [ ] 機能の甘さ: 利用者から具体的な場面を聞く。
 - [ ] まとめてリリースした後、#295・#296 の報告者に返信する(文面は先に利用者に見せる)。
 
