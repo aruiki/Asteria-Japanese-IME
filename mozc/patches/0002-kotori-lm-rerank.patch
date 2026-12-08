@@ -32680,10 +32680,10 @@ index 000000000..fa7ea72c6
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..6cd090be6
+index 000000000..bc0cf0647
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,204 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -32749,6 +32749,7 @@ index 000000000..6cd090be6
 +  decltype(&asteria_engine_result_free) result_free = nullptr;
 +  // 後から足した関数(無くても動く)。
 +  decltype(&asteria_engine_set_effort) set_effort = nullptr;
++  decltype(&asteria_engine_cancel) cancel = nullptr;
 +};
 +
 +AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
@@ -32791,6 +32792,8 @@ index 000000000..6cd090be6
 +    load(api.result_free, "asteria_engine_result_free");
 +    api.set_effort = reinterpret_cast<decltype(api.set_effort)>(
 +        ::GetProcAddress(module, "asteria_engine_set_effort"));
++    api.cancel = reinterpret_cast<decltype(api.cancel)>(
++        ::GetProcAddress(module, "asteria_engine_cancel"));
 +    if (!ok || api.abi_version() != ASTERIA_ENGINE_ABI_VERSION) {
 +      std::fprintf(stderr, "[asteria-engine] %s の関数か版が合わない\n", dll.c_str());
 +      return;
@@ -32825,6 +32828,10 @@ index 000000000..6cd090be6
 +    default:
 +      return State::kFailed;
 +  }
++}
++
++void AsteriaEngineClient::Cancel() const {
++  if (api_->cancel != nullptr) api_->cancel(static_cast<AsteriaEngine*>(engine_));
 +}
 +
 +void AsteriaEngineClient::SetEffort(int level) const {
@@ -32883,10 +32890,10 @@ index 000000000..6cd090be6
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..b333d0457
+index 000000000..af0a2f59d
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -32944,6 +32951,9 @@ index 000000000..b333d0457
 +
 +  // 思考時間(0 = 速い、1 = 標準、2 = じっくり)。次の Choose から効く。古い DLL では何もしない。
 +  void SetEffort(int level) const;
++
++  // 走っている Choose の計算を打ち切る(その Choose はすぐに AI なしの順で返る)。古い DLL では何もしない。
++  void Cancel() const;
 +
 +  // 文を選ぶ。keys は打ったキー(1 文字ずつ渡す)。失敗・時間切れは nullopt(呼んだ側は C++ の採点に戻る)。
 +  // ai には ASTERIA_ENGINE_AI_* を入れる。
@@ -39012,10 +39022,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..c22123732
+index 000000000..4f1939366
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5716 @@
+@@ -0,0 +1,5744 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42650,8 +42660,35 @@ index 000000000..c22123732
 +  } stop_on_exit{&typo_stop};
 +  int ai = -1;
 +  const auto t0 = std::chrono::steady_clock::now();
-+  const auto choices = engine->Choose(TypingKeys(request), reading, llm_context, extras,
-+                                      static_cast<uint32_t>(BudgetMs()), &ai);
++  std::optional<std::vector<AsteriaEngineClient::Choice>> choices;
++  if (background) {
++    // Asteria: 先回りの変換(裏)は、新しい打鍵・Space・停止が来たら、エンジンの計算を途中で打ち切る(カード 99)。
++    // 打ち切らないと、古い読みの計算(結果は StoreMemo で捨てる)が終わるまでモデルのロックを持ち続け、
++    // Space の変換がその後ろで待っていた。人の速さで打つと、ほぼ 1 キーごとにこの計算が走っている。
++    // 裏の計算はモデルのロック(mutex_)を持っているので、この間にほかの Choose は走らず、打ち切りは
++    // この計算にだけ効く。
++    std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
++        std::async(std::launch::async, [&] {
++          return engine->Choose(TypingKeys(request), reading, llm_context, extras,
++                                static_cast<uint32_t>(BudgetMs()), &ai);
++        });
++    bool stopped = false;
++    while (pending.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
++      if (!stopped && cancelled()) {
++        engine->Cancel();
++        stopped = true;
++      }
++    }
++    choices = pending.get();
++    if (debug && stopped) {
++      std::fprintf(stderr, "[asteria-engine] 打ち切った reading=%s %.1fms\n", reading.c_str(),
++                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
++                       .count());
++    }
++  } else {
++    choices = engine->Choose(TypingKeys(request), reading, llm_context, extras,
++                             static_cast<uint32_t>(BudgetMs()), &ai);
++  }
 +  if (debug) {
 +    std::fprintf(stderr, "[asteria-engine] reading=%s extras=%zu choices=%zu ai=%d %.1fms top=%s\n",
 +                 reading.c_str(), extras.size(), choices ? choices->size() : 0, ai,
@@ -42659,8 +42696,9 @@ index 000000000..c22123732
 +                     .count(),
 +                 choices && !choices->empty() ? (*choices)[0].surface.c_str() : "");
 +  }
-+  if (!choices || choices->empty()) return std::nullopt;
++  // 打ち切った(または古くなった)計算は、C++ のモデルに戻らずにやめる。
 +  if (cancelled()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
++  if (!choices || choices->empty()) return std::nullopt;
 +
 +  // エンジンの文を Mozc の文節に当てる。Mozc の文節の切り直し(ResizeSegmentsRequest)は先頭の 8 文節までしか
 +  // 指定できない。エンジンの区切りをそのまま使うと、9 文節以上の長い文は切り直しの後も区切りが合わず、
