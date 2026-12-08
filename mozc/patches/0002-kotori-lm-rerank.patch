@@ -39022,10 +39022,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..4f1939366
+index 000000000..624ea2ff3
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5744 @@
+@@ -0,0 +1,5770 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41814,6 +41814,24 @@ index 000000000..4f1939366
 +  if (preview && PreviewUnavailable(memo_key, request.kotori_input_generation())) {
 +    return std::nullopt;
 +  }
++  // Asteria: ひらがなの後に打ちかけのローマ字が残る読み(「あしt」)は、入力中の取り直しでは、手が
++  // 0.15 秒止まるまで計算を始めない。次のキーで読みが変わるのがほぼ確実で、人の速さ(0.12 秒ごと)で
++  // 打つと、この計算は毎回打ち切られて結果を残さず、その間 GPU を使っていた(カード 99、2026-12-09)。
++  // 手が止まれば、ふだんどおり計算する(結果を待つ表示が止まったままにならない)。英字だけの読み
++  // (「ABC」)と、Space を押して結果を待っているときは対象にしない。
++  if (preview && !request.options().kotori_user_waiting && !reading.empty() &&
++      absl::ascii_isalpha(static_cast<unsigned char>(reading.back())) &&
++      std::any_of(reading.begin(), reading.end(),
++                  [](char c) { return (static_cast<unsigned char>(c) & 0x80) != 0; })) {
++    constexpr int64_t kRomajiWaitUs = 150000;
++    const int64_t now = SteadyNowUs();
++    std::lock_guard<std::mutex> jl(job_mu_);
++    if (romaji_wait_key_ != memo_key) {
++      romaji_wait_key_ = memo_key;
++      romaji_wait_since_us_ = now;
++    }
++    if (now - romaji_wait_since_us_ < kRomajiWaitUs) return std::nullopt;
++  }
 +  if (preview) {
 +    // Kotori: 入力中の取り直しは計算を待たない。文候補と設定のコピーを
 +    // ワーカーへ渡し、次の取り直しで同じ読み・文脈の結果だけを使う。
@@ -43636,6 +43654,11 @@ index 000000000..4f1939366
 +  if (rchars.size() < 2 || rchars.back().size() == 1) return false;
 +  const std::string context = HistoryContext(request, *segments);
 +  bool preview_pending = false;
++  // Asteria: 同じ打鍵の先回りの変換(取り直しの経路)が、計算中か順番待ち。打ちかけのローマ字があると、
++  // そちらの読みは「あしt」、ここの読みは「あし」になり、上の比べ方では一致しない。ここで「あし」の
++  // 先回りを積むと、計算中の「あしt」を打ち切ってしまい、取り直しのたびに同じ読みを計算し直していた
++  // (1 キーに 2〜3 回。カード 99、2026-12-09)。
++  bool same_input_preview = false;
 +  {
 +    std::lock_guard<std::mutex> lock(job_mu_);
 +    const std::string memo_key = MemoKey(config, reading, context);
@@ -43644,12 +43667,15 @@ index 000000000..4f1939366
 +                       running_preview_input_.IsSame(input)) ||
 +        (job_ && job_->preview && job_->input_generation.IsSame(input) &&
 +         MemoKey(job_->config, job_->reading, job_->context) == memo_key);
++    same_input_preview =
++        input.IsSet() && ((!running_preview_.empty() && running_preview_input_.IsSame(input)) ||
++                          (job_ && job_->preview && job_->input_generation.IsSame(input)));
 +  }
 +  // LLM の予測を使わない(GPU がない、など)ときは、今の読みの変換を裏で先に済ませておく
 +  // (先回りの変換。Space で待たせないため。docs/adr/0024)。
 +  if (!(predict_ && config.kotori_lm_predict() && UsesLlm(config))) {
 +    ClearPredictions();
-+    if (preview_pending) return false;
++    if (preview_pending || same_input_preview) return false;
 +    if (preconvert_ && rchars.size() <= kMaxGenerateChars &&
 +        (HasGpu() || rchars.size() <= kMaxCpuChars)) {
 +      std::lock_guard<std::mutex> lock(job_mu_);
@@ -44772,10 +44798,10 @@ index 000000000..4f1939366
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..6c70f179b
+index 000000000..86635da2f
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,744 @@
+@@ -0,0 +1,747 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45418,6 +45444,9 @@ index 000000000..6c70f179b
 +  mutable std::string running_convert_;
 +  mutable std::string running_preview_;  // MemoKey、job_mu_ で守る。
 +  mutable ConversionRequest::KotoriInputGeneration running_preview_input_;
++  // Asteria: 打ちかけのローマ字で終わる読み(「あしt」)を、入力中の取り直しで初めて見た時刻(job_mu_ で守る)。
++  mutable std::string romaji_wait_key_;
++  mutable int64_t romaji_wait_since_us_ = 0;
 +  // 失敗は同じ入力世代だけに適用し、次の入力で再試行できる。
 +  mutable std::deque<std::pair<std::string,
 +      ConversionRequest::KotoriInputGeneration>> preview_failures_;
