@@ -10,7 +10,8 @@
 ## 完了条件
 - [x] 1-1 TSF の前の文を 256 文字取る
 - [x] 1-3 LLM へ約 256 文字、genmai へ 120 文字(文全体の候補だけ)。長い前の文のセットで 27 → 35/52、既存セットは不変
-  ([記録](../verification/longcontext-phase1-20261123.md))
+  ([記録](../verification/longcontext-phase1-20261123.md))。
+  エンジン(Rust)にも同じ長さを入れた(カード 99、[記録](../verification/longcontext-engine-20261209.md))。
 - [ ] 実アプリで 256 文字が届くかを確かめる(メモ帳・Edge・Claude・VS Code・Word)
 - [ ] 1-2 前の文が改行・空白だけのときの扱い
 - [ ] 1-4 繰り返し癖の判定([copy])を長い前の文でも誤発火させない

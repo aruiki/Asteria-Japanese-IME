@@ -39022,10 +39022,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..624ea2ff3
+index 000000000..d1d45a6ef
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5770 @@
+@@ -0,0 +1,5779 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42618,6 +42618,15 @@ index 000000000..624ea2ff3
 +  AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
 +  if (engine == nullptr) return std::nullopt;
 +  const bool debug = Env("KOTORI_LM_DEBUG") != nullptr;
++  // Asteria: 評価の道具(converter_main)は取り直しをしないので、読み込みの途中の変換は AI を通らない。
++  // eval_baseline.py は同じ読みに別の前の文が付くたびに変換器を起動し直すので、長い前の文のセットでは
++  // ほとんどの問題が AI なしで答えていた(カード 99、2026-12-09)。ASTERIA_ENGINE_WAIT_LOADING が
++  // あるときだけ、前の変換(Space)は読み込みが終わるまで待つ(最大 60 秒)。製品は設定しない。
++  if (!background && Env("ASTERIA_ENGINE_WAIT_LOADING") != nullptr) {
++    for (int i = 0; i < 600 && engine->state() == AsteriaEngineClient::State::kLoading; ++i) {
++      std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    }
++  }
 +  switch (engine->state()) {
 +    case AsteriaEngineClient::State::kReady:
 +      break;

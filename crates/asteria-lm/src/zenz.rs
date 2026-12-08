@@ -9,10 +9,16 @@ use crate::{Context, LmError, Model};
 /// training/zenz/convert.py が書き出す zenz-v2.5 の語彙の SHA-256。
 pub const VOCAB_HASH: &str = "0338c82fbd5ffaa49603733f0b14500a572abb3881c8e19beeb327cae3124408";
 
-/// 左文脈の最大文字数。Zenzai(zenz-v2 の学習元)の既定値に合わせる。
+/// 左文脈の最大文字数(v2 形式)。Zenzai(zenz-v2 の学習元)の既定値に合わせる。
 pub const MAX_CONTEXT_CHARS: usize = 40;
-/// 汎用 LLM の左文脈最大バイト数 (40文字相当以上)。
-const MAX_LLM_CONTEXT_BYTES: usize = 240;
+/// genmai(v3 形式)へ渡す左文脈の最大文字数。Mozc の C++ の経路(`kZenzSentenceContextChars`、カード 94)と同じ。
+/// 話題を決める語は 1〜2 文前にあることが多く、40 文字では届かない。160 文字では、話題に無関係な長い文を
+/// 前に置いた日常の文で表記が崩れた(学習の形式から外れる)ので 120 文字にしている
+/// (docs/verification/longcontext-phase1-20261123.md)。
+pub const MAX_V3_CONTEXT_CHARS: usize = 120;
+/// 汎用 LLM(TinySwallow・判定役)の左文脈最大バイト数(約 256 文字)。C++ の `kMaxLlmContextBytes` と同じ。
+/// エンジンに移したときに Phase 1(カード 94)の長さが移っておらず、240 バイトのままだった(カード 99)。
+const MAX_LLM_CONTEXT_BYTES: usize = 768;
 
 /// コンテキスト長(トークン)。前置きと候補群を収める上限。
 const N_CTX: u32 = 2048;
@@ -46,7 +52,12 @@ fn to_katakana(reading: &str) -> String {
 /// 候補の直前までのプロンプト (`v3 = false`: v2 形式, `v3 = true`: genmai / v3 形式)。
 pub fn prompt_with_style(left_context: &str, reading: &str, v3: bool) -> String {
     let context = normalize(left_context);
-    let skip = context.chars().count().saturating_sub(MAX_CONTEXT_CHARS);
+    let max = if v3 {
+        MAX_V3_CONTEXT_CHARS
+    } else {
+        MAX_CONTEXT_CHARS
+    };
+    let skip = context.chars().count().saturating_sub(max);
     let context: String = context.chars().skip(skip).collect();
     let mut out = String::new();
     if v3 && !context.is_empty() {
@@ -449,5 +460,35 @@ impl LlmScorer {
             start = end;
         }
         Ok(Some(scores))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context_part(prompt: &str) -> String {
+        prompt
+            .chars()
+            .skip_while(|&c| c != CONTEXT_TAG)
+            .skip(1)
+            .take_while(|&c| c != INPUT_TAG && c != OUTPUT_TAG)
+            .collect()
+    }
+
+    #[test]
+    fn genmai_prompt_keeps_120_chars_of_left_context() {
+        let left: String = "あ".repeat(200) + &"い".repeat(120);
+        let v3 = prompt_with_style(&left, "かいぎ", true);
+        assert_eq!(context_part(&v3), "い".repeat(MAX_V3_CONTEXT_CHARS));
+        let v2 = prompt_with_style(&left, "かいぎ", false);
+        assert_eq!(context_part(&v2), "い".repeat(MAX_CONTEXT_CHARS));
+    }
+
+    #[test]
+    fn llm_tail_context_keeps_about_256_chars() {
+        let left: String = "あ".repeat(100) + &"い".repeat(256);
+        assert_eq!(LlmScorer::tail_context(&left), "い".repeat(256));
+        assert_eq!(LlmScorer::tail_context("短い文"), "短い文");
     }
 }
