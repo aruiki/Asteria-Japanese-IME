@@ -47,6 +47,9 @@ def main():
                     help="打ち終わってすぐSpaceを押す(取り直しの予約を待たない。速く打つ人やimebenchと同じ)")
     ap.add_argument("--space-gap", type=float,
                     help="最後の打鍵からSpaceまでの時間(ms)。人が打つ速さの再現(例: 150)")
+    ap.add_argument("--key-interval", type=float,
+                    help="打鍵の間隔(ms)。人が打つ速さで1キーずつ送り、その間に届く取り直しの予約も製品のTIPと同じく送る"
+                         "(打っている間の先回りの変換とGPUの負荷を再現する。カード 99)")
     ap.add_argument("--live", action="store_true",
                     help="ライブ変換(docs/adr/0077)。打った後に取り直しが止まるまで待ち、未確定の表示を記録する"
                          "(kotori_live_conversion=true を一緒に渡す)。その後 Space で候補の1番目と比べる")
@@ -129,7 +132,22 @@ def main():
             context = it.get("context_text", "") if args.context else ""
             # 文字列の項目はテキスト形式で引用符が要る(session_handler_toolの規則)。
             option = "context.preceding_text=\"" + context.replace("\\", "\\\\").replace('"', '\\"') + "\""
-            if context:
+            if args.key_interval is not None:
+                # 1 キーずつ、間隔をあけて打つ。間に予約の時刻が来たら取り直しを送る(製品の TIP と同じ)。
+                for n, ch in enumerate(romaji):
+                    text = send("SEND_KEY_WITH_OPTION\t" + ch + "\t" + option if context else "SEND_KEY\t" + ch)
+                    if n == len(romaji) - 1:
+                        break
+                    pressed = time.monotonic()
+                    while True:
+                        delay = callback_ms(text)
+                        left = args.key_interval / 1000 - (time.monotonic() - pressed)
+                        if delay is None or delay / 1000 > left:
+                            break
+                        time.sleep(delay / 1000)
+                        text = send("KOTORI_REFRESH")
+                    time.sleep(max(0, args.key_interval / 1000 - (time.monotonic() - pressed)))
+            elif context:
                 # 実際のTSFと同じく、すべてのキーに同じ周囲文を付ける。最初のキーだけに付けると、
                 # 文脈の変化を欄の切り替えとみなして入力途中のローマ字が捨てられる。
                 for ch in romaji:
