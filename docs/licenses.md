@@ -23,6 +23,7 @@
 | --- | --- | --- | --- |
 | Mozc | BSD-3-Clause(Copyright Google Inc.) | google/mozc(`MOZC_COMMIT` で固定)+ `mozc/patches/` | Google の名前を推奨の表示に使わない(第 3 項) |
 | 短文の追加語彙（配布準備候補） | SudachiDict Apache-2.0、UniDic/NEologd等の全帰属。頻度由来の選択・加工TSVはCC BY-SA 4.0 | SudachiDict 20261015/commit830bf9e、zenz-v2.5-dataset Wikipedia全量/7d9c9ea。training/lexicon/package.jsonで固定 | 名詞の読み/品詞/コストをMozcへ対応し、全量頻度で選択。既存語は上書きしない。short_lexicon.tsv/jsonとNOTICE-short-lexicon.txtを同梱。原生成時のproduct_adopted=falseは生成記録として保持 |
+| 新しい固有名詞の辞書(name_lexicon.tsv) | CC BY-SA(Wikipedia日本語版の執筆者) | utuhiro78/mozcdic-ut-jawiki、コミット cd3c637e で固定(`mozc/tools/stage_ut_lexicon.py` が SHA-256 を確かめる) | Mozc の辞書と短文の追加語彙にない(読み, 表記)だけを選び、品詞(固有名詞・一般)と固定のコストを付けて同梱。加工した辞書も CC BY-SA |
 | Qt 6.9.1 | LGPL-3.0 | Mozc のビルド手順(`build_qt.py`) | 動的リンク(Qt6*.dll)。差し替えられる。差し替え方とソースの入手先は `NOTICE-third-party.txt`、LGPL-3.0 が取り込む GPL-3.0 の全文は `LICENSE-GPL-3.0.txt`(Qt のソースの `LICENSES/GPL-3.0-only.txt`) |
 | Llama-3.1-Swallow-8B-v0.5 Q4_K_M・Q3_K_M(Unreal・High の判定役) | Llama 3.1 Community License・Gemma Terms of Use(tokyotech-llm。「Built with Llama」) | Hugging Face の aruiki/Llama-3.1-Swallow-8B-v0.5-GGUF@a6258e14(元の規約の文面を同じ場所に置いた。版と SHA-256 を `rewriter/asteria_model_catalog.cc` で固定) | MSI に同梱しない。設定画面から利用者が受け取る(docs/adr/0086、カード 90) |
 | Qwen3-4B・Qwen3-8B(試して採らなかった追加の AI) | Apache-2.0(Qwen) | 表に載せない | 配らない |

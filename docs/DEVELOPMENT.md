@@ -39,10 +39,12 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 
 | やること | コマンド(`~/mz/src` で) |
 | --- | --- |
-| 変換器だけ(評価用、数分) | `MSYS_NO_PATHCONV=1 bazelisk build //converter:converter_main --config release_build` |
+| 変換器だけ(評価用、数分) | `MSYS_NO_PATHCONV=1 bazelisk build //converter:converter_main --config release_build --define=asteria_name_lexicon=true` |
 | 設定画面だけ | `MSYS_NO_PATHCONV=1 bazelisk build //gui/tool:mozc_tool --config release_build` |
-| MSI(20 分ほど) | `MSYS_NO_PATHCONV=1 bazelisk build package --config release_build`(`bazel-bin/win32/installer/Mozc64.msi`) |
+| MSI(20 分ほど) | `MSYS_NO_PATHCONV=1 bazelisk build package --config release_build --define=asteria_name_lexicon=true`(`bazel-bin/win32/installer/Mozc64.msi`) |
 | 単体テスト | `MSYS_NO_PATHCONV=1 bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test --config release_build` |
+
+`--define=asteria_name_lexicon=true` は新しい固有名詞の辞書(製品と同じ)。先に `python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ~/mz/src --out ~/mz/src/data/kotori` で `data/kotori/name_lexicon.tsv` を置く(短文の語彙を置いた後)。AI のエンジンの辞書を手元で作るときも、同じファイルを `data/dict-src/mozc/` に写す。
 
 評価と計測はリポジトリで(`eval/fetch.sh` で AJIMEE-Bench を取得しておく)。変換器とモデルの場所は
 `ASTERIA_CONVERTER_MAIN`・`ASTERIA_INSTALL_DIR`、または環境変数(`mozc/README.md` の一覧)で変える。

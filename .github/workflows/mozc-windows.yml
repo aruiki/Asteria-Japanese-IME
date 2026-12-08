@@ -190,6 +190,14 @@ jobs:
         run: |
           python -X utf8 training/lexicon/stage_package.py --out ../mozc-src/src/data/kotori
           if ($LASTEXITCODE -ne 0) { throw '固定語彙を取得・検証できない' }
+      # 新しい固有名詞の辞書(mozcdic-ut-jawiki から Mozc にない語だけ。カード 99、
+      # docs/verification/new-words-ut-20261208.md)。Mozc の辞書とエンジンの辞書の両方に入れるので、ここで置く。
+      - name: 新しい固有名詞の辞書を配置する
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ../mozc-src/src --out ../mozc-src/src/data/kotori
+          if ($LASTEXITCODE -ne 0) { throw '新しい固有名詞の辞書を取得・検証できない' }
       # AI で文を選び直す Rust のエンジンと、その辞書(docs/adr/0093)。変換サーバーが LoadLibrary で読む。
       - name: AI の選び直しのエンジンと辞書を作る
         shell: pwsh
@@ -202,6 +210,7 @@ jobs:
           bash data/dict-src/fetch.sh
           if ($LASTEXITCODE -ne 0) { throw '辞書の元を取得できない' }
           Copy-Item ../mozc-src/src/data/kotori/short_lexicon.tsv data/dict-src/mozc/
+          Copy-Item ../mozc-src/src/data/kotori/name_lexicon.tsv data/dict-src/mozc/
           cargo run --release --locked -p asteria-dictc --target x86_64-pc-windows-msvc -- data/dict-src/mozc target/asteria/system.dict
           if ($LASTEXITCODE -ne 0) { throw '辞書を作れない' }
           Copy-Item target/x86_64-pc-windows-msvc/release/asteria_engine_ffi.dll ../mozc-src/src/data/kotori/asteria_engine.dll
@@ -224,6 +233,8 @@ jobs:
           python -X utf8 -m unittest discover -s mozc/tools -p test_make_patches.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -m unittest discover -s mozc/tools -p test_regression_add.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 -m unittest discover -s mozc/tools -p test_stage_ut_lexicon.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -m unittest discover -s training/lexicon -p 'test_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -333,7 +344,7 @@ jobs:
         working-directory: .\mozc-src\src
         env:
           ANDROID_NDK_HOME: ""
-        run: bazelisk build package --config release_build --disk_cache=D:\bazel-disk-cache
+        run: bazelisk build package --config release_build --define=asteria_name_lexicon=true --disk_cache=D:\bazel-disk-cache
       - name: 同梱した追加モデルとMSIの版を確かめる
         shell: pwsh
         run: python -X utf8 kotori/mozc/tools/check_release.py --local mozc-src/src/bazel-bin/win32/installer/Mozc64.msi --require-collocations --require-short-lexicon --work generator-package-check
