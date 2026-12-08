@@ -237,4 +237,44 @@ class VersionedAssetTest(unittest.TestCase):
         self.assertEqual(check.results, [])
 
 
+class SetupReleaseTest(unittest.TestCase):
+    """Setup.exe と checksums.txt だけのリリース(0091)では、MSI を配布用のリポジトリから取る。"""
+
+    def fake_run(self, setup_bytes, sums_text, digest):
+        def run(cmd, **kw):
+            if cmd[:3] == ["gh", "release", "view"]:
+                return json.dumps({"assets": [{"name": "Asteria-Setup.exe"}, {"name": "checksums.txt"}]})
+            if cmd[:2] == ["gh", "api"]:
+                self.assertIn(check_release.DOWNLOADS_REPO, cmd[2])
+                return json.dumps({"assets": [{"name": "Asteria64.msi", "digest": digest}]})
+            if cmd[:3] == ["gh", "release", "download"]:
+                dest = Path(cmd[cmd.index("--dir") + 1])
+                if check_release.DOWNLOADS_REPO in cmd:
+                    (dest / "Asteria64.msi").write_bytes(b"msi")
+                else:
+                    (dest / "Asteria-Setup.exe").write_bytes(setup_bytes)
+                    (dest / "checksums.txt").write_text(sums_text, encoding="utf-8")
+                return ""
+            raise AssertionError(cmd)
+        return run
+
+    def test_checks_setup_and_takes_msi_from_downloads(self):
+        good = hashlib.sha256(b"setup").hexdigest()
+        msi_digest = hashlib.sha256(b"msi").hexdigest()
+        results = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+                check_release, "run", self.fake_run(b"setup", good + " *Asteria-Setup.exe\n", "sha256:" + msi_digest)):
+            msi = check_release.download("v5.9.0", Path(d), lambda ok, msg: results.append(ok))
+            self.assertEqual(msi.name, "Asteria64.msi")
+            self.assertEqual(msi.with_name("Asteria64.msi.sha256").read_text().split()[0], msi_digest)
+        self.assertEqual(results, [True])
+
+    def test_wrong_checksums_is_ng(self):
+        results = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+                check_release, "run", self.fake_run(b"setup", "0" * 64 + " *Asteria-Setup.exe\n", "sha256:00")):
+            check_release.download("v5.9.0", Path(d), lambda ok, msg: results.append(ok))
+        self.assertEqual(results, [False])
+
+
 if __name__ == '__main__': unittest.main()

@@ -2,6 +2,9 @@
 
 GitHub Releases から `Asteria64.msi`（旧版は `Kotori64.msi`） と `.sha256` を取り、次を確かめる(5.1.0 からは版つきの
 `Asteria-<版>-x64.msi` が同じ中身かも見る)。1 つでも外れたら終了コード 1。
+5.6.0 からの本体のリリースは `Asteria-Setup.exe` と `checksums.txt` だけを持つ(docs/adr/0091)。そのときは
+`checksums.txt` が Setup.exe と合うかを見て、MSI は配布用のリポジトリ(aruiki/asteria-downloads の同じタグ)から取り、
+GitHub の出す SHA-256 と比べる。
 - SHA-256 が `.sha256` と一致する
 - MSI の大きさが 1.8 GiB 以下(GitHub Releases の 1 ファイルの上限 2 GiB の手前で気づく。カード 40)
 - MSI の ProductVersion が、比べる版(既定は 1 つ前のリリース)より大きい(上書きで入れ替わるための条件)
@@ -23,6 +26,8 @@ import subprocess
 import sys
 
 REPO = "aruiki/Asteria-Japanese-IME"
+DOWNLOADS_REPO = "aruiki/asteria-downloads"
+SETUP_EXE = "Asteria-Setup.exe"
 BUNDLED = ["mozc_server.exe", "mozc_tool.exe", "mozc_renderer.exe", "mozc_tip64.dll", "llama.dll",
            "zenz-v2.5-small-q8_0.gguf", "genmai-310M-q8_0.gguf", "tinyswallow-1.5b-q5_k_m.gguf",
            # AI で文を選び直すエンジンと辞書(docs/adr/0093)
@@ -39,7 +44,9 @@ RELEASE_LIST_LIMIT = 100
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, check=True, **kw).stdout.strip()
+    # gh の出力は UTF-8。日本語の Windows の既定(cp932)で読むと、リリースノートの文字で落ちる。
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          check=True, **kw).stdout.strip()
 
 
 def ps(script: str) -> str:
@@ -67,7 +74,7 @@ def check_versioned_asset(assets, tag, sha256, check):
     name = versioned_asset_name(tag)
     by_name = {asset["name"]: asset for asset in assets}
     if name not in by_name:
-        print(f"--  版つきの配布名 {name} はない(5.1.0 より前の版)")
+        print(f"--  版つきの配布名 {name} はない(5.1.0 より前の版か、Setup.exe だけのリリース)")
         return
     digest = (by_name[name].get("digest") or "").removeprefix("sha256:")
     check(digest == sha256, f"版つきの配布名 {name} の中身が Asteria64.msi と同じ")
@@ -82,11 +89,39 @@ def choose_asset_name(names):
     raise ValueError("MSIと対応するsha256の添付がない")
 
 
-def download(tag: str, dest: pathlib.Path) -> pathlib.Path:
+def download_from_setup_release(tag: str, dest: pathlib.Path, check=None) -> pathlib.Path:
+    """Setup.exe だけのリリース(0091)。checksums.txt を確かめ、MSI は配布用のリポジトリから取る。
+
+    MSI の `.sha256` は配布用のリポジトリにないので、GitHub の出す SHA-256 を書いて、呼び出し元の比べ方に合わせる。
+    """
+    if check is not None:
+        run(["gh", "release", "download", tag, "--repo", REPO, "--pattern", SETUP_EXE,
+             "--pattern", "checksums.txt", "--dir", str(dest), "--clobber"])
+        sums = dict(reversed(line.split(None, 1)) for line in
+                    (dest / "checksums.txt").read_text(encoding="utf-8").splitlines() if line.strip())
+        want = sums.get("*" + SETUP_EXE, sums.get(SETUP_EXE, ""))
+        got = hashlib.sha256((dest / SETUP_EXE).read_bytes()).hexdigest()
+        check(got == want, f"checksums.txt の {SETUP_EXE} の SHA-256 {got[:16]}…")
+    assets = json.loads(run(["gh", "api", f"repos/{DOWNLOADS_REPO}/releases/tags/{tag}"]))["assets"]
+    digest = next((a.get("digest") or "" for a in assets if a["name"] == "Asteria64.msi"), "")
+    if not digest.startswith("sha256:"):
+        raise ValueError(f"{DOWNLOADS_REPO} の {tag} に Asteria64.msi がない")
+    run(["gh", "release", "download", tag, "--repo", DOWNLOADS_REPO, "--pattern", "Asteria64.msi",
+         "--dir", str(dest), "--clobber"])
+    msi = dest / "Asteria64.msi"
+    msi.with_name(msi.name + ".sha256").write_text(digest.removeprefix("sha256:") + "  Asteria64.msi\n")
+    print(f"--  {tag} の MSI は {DOWNLOADS_REPO} から取った")
+    return msi
+
+
+def download(tag: str, dest: pathlib.Path, check=None) -> pathlib.Path:
     dest.mkdir(parents=True, exist_ok=True)
     release = json.loads(run(["gh", "release", "view", tag, "--repo", REPO,
                               "--json", "assets"]))
-    name = choose_asset_name([asset["name"] for asset in release["assets"]])
+    names = [asset["name"] for asset in release["assets"]]
+    if SETUP_EXE in names and "Asteria64.msi" not in names:
+        return download_from_setup_release(tag, dest, check)
+    name = choose_asset_name(names)
     run(["gh", "release", "download", tag, "--repo", REPO, "--pattern", name + "*",
          "--dir", str(dest), "--clobber"])
     return dest / name
@@ -269,7 +304,7 @@ def main() -> int:
         tag, prev = product_release_pair(releases, args.tag,
                                          listing_truncated=len(releases) == RELEASE_LIST_LIMIT)
         shutil.rmtree(work, ignore_errors=True)
-        msi = download(tag, work / tag)
+        msi = download(tag, work / tag, check)
         want = msi.with_name(msi.name + ".sha256").read_text().split()[0]
         got = hashlib.sha256(msi.read_bytes()).hexdigest()
         check(got == want, f"SHA-256 {got[:16]}…")

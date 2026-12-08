@@ -60,9 +60,10 @@
     エンジン側で打ったキーから読みの候補を作る(ADR 0093 の段 2c)。
   - 120 文字を超える読みを一度に変換すると遅い(最大 2.5 秒、v5.4.0 は 0.7 秒)。
   - main の README はまだ v5.5.2(Rust 版)の説明。**外に見える変更なので利用者に確認する**。
-- 公開の手順(v5.6.0 で行った): Actions「Mozc (Windows)」を stable で実行 → リリースの `Asteria64.msi`・`AsteriaCuda64.msi` から
-  `mozc/bundle/build_bundle.ps1` で Setup.exe → 2 つの MSI を `aruiki/asteria-downloads` の `v<版>` に置く → 本体のリリースには
-  `Asteria-Setup.exe` と `checksums.txt` だけを置く(ADR 0091)。
+- 公開の手順: Actions「Mozc (Windows)」を stable で実行するだけ。最後の「Asteria-Setup.exe と公開」が Setup.exe を作り、
+  2 つの MSI を `aruiki/asteria-downloads` の `v<版>` に置いてから、本体のリリースを `Asteria-Setup.exe` と `checksums.txt`
+  だけで出す(ADR 0091)。v5.8.0 までは Setup.exe を手で作って付けていた(v5.8.0 は一時 MSI だけが付き、リンクが切れていた)。
+  配布用のリポジトリに書く token を secret の `ASTERIA_DOWNLOADS_TOKEN` に置く必要がある(ないと公開の前で止まる)。
 
 ---
 
