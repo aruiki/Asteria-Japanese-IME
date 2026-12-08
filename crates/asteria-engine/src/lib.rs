@@ -153,9 +153,19 @@ pub fn rank_surfaces(
     candidates: &[(String, i64)],
     cancel: &CancelToken,
 ) -> Option<Vec<(String, i64)>> {
-    rank_surfaces_scored(scorer, weights, left_context, reading_kata, candidates, cancel)
-        .map(|(ranked, _)| ranked)
+    rank_surfaces_scored(
+        scorer,
+        weights,
+        left_context,
+        reading_kata,
+        candidates,
+        cancel,
+    )
+    .map(|(ranked, _)| ranked)
 }
+
+/// 並べた候補(表記とコスト)。
+pub type RankedSurfaces = Vec<(String, i64)>;
 
 /// [`rank_surfaces`] と同じ並べ替えに、並べた順の点数も付けて返す。点数は並べるのに使ったもの
 /// (AI の点数だけ、またはラティスのコストと混ぜたもの)。
@@ -166,7 +176,7 @@ pub fn rank_surfaces_scored(
     reading_kata: &str,
     candidates: &[(String, i64)],
     cancel: &CancelToken,
-) -> Option<(Vec<(String, i64)>, Vec<f32>)> {
+) -> Option<(RankedSurfaces, Vec<f32>)> {
     let request = RerankRequest {
         left_context: left_context.to_owned(),
         reading: reading_kata.to_owned(),
@@ -225,7 +235,10 @@ fn env_margin(name: &str, default: f32) -> f32 {
 fn keep_margins() -> (f32, f32) {
     (
         env_margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
-        env_margin("ASTERIA_ENGINE_KEEP_NOTATION_MARGIN", DEFAULT_KEEP_NOTATION_MARGIN),
+        env_margin(
+            "ASTERIA_ENGINE_KEEP_NOTATION_MARGIN",
+            DEFAULT_KEEP_NOTATION_MARGIN,
+        ),
     )
 }
 
@@ -237,7 +250,8 @@ pub fn notation_only(a: &str, b: &str) -> bool {
     if a == b {
         return false;
     }
-    let strip = |s: &str| -> String { s.chars().filter(|c| !('ぁ'..='ゖ').contains(c)).collect() };
+    let strip =
+        |s: &str| -> String { s.chars().filter(|c| !('ぁ'..='ゖ').contains(c)).collect() };
     let (x, y) = (strip(a), strip(b));
     !x.is_empty() && x == y
 }
@@ -273,6 +287,33 @@ pub fn keep_incumbent(
     ranked.insert(0, item);
     let score = scores.remove(pos);
     scores.insert(0, score);
+    true
+}
+
+/// 前の文がないとき、AI が辞書(Mozc)の 1 番目を変えたら、辞書の 1 番目を候補の 2 番目に置く(カード 99)。
+///
+/// 前の文がない単語(ひょうけつ → 票決/氷結、ほうしょうりゅう → 宝生流/豊昇龍)は、どちらとも取れて、AI の点数でも
+/// 辞書のコストでも、直すもの(侍ジャパン・等々力渓谷)と壊すものを分けられなかった
+/// (docs/verification/ai-override-20261208.md)。1 番目は AI のままにし、外れたときに Space 1 回で辞書の答えに届くようにする。
+/// 動かしたら `true`。`scores` は `ranked` と同じ順。
+pub fn incumbent_second(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    incumbent: &str,
+) -> bool {
+    if ranked.len() != scores.len() || ranked.len() < 3 || ranked[0].0 == incumbent {
+        return false;
+    }
+    let Some(pos) = ranked.iter().position(|(s, _)| s == incumbent) else {
+        return false;
+    };
+    if pos <= 1 {
+        return false;
+    }
+    let item = ranked.remove(pos);
+    ranked.insert(1, item);
+    let score = scores.remove(pos);
+    scores.insert(1, score);
     true
 }
 
@@ -458,7 +499,8 @@ impl Engine {
                 ) {
                     Some((mut r, mut scores)) => {
                         // 前の文がないときは、AI がはっきり上回らない限り辞書(Mozc)の 1 番目を残す(カード 99)。
-                        if let (true, Some(first)) = (req.left_context.is_empty(), req.extra.first())
+                        if let (true, Some(first)) =
+                            (req.left_context.is_empty(), req.extra.first())
                         {
                             let incumbent = first.surface();
                             let top = r.first().map(|c| c.0.clone()).unwrap_or_default();
@@ -468,6 +510,9 @@ impl Engine {
                                 .map(|p| scores[0] - scores[p]);
                             let kept =
                                 keep_incumbent(&mut r, &mut scores, &incumbent, keep_margins());
+                            if !kept {
+                                incumbent_second(&mut r, &mut scores, &incumbent);
+                            }
                             if std::env::var_os("ASTERIA_ENGINE_KEEP_DEBUG").is_some() {
                                 eprintln!(
                                     "[keep] 読み={} 辞書={} AI={} 差={:?} 残した={}",

@@ -603,3 +603,19 @@ fn keep_incumbent_needs_bigger_gap_for_notation_changes() {
     assert!(!keep_incumbent(&mut r, &mut s, "晴れ風", (0.0, 0.0)));
     assert!(!keep_incumbent(&mut r, &mut s, "はれかぜ", (1.0, 8.0)));
 }
+
+#[test]
+fn incumbent_second_moves_dictionary_top_up_to_second() {
+    let mut r = ranked(&["票決", "評決", "氷結", "表決"]);
+    let mut s = vec![-10.0, -12.0, -16.7, -18.0];
+    assert!(incumbent_second(&mut r, &mut s, "氷結"));
+    assert_eq!(
+        r.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+        ["票決", "氷結", "評決", "表決"]
+    );
+    assert_eq!(s, vec![-10.0, -16.7, -12.0, -18.0]);
+    // すでに 1 番目か 2 番目、または候補にないなら動かさない。
+    assert!(!incumbent_second(&mut r, &mut s, "票決"));
+    assert!(!incumbent_second(&mut r, &mut s, "氷結"));
+    assert!(!incumbent_second(&mut r, &mut s, "ひょうけつ"));
+}
