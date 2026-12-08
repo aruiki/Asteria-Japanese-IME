@@ -7,7 +7,8 @@ PIL だけで描く(skia は要らない)。
   - docs/design/2026-12-night/asteria-icon.png   アプリのアイコンの元(1024px)
   - mozc/bundle/ui/moon.png                      インストーラーの月(板なし、透明)
   - mozc/bundle/asteria-setup.ico                インストーラー(Setup.exe)のアイコン
-  - <Mozc の src/data/images/win> を渡すと product_icon.ico と product_icon_langbar.ico も書き換える
+  - <Mozc の src/data/images/win> を渡すと product_icon.ico と product_icon_langbar.ico、
+    その親の product_icon_32bpp-128.png(バージョン情報の窓)も書き換える
 """
 import math
 import sys
@@ -116,6 +117,10 @@ def main():
             imgs[-1].save(out / name, format="ICO", sizes=[(s, s) for s in SIZES], append_images=imgs[:-1],
                           bitmap_format="bmp")
             print(out / name)
+        # バージョン情報の窓のマーク(gui/about_dialog/about_dialog.qrc の product_logo.png)。
+        logo = out.parent / "product_icon_32bpp-128.png"
+        icon.resize((128, 128), Image.Resampling.LANCZOS).save(logo)
+        print(logo)
 
 
 if __name__ == "__main__":
