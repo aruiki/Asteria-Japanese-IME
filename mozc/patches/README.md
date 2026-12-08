@@ -11,6 +11,7 @@ Mozc や llama.cpp を上げるときは、この表で「何を守る変更か�
 | --- | --- |
 | `base/const.h` | 製品名・会社名、イベント・ミューテックス・パイプの接頭辞、ウィンドウクラス、レジストリのキー |
 | `win32/base/tsf_profile.cc` | テキストサービスの CLSID とプロファイルの GUID(本家の Mozc と並べて入れられるように) |
+| `base/system_util.cc` | インストール先を調べるときに読む登録の CLSID を Kotori のものにする(本家の Mozc の CLSID のままだと、Mozc や Mozkey が入っている PC で相手のフォルダのサーバーを起動して動かなかった。issue #297) |
 | `win32/installer/*` | MSI の製品名・製造元・UpgradeCode・インストール先 |
 | `win32/tip/*`、`build_tools/mozc_win32_resource_template.rc`、`gui/base/util.cc` | 言語の一覧・ウィンドウ・GUI に出る名前 |
 
