@@ -182,6 +182,14 @@ jobs:
           workspaces: kotori
           # PR ごとの保存が Bazel の保存を押し出したので、main だけで保存する(#264)。
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # 短文の語彙は、エンジンの辞書にも入れるので、エンジンの辞書を作る前に置く(カード 99。以前は後に置いていて、
+      # エンジンの辞書に入っていなかった)。
+      - name: 最終比較した短文語彙と全帰属を配置する
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          python -X utf8 training/lexicon/stage_package.py --out ../mozc-src/src/data/kotori
+          if ($LASTEXITCODE -ne 0) { throw '固定語彙を取得・検証できない' }
       # AI で文を選び直す Rust のエンジンと、その辞書(docs/adr/0093)。変換サーバーが LoadLibrary で読む。
       - name: AI の選び直しのエンジンと辞書を作る
         shell: pwsh
@@ -193,17 +201,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'asteria_engine.dll を作れない' }
           bash data/dict-src/fetch.sh
           if ($LASTEXITCODE -ne 0) { throw '辞書の元を取得できない' }
+          Copy-Item ../mozc-src/src/data/kotori/short_lexicon.tsv data/dict-src/mozc/
           cargo run --release --locked -p asteria-dictc --target x86_64-pc-windows-msvc -- data/dict-src/mozc target/asteria/system.dict
           if ($LASTEXITCODE -ne 0) { throw '辞書を作れない' }
           Copy-Item target/x86_64-pc-windows-msvc/release/asteria_engine_ffi.dll ../mozc-src/src/data/kotori/asteria_engine.dll
           Copy-Item target/asteria/system.dict ../mozc-src/src/data/kotori/asteria_system.dict
           Get-Item ../mozc-src/src/data/kotori/asteria_engine.dll, ../mozc-src/src/data/kotori/asteria_system.dict | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
-      - name: 最終比較した短文語彙と全帰属を配置する
-        shell: pwsh
-        working-directory: kotori
-        run: |
-          python -X utf8 training/lexicon/stage_package.py --out ../mozc-src/src/data/kotori
-          if ($LASTEXITCODE -ne 0) { throw '固定語彙を取得・検証できない' }
       - name: 連語と語彙の生成・同梱検査の回帰を確かめる
         shell: pwsh
         working-directory: kotori
