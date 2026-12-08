@@ -18,10 +18,15 @@
 </p>
 
 <p align="center">
-  <a href="https://aruiki.github.io/kanai/asteria-v3-promo.mp4?v=20261111">
-    <img src="docs/images/promo-preview.gif" alt="Wordで107文字をローマ字で続けて打ち、Spaceを1回押すと「来月から始まる新しいプロジェクトの計画について部長と相談した結果…」と正しく変換される実際の録画と、Google日本語入力との比較グラフ" width="100%">
+  <a href="https://aruiki.github.io/kanai/asteria-pv-2026-12.mp4">
+    <img src="docs/images/pv-preview.gif" alt="入力欄にローマ字を打ち、Space を押すと「昨日の会議で決まったことをメールで送ります」に変換され、候補の窓が出る。「ローマ字で打つだけ。漢字は、AI が選ぶ。」" width="100%">
   </a>
 </p>
+
+<p align="center"><sub>
+  <a href="https://aruiki.github.io/kanai/asteria-pv-2026-12.mp4">▶ 紹介動画（42 秒・音あり）</a>　|　
+  <a href="https://aruiki.github.io/kanai/asteria-v3-promo.mp4?v=20261111">▶ 実際の画面の録画（Word で 107 文字を Space 1 回で変換）</a>
+</sub></p>
 
 <h3 align="center">
   <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/latest/download/Asteria-Setup.exe">↓ 無料でダウンロード（Windows 10 / 11）</a>
@@ -57,6 +62,10 @@ Asteria は、LLM が前の文まで読んでから最初の候補を決めま�
 
 ## 前の文で決まる同音語に強い
 
+<p align="center">
+  <img src="docs/images/pv-context.jpg" alt="同じローマ字「すぐにかいとうする」でも、前の文が「冷凍のピザを買った。」なら「すぐに解凍する」、「メールで質問が届いた。」なら「すぐに回答する」になる" width="100%">
+</p>
+
 同じ PC・同じ打ち方で、調整に使っていない問題を変換し、Space で出た最初の候補が正しかった割合を比べました。
 
 | | Asteria | Google日本語入力 | Microsoft IME |
@@ -65,6 +74,15 @@ Asteria は、LLM が前の文まで読んでから最初の候補を決めま�
 | 日常の短い文（500問） | **95%** | 87% | 85% |
 
 <sub>Asteria と Google日本語入力は 2026年11月、Microsoft IME は 2026年12月に同じ問題で測定。<a href="docs/verification/accuracy-realinput-20261111.md">測り方と全結果</a></sub>
+
+## 英語の名前も、打ち間違いも
+
+<p align="center">
+  <img src="docs/images/pv-names.jpg" alt="githubnipusshusuru と打って Space を押すと「GitHubにプッシュする」、打ち間違えた arigatougozaimsu は「ありがとうございます」になる" width="100%">
+</p>
+
+- 英語の名前は、英字に切り替えずにローマ字のまま打てます。`githubnipusshusuru` → 「GitHubにプッシュする」。
+- 1 か所の打ち間違いなら、多くは Space を押したときに直ります。`arigatougozaimsu` → 「ありがとうございます」。
 
 ## 打ち方は、いつものまま
 
@@ -76,6 +94,10 @@ Asteria は、LLM が前の文まで読んでから最初の候補を決めま�
 - 候補は、LLM の結果ができてから出します。準備中の候補を先に出して、あとから差し替えることはしません。
 
 ## 打った文章は、PC の外へ出ない
+
+<p align="center">
+  <img src="docs/images/pv-local.jpg" alt="「この PC」の枠の中で、打った文字が AI（LLM）と辞書を通って候補の窓へ届く。インターネットへの線は PC の枠で止まっている" width="100%">
+</p>
 
 - LLM も辞書も PC の中にあり、変換にインターネットを使いません。
 - より大きい追加の LLM だけは、設定画面でボタンを押したときに受け取ります。受け取るだけで、打った文字は送りません。
@@ -104,6 +126,12 @@ Asteria は AI の Claude を使って開発しています。いただいた支
 3. いちばん自然な文を、最初の候補にします。
 
 LLM は PC の GPU で動きます。NVIDIA の GPU なら、インストーラーが高速化の部品も自動で入れます。GPU がない PC では、CPU で動く軽い設定で変換します。LLM が動かないとき（読み込みに失敗した、時間がかかりすぎたなど）は、辞書の候補で変換を続けます。
+
+変換の品質や、変換のあとで見直す時間は、設定画面で選べます。設定画面は、スタートメニューやデスクトップの「Asteria」から開けます。
+
+<p align="center">
+  <img src="docs/design/2026-12-night/settings.png" alt="Asteria の設定画面。「AI 変換を使う」がオン、変換の品質は Standard、思考時間は「じっくり」。この PC の GPU と、追加の AI のダウンロードが並ぶ" width="80%">
+</p>
 
 ## インストール
 
@@ -139,4 +167,4 @@ LLM は PC の GPU で動きます。NVIDIA の GPU なら、インストーラ�
   <a href="docs/licenses.md">ライセンス</a>
 </sub></p>
 
-<p align="center"><sub>紹介動画の音楽: 「流るる時」（YouTube オーディオライブラリ）。打鍵音: NCPRIME（Pixabay）。</sub></p>
+<p align="center"><sub>紹介動画の効果音: Freesound（CC0）。実際の画面の録画の音楽: 「流るる時」（YouTube オーディオライブラリ）、打鍵音: NCPRIME（Pixabay）。</sub></p>
