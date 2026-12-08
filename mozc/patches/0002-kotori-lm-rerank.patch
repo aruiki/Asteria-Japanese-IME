@@ -29486,7 +29486,7 @@ index 000000000..33001e56d
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..a540cc0ca
+index 000000000..ccd23181a
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1417 @@
@@ -29877,7 +29877,7 @@ index 000000000..a540cc0ca
 +          items: [
 +            {
 +              type: 'switch', key: 'kotori_recent_conversions', label: '直近の変換をこの PC に残す',
-+              desc: '誤変換を見つけたときに、読み・前の文・候補・確定した語をあとから確かめられます。外へは送りません。',
++              desc: '誤変換を見つけたときに、読み・前の文・候補・確定した語をあとから確かめられます。直近の 20 件と、1 番目の候補から選び直した変換を 300 件まで残します。外へは送りません。',
 +            },
 +            {
 +              type: 'recent', label: '直近の変換',
@@ -49127,10 +49127,10 @@ index 000000000..12f0332ed
 +}
 diff --git a/src/session/kotori_recent_conversions.cc b/src/session/kotori_recent_conversions.cc
 new file mode 100644
-index 000000000..82a7f6881
+index 000000000..d05f9440c
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions.cc
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,192 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_recent_conversions.h"
 +
@@ -49231,9 +49231,7 @@ index 000000000..82a7f6881
 +  // 設定画面から消された(ファイルが無い)なら、覚えている分も捨てる。
 +  if (!path_.empty() && !FileUtil::FileExists(path_).ok()) entries_.clear();
 +  entries_.push_back(std::move(entry));
-+  if (entries_.size() > kMaxEntries) {
-+    entries_.erase(entries_.begin(), entries_.end() - kMaxEntries);
-+  }
++  Trim(&entries_);
 +  SaveLocked(entries_);
 +}
 +
@@ -49299,22 +49297,42 @@ index 000000000..82a7f6881
 +    }
 +    entries.push_back(std::move(entry));
 +  }
-+  if (entries.size() > kMaxEntries) {
-+    entries.erase(entries.begin(), entries.end() - kMaxEntries);
-+  }
++  Trim(&entries);
 +  return entries;
++}
++
++void KotoriRecentConversions::Trim(
++    std::vector<KotoriRecentConversion>* entries) {
++  if (entries->size() <= kMaxEntries) return;
++  std::vector<bool> keep(entries->size(), false);
++  size_t corrected = 0;
++  for (size_t n = 0; n < entries->size(); ++n) {
++    const size_t i = entries->size() - 1 - n;  // 新しい方から
++    if (n < kMaxEntries) {
++      keep[i] = true;
++    } else if (!(*entries)[i].first_kept && corrected < kMaxCorrected) {
++      keep[i] = true;
++      ++corrected;
++    }
++  }
++  std::vector<KotoriRecentConversion> kept;
++  for (size_t i = 0; i < entries->size(); ++i) {
++    if (keep[i]) kept.push_back(std::move((*entries)[i]));
++  }
++  *entries = std::move(kept);
 +}
 +
 +}  // namespace mozc::session
 diff --git a/src/session/kotori_recent_conversions.h b/src/session/kotori_recent_conversions.h
 new file mode 100644
-index 000000000..979caca23
+index 000000000..bcfb79f14
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,68 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +// Asteria: 誤変換の報告用に、直近の変換(読み・前の文・候補・確定した語)をこの PC に残す(カード 92)。
-+// 設定「誤変換の報告」をオンにしたときだけ記録し、外へは送らない。件数は最大 20。
++// 設定「誤変換の報告」をオンにしたときだけ記録し、外へは送らない。残すのは直近の 20 件と、
++// それより前でも 1 番目の候補から選び直した変換(誤変換の印)を最大 300 件(カード 99。数日使って失敗を集める)。
 +// 保存する形は、タブ区切りで文字を base64 にした 1 行 1 件(タブ・改行を含んでも壊れない)。
 +
 +#ifndef MOZC_SESSION_KOTORI_RECENT_CONVERSIONS_H_
@@ -49343,6 +49361,8 @@ index 000000000..979caca23
 +class KotoriRecentConversions {
 + public:
 +  static constexpr size_t kMaxEntries = 20;
++  // 直近の kMaxEntries 件より前で、1 番目の候補から選び直した変換を残す件数。
++  static constexpr size_t kMaxCorrected = 300;
 +  static constexpr size_t kMaxCandidates = 40;
 +  static constexpr size_t kMaxChars = 96;
 +
@@ -49362,6 +49382,8 @@ index 000000000..979caca23
 +  static std::string Serialize(
 +      const std::vector<KotoriRecentConversion>& entries);
 +  static std::vector<KotoriRecentConversion> Parse(absl::string_view text);
++  // 直近の kMaxEntries 件と、それより前の選び直した変換を新しい方から kMaxCorrected 件だけ残す(順は保つ)。
++  static void Trim(std::vector<KotoriRecentConversion>* entries);
 +
 + private:
 +  void SaveLocked(const std::vector<KotoriRecentConversion>& entries)
@@ -49377,10 +49399,10 @@ index 000000000..979caca23
 +#endif  // MOZC_SESSION_KOTORI_RECENT_CONVERSIONS_H_
 diff --git a/src/session/kotori_recent_conversions_test.cc b/src/session/kotori_recent_conversions_test.cc
 new file mode 100644
-index 000000000..bc6f21aa3
+index 000000000..3f67f7879
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions_test.cc
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,155 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_recent_conversions.h"
 +
@@ -49412,6 +49434,7 @@ index 000000000..bc6f21aa3
 +  entry.committed = std::string(committed);
 +  entry.preceding = std::string(preceding);
 +  entry.candidates = {"候補1", "候補2"};
++  entry.first_kept = true;  // 普段は 1 番目のまま確定する
 +  return entry;
 +}
 +
@@ -49442,6 +49465,37 @@ index 000000000..bc6f21aa3
 +  ASSERT_EQ(recent.size(), 20);
 +  EXPECT_EQ(recent.front().reading, "よみ6");
 +  EXPECT_EQ(recent.back().reading, "よみ25");
++}
++
++TEST(KotoriRecentConversionsTest, RecordKeepsOlderCorrectedConversions) {
++  KotoriRecentConversions conversions("");
++  // 1 番目を選び直した変換(誤変換の印)は、直近の 20 件より前でも残る。
++  KotoriRecentConversion corrected = Entry("ひょうけつ", "氷結");
++  corrected.first_kept = false;
++  conversions.Record(corrected, At(5, 1, 0));
++  for (int i = 1; i <= 25; ++i) {
++    conversions.Record(Entry(absl::StrCat("よみ", i), absl::StrCat("語", i)),
++                       At(5, 1, i));
++  }
++  const std::vector<KotoriRecentConversion> recent = conversions.Recent();
++  ASSERT_EQ(recent.size(), 21);
++  EXPECT_EQ(recent.front().reading, "ひょうけつ");
++  EXPECT_EQ(recent[1].reading, "よみ6");
++  EXPECT_EQ(recent.back().reading, "よみ25");
++}
++
++TEST(KotoriRecentConversionsTest, TrimCapsCorrectedConversions) {
++  std::vector<KotoriRecentConversion> entries;
++  for (int i = 0; i < 400; ++i) {
++    KotoriRecentConversion entry = Entry(absl::StrCat("よみ", i), "語");
++    entry.first_kept = false;
++    entries.push_back(entry);
++  }
++  KotoriRecentConversions::Trim(&entries);
++  ASSERT_EQ(entries.size(), KotoriRecentConversions::kMaxEntries +
++                                KotoriRecentConversions::kMaxCorrected);
++  EXPECT_EQ(entries.front().reading, "よみ80");
++  EXPECT_EQ(entries.back().reading, "よみ399");
 +}
 +
 +TEST(KotoriRecentConversionsTest, RecordTrimsLongTextAndCandidates) {

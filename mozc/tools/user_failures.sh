@@ -53,4 +53,16 @@ for i, base in enumerate(runs[names[0]]):
         cells = "  ".join(f"{n} {r['top1']}{mark(r)}" for n, r in zip(names, rows))
         print(f"{base['input']} → {' / '.join(base['expected'])}  |  {cells}")
 print("\n○ 正解  △ 正解は候補にある  × 正解が候補にない")
+# 失敗の種類(カード 99)。辞書だけと Standard で分ける。遅さはここでは測らない(space_latency.py)。
+kinds = {"辞書にない": 0, "AI の上書き": 0, "候補にあるが選ばない": 0}
+for d, s in zip(runs["辞書だけ"], runs["Standard"]):
+    if s["ok"]:
+        continue
+    if d["ok"]:
+        kinds["AI の上書き"] += 1
+    elif s["candidate_coverage"] or d["candidate_coverage"]:
+        kinds["候補にあるが選ばない"] += 1
+    else:
+        kinds["辞書にない"] += 1
+print("Standard の失敗: " + "  ".join(f"{k} {v}" for k, v in kinds.items()))
 PY

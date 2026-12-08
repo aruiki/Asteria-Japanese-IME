@@ -32,6 +32,10 @@
       → 公開辞書 mozcdic-ut-jawiki の約 94 万語を入れる。新しい語が候補に出る数 146 → 199/200、普段の評価は変わらない
       ([記録](../verification/new-words-ut-20261208.md))。安青錦は読みが違う形でしか入っていないので、まだ出ない。
 - [ ] 利用者の普段の入力で失敗を集める(設定「プライバシー」の直近の変換の記録をオン)→ 4 つに分ける。
+      準備は済んだ: 記録は直近 20 件に加えて、選び直した変換を 300 件まで残す(ADR 0087 の追記)。
+      `python -X utf8 mozc/tools/recent_failures.py` で `eval/local/user-failures.json` に足し、
+      `DATA=eval/local/user-failures.json bash mozc/tools/user_failures.sh <converter_main.exe>` で種類ごとに数える。
+      手元の試用版を入れてから集め始める(今の版は 20 件だけ)。
 - [ ] 短い語で外す例・待ち時間が気になる例を集めて測る。
 - [ ] 機能の甘さ: 利用者から具体的な場面を聞く。
 - [ ] まとめてリリースした後、#295・#296 の報告者に返信する(文面は先に利用者に見せる)。
