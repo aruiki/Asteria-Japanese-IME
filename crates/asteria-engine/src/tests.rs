@@ -560,3 +560,46 @@ fn katakana_word_is_spelled_from_lexicon_parts() {
     let c = crate::review::katakana_english_candidates(&lex, "スラック");
     assert_eq!(c, vec!["slack".to_owned()]);
 }
+
+#[test]
+fn notation_only_detects_okurigana_changes() {
+    // 送り仮名だけの違い(カード 99)。
+    assert!(notation_only("晴れ風", "晴風"));
+    assert!(notation_only("落とし物", "落し物"));
+    // かなを漢字にするのは含めない(AI が直すことが多い)。
+    assert!(!notation_only("音声がなる", "音声が鳴る"));
+    assert!(!notation_only("よろしくお願いします", "宜しくお願いします"));
+    // 別の漢字・別の語は違う。
+    assert!(!notation_only("氷結", "票決"));
+    assert!(!notation_only("豊昇龍", "宝生流"));
+    assert!(!notation_only("勤務技", "金麦"));
+    assert!(!notation_only("晴れ風", "晴れ風"));
+}
+
+fn ranked(items: &[&str]) -> Vec<(String, i64)> {
+    items.iter().map(|s| ((*s).to_owned(), 0)).collect()
+}
+
+#[test]
+fn keep_incumbent_needs_bigger_gap_for_notation_changes() {
+    // 書き方だけの違いは差 5.4 でも辞書の 1 番目を残す。
+    let mut r = ranked(&["晴風", "晴れ風"]);
+    let mut s = vec![-10.0, -15.4];
+    assert!(keep_incumbent(&mut r, &mut s, "晴れ風", (1.0, 8.0)));
+    assert_eq!(r[0].0, "晴れ風");
+    assert_eq!(s[0], -15.4);
+    // 別の語は小さい差だけ残す。差が大きければ AI の 1 番目のまま(金麦)。
+    let mut r = ranked(&["金麦", "勤務技"]);
+    let mut s = vec![-10.0, -23.3];
+    assert!(!keep_incumbent(&mut r, &mut s, "勤務技", (1.0, 8.0)));
+    assert_eq!(r[0].0, "金麦");
+    let mut r = ranked(&["京は", "今日は"]);
+    let mut s = vec![-10.0, -10.5];
+    assert!(keep_incumbent(&mut r, &mut s, "今日は", (1.0, 8.0)));
+    assert_eq!(r[0].0, "今日は");
+    // 0 なら歯止めなし(比べるため)。辞書の 1 番目が候補になければ何もしない。
+    let mut r = ranked(&["晴風", "晴れ風"]);
+    let mut s = vec![-10.0, -10.1];
+    assert!(!keep_incumbent(&mut r, &mut s, "晴れ風", (0.0, 0.0)));
+    assert!(!keep_incumbent(&mut r, &mut s, "はれかぜ", (1.0, 8.0)));
+}

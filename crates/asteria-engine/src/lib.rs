@@ -153,6 +153,20 @@ pub fn rank_surfaces(
     candidates: &[(String, i64)],
     cancel: &CancelToken,
 ) -> Option<Vec<(String, i64)>> {
+    rank_surfaces_scored(scorer, weights, left_context, reading_kata, candidates, cancel)
+        .map(|(ranked, _)| ranked)
+}
+
+/// [`rank_surfaces`] と同じ並べ替えに、並べた順の点数も付けて返す。点数は並べるのに使ったもの
+/// (AI の点数だけ、またはラティスのコストと混ぜたもの)。
+pub fn rank_surfaces_scored(
+    scorer: &mut dyn Scorer,
+    weights: &ScoreWeights,
+    left_context: &str,
+    reading_kata: &str,
+    candidates: &[(String, i64)],
+    cancel: &CancelToken,
+) -> Option<(Vec<(String, i64)>, Vec<f32>)> {
     let request = RerankRequest {
         left_context: left_context.to_owned(),
         reading: reading_kata.to_owned(),
@@ -164,23 +178,102 @@ pub fn rank_surfaces(
     }
     let base_cost = candidates.first().map_or(0, |c| c.1);
     let mut order: Vec<usize> = (0..gen.candidates.len()).collect();
-    if gen.includes_llm || gen.pure_lm_ranking {
+    let by_score = gen.includes_llm || gen.pure_lm_ranking;
+    let combined: Vec<f32> = if by_score {
         order.sort_by(|&a, &b| gen.scores[b].total_cmp(&gen.scores[a]));
+        gen.scores.clone()
     } else {
         let costs: Vec<i64> = (0..gen.candidates.len())
             .map(|i| candidates.get(i).map_or(base_cost, |c| c.1))
             .collect();
         order = weights.order(&gen.scores, &costs)?;
-    }
-    Some(
-        order
-            .into_iter()
-            .map(|i| {
-                let cost = candidates.get(i).map_or(base_cost, |c| c.1);
-                (gen.candidates[i].clone(), cost)
-            })
-            .collect(),
+        gen.scores
+            .iter()
+            .zip(&costs)
+            .map(|(&logp, &cost)| weights.combine(logp, cost, 0.0))
+            .collect()
+    };
+    let scores = order.iter().map(|&i| combined[i]).collect();
+    let ranked = order
+        .into_iter()
+        .map(|i| {
+            let cost = candidates.get(i).map_or(base_cost, |c| c.1);
+            (gen.candidates[i].clone(), cost)
+        })
+        .collect();
+    Some((ranked, scores))
+}
+
+/// 前の文がないとき、辞書(Mozc)の 1 番目を AI が変えるのに求める点数の差(カード 99)。
+///
+/// 前の文がない短い入力では、AI が辞書の正しい答えを別の書き方・別の語に変える数と、直す数がほぼ同じだった
+/// (docs/verification/ai-override-20261208.md)。差がこれより小さければ辞書の 1 番目を残す。
+/// 別の語に変えるとき(金麦・綾鷹のように直すものと、票決・宝生流のように壊すもの)は差では分けられないので、
+/// 既定では歯止めをかけない。送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。
+/// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN` で変えられる(0 で歯止めなし。比べるため)。
+pub const DEFAULT_KEEP_MARGIN: f32 = 0.0;
+pub const DEFAULT_KEEP_NOTATION_MARGIN: f32 = 8.0;
+
+fn env_margin(name: &str, default: f32) -> f32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(default)
+}
+
+fn keep_margins() -> (f32, f32) {
+    (
+        env_margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
+        env_margin("ASTERIA_ENGINE_KEEP_NOTATION_MARGIN", DEFAULT_KEEP_NOTATION_MARGIN),
     )
+}
+
+/// 2 つの表記の違いが、送り仮名だけか(晴れ風/晴風、落とし物/落し物)。
+///
+/// 平仮名を除いた残り(漢字・カタカナ・記号)が同じなら送り仮名だけの違いとみなす。かなを漢字にする違い
+/// (なる/鳴る、つきます/着きます)は AI が直すことが多いので含めない(開発セットで確かめた、2026-12-08)。
+pub fn notation_only(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let strip = |s: &str| -> String { s.chars().filter(|c| !('ぁ'..='ゖ').contains(c)).collect() };
+    let (x, y) = (strip(a), strip(b));
+    !x.is_empty() && x == y
+}
+
+/// 前の文がないとき、AI の 1 番目と辞書の 1 番目(`incumbent`)の点数の差が、決めた差より小さければ、
+/// 辞書の 1 番目を先頭に戻す。戻したら `true`。`scores` は `ranked` と同じ順。
+/// `margins` は(別の語のとき、書き方だけ違うとき)。
+pub fn keep_incumbent(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    incumbent: &str,
+    margins: (f32, f32),
+) -> bool {
+    if ranked.len() != scores.len() || ranked.is_empty() || ranked[0].0 == incumbent {
+        return false;
+    }
+    let Some(pos) = ranked.iter().position(|(s, _)| s == incumbent) else {
+        return false;
+    };
+    let margin = if notation_only(&ranked[0].0, incumbent) {
+        margins.1
+    } else {
+        margins.0
+    };
+    if margin <= 0.0
+        || !scores[0].is_finite()
+        || !scores[pos].is_finite()
+        || scores[0] - scores[pos] >= margin
+    {
+        return false;
+    }
+    let item = ranked.remove(pos);
+    ranked.insert(0, item);
+    let score = scores.remove(pos);
+    scores.insert(0, score);
+    true
 }
 
 /// 表記の半角の記号を、読みにある書き方(全角)に合わせる。
@@ -355,7 +448,7 @@ impl Engine {
             let (ranked, ai) = match self.scorer.as_mut() {
                 None => (head, AiOutcome::NoScorer),
                 Some(_) if head.is_empty() => (head, AiOutcome::Failed),
-                Some(scorer) => match rank_surfaces(
+                Some(scorer) => match rank_surfaces_scored(
                     scorer.as_mut(),
                     &self.weights,
                     &req.left_context,
@@ -363,7 +456,27 @@ impl Engine {
                     &head,
                     cancel,
                 ) {
-                    Some(r) => (r, AiOutcome::Ranked),
+                    Some((mut r, mut scores)) => {
+                        // 前の文がないときは、AI がはっきり上回らない限り辞書(Mozc)の 1 番目を残す(カード 99)。
+                        if let (true, Some(first)) = (req.left_context.is_empty(), req.extra.first())
+                        {
+                            let incumbent = first.surface();
+                            let top = r.first().map(|c| c.0.clone()).unwrap_or_default();
+                            let gap = r
+                                .iter()
+                                .position(|(s, _)| *s == incumbent)
+                                .map(|p| scores[0] - scores[p]);
+                            let kept =
+                                keep_incumbent(&mut r, &mut scores, &incumbent, keep_margins());
+                            if std::env::var_os("ASTERIA_ENGINE_KEEP_DEBUG").is_some() {
+                                eprintln!(
+                                    "[keep] 読み={} 辞書={} AI={} 差={:?} 残した={}",
+                                    reading, incumbent, top, gap, kept
+                                );
+                            }
+                        }
+                        (r, AiOutcome::Ranked)
+                    }
                     None => (head, AiOutcome::Failed),
                 },
             };
