@@ -39022,10 +39022,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..806801f98
+index 000000000..7e21a77b2
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5783 @@
+@@ -0,0 +1,5787 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42692,6 +42692,10 @@ index 000000000..806801f98
 +  int ai = -1;
 +  const auto t0 = std::chrono::steady_clock::now();
 +  std::optional<std::vector<AsteriaEngineClient::Choice>> choices;
++  // 打ったキーは、このスレッドで取り出しておく。先回りの変換(裏)では、キーはこのスレッドだけの
++  // g_job_raw_keys にあり、下の別のスレッドからは空に見える。空だと、エンジンは英語の名前
++  // (cloudflare → Cloudflare)も打ち間違いも直さない(カード 99、2026-12-09 の手元の MSI で見つかった)。
++  const std::string typed_keys = TypingKeys(request);
 +  if (background) {
 +    // Asteria: 先回りの変換(裏)は、新しい打鍵・Space・停止が来たら、エンジンの計算を途中で打ち切る(カード 99)。
 +    // 打ち切らないと、古い読みの計算(結果は StoreMemo で捨てる)が終わるまでモデルのロックを持ち続け、
@@ -42700,7 +42704,7 @@ index 000000000..806801f98
 +    // この計算にだけ効く。
 +    std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
 +        std::async(std::launch::async, [&] {
-+          return engine->Choose(TypingKeys(request), reading, llm_context, extras,
++          return engine->Choose(typed_keys, reading, llm_context, extras,
 +                                static_cast<uint32_t>(BudgetMs()), &ai);
 +        });
 +    bool stopped = false;
@@ -42717,7 +42721,7 @@ index 000000000..806801f98
 +                       .count());
 +    }
 +  } else {
-+    choices = engine->Choose(TypingKeys(request), reading, llm_context, extras,
++    choices = engine->Choose(typed_keys, reading, llm_context, extras,
 +                             static_cast<uint32_t>(BudgetMs()), &ai);
 +  }
 +  if (debug) {
