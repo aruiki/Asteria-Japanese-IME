@@ -1,0 +1,88 @@
+"""公開辞書 mozcdic-ut-jawiki(日本語版 Wikipedia から作られた Mozc 向けの追加辞書)から、新しい固有名詞の辞書
+name_lexicon.tsv を作って置く(カード 99、docs/verification/new-words-ut-20261208.md)。
+
+- 取得元はコミットで固定し、SHA-256 を確かめる。合わなければ止まる。辞書本文はリポジトリに入れない。
+- Mozc の辞書(dictionary_oss)と短文の語彙(short_lexicon.tsv)にすでにある(読み, 表記)は入れない。
+- 品詞は固有名詞・一般(1920)。コストは Mozc の辞書の同じ品詞のコストの中央値 + COST_OFFSET(事前に固定)。
+  珍しい語として低い順位で入れ、普段の変換を邪魔しない。
+- 出力は Mozc の辞書(--define=asteria_name_lexicon=true)と、AI のエンジンの辞書(asteria-dictc)の両方が読む形式
+  「読み<TAB>左ID<TAB>右ID<TAB>コスト<TAB>表記」。
+
+使い方: python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src <Mozc>/src --out <出力先>... [--cache <取得済みの .bz2>]
+短文の語彙を先に <Mozc>/src/data/kotori/short_lexicon.tsv へ置いておく。
+"""
+import argparse
+import bz2
+import hashlib
+import statistics
+import sys
+import urllib.request
+from pathlib import Path
+
+COMMIT = "cd3c637e2e41042da3d66e6268891d619eb8951f"  # 2026-11-03
+URL = f"https://raw.githubusercontent.com/utuhiro78/mozcdic-ut-jawiki/{COMMIT}/mozcdic-ut-jawiki.txt.bz2"
+SHA256 = "0a90916bd50f9945eeb2eef9878ff3b49801e1fcbcc57360fef99cdbbe5a9a59"
+POS_ID = 1920  # 名詞,固有名詞,一般
+COST_OFFSET = 1000
+MAX_READING = 40
+
+
+def build(ut_lines, mozc_lines, short_lines):
+    """mozcdic-ut の行から、Mozc にない組だけを TSV の行にする(順序は入力のまま、重複は先を残す)。"""
+    known, costs = set(), []
+    for line in mozc_lines:
+        r, lid, _rid, cost, s = line.split("\t")[:5]
+        known.add((r, s))
+        if int(lid) == POS_ID:
+            costs.append(int(cost))
+    for line in short_lines:
+        p = line.split("\t")
+        if len(p) >= 5:
+            known.add((p[0], p[4]))
+    cost = int(statistics.median(costs)) + COST_OFFSET
+    out, seen = [], set()
+    for line in ut_lines:
+        p = line.split("\t")
+        if len(p) < 5:
+            continue
+        r, s = p[0], p[4]
+        if not r or not s or len(r) > MAX_READING or (r, s) in known or (r, s) in seen:
+            continue
+        if any(c in r + s for c in "\t\r\n\0"):
+            continue
+        seen.add((r, s))
+        out.append(f"{r}\t{POS_ID}\t{POS_ID}\t{cost}\t{s}")
+    return out, cost
+
+
+def fetch(cache):
+    data = Path(cache).read_bytes() if cache else urllib.request.urlopen(URL, timeout=120).read()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != SHA256:
+        sys.exit(f"mozcdic-ut-jawiki の SHA-256 が合わない(期待 {SHA256}、実際 {actual})")
+    return bz2.decompress(data).decode("utf-8").splitlines()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--mozc-src", type=Path, required=True)
+    ap.add_argument("--out", type=Path, action="append", required=True)
+    ap.add_argument("--cache", default="")
+    args = ap.parse_args()
+    short = args.mozc_src / "data/kotori/short_lexicon.tsv"
+    if not short.is_file():
+        sys.exit(f"{short} がない(短文の語彙を先に置く)")
+    mozc_lines = []
+    for f in sorted((args.mozc_src / "data/dictionary_oss").glob("dictionary0*.txt")):
+        mozc_lines += f.read_text(encoding="utf-8").splitlines()
+    rows, cost = build(fetch(args.cache), mozc_lines, short.read_text(encoding="utf-8").splitlines())
+    text = "\n".join(rows) + "\n"
+    for out in args.out:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "name_lexicon.tsv").write_text(text, encoding="utf-8", newline="\n")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    print(f"name_lexicon.tsv {len(rows)} 語、コスト {cost}、SHA-256 {digest}")
+
+
+if __name__ == "__main__":
+    main()

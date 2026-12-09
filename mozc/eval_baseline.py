@@ -140,6 +140,10 @@ def run_conversions(args, exe, cwd, items, env):
     with tempfile.TemporaryDirectory(prefix="asteria-eval-") as directory:
         for batch_number, batch in enumerate(batches):
             batch_env = dict(env)
+            # AI のエンジンの読み込みが終わるまで、変換を待たせる。待たないと、起動し直した直後の問題は
+            # AI を通らずに答える(同じ読みに別の前の文が付くたびに起動し直すので、長い前の文のセットでは
+            # ほとんどの問題がそうなっていた。カード 99、2026-12-09)。
+            batch_env.setdefault("ASTERIA_ENGINE_WAIT_LOADING", "1")
             # --context なしで外部の文脈マップが混入するのを防ぐ。
             batch_env.pop("KOTORI_LM_CONTEXT_MAP", None)
             if args.context:

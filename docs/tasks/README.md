@@ -40,6 +40,7 @@
 
 | 番号 | 目的 | 状態 |
 | --- | --- | --- |
+| 99 | 利用者の誤変換を手元で素早く直し、まとめて 1 回で出す | [作業カード](99-dict-ai-batch.md)、ブランチ `fix/dict-ai-batch` で作業中(main へは最後にまとめて) |
 | 81 | 精度改善指南書を測定・製品改善へ接続する | [作業カード](81-accuracy-guide.md)、専用枝で基準測定と診断を実装中 |
 | 78 | 辞書候補の採点取りこぼし | [PR #162](https://github.com/aruiki/Asteria-Japanese-IME/pull/162)、Windows CI確認待ち |
 

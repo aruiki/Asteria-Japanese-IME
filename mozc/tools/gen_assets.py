@@ -98,6 +98,7 @@ Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.�
 ・初期変換の追加連語: CC BY-SA 4.0(Wikipedia日本語版の執筆者、Keita Miwa)。短い連語へ加工。元のMozc40件はBSD-3-Clause。出典と変更内容は NOTICE-fast-collocations.txt
 ・用例由来の追加連語: Japanese Usage Dictionary、BSD-2-Clause(Hiroyuki Komatsu、Shoji Ogura、Tsuyoshi Horo)。引用例の抽出・末尾の活用展開。帰属と全文は NOTICE-fast-collocations.txt
 ・短文の追加語彙: SudachiDict 20261015、Apache-2.0。UniDic・NEologd等の全帰属と全文はNOTICE-short-lexicon.txt。全量Wikipedia頻度による選択・コスト加工はCC BY-SA 4.0(Wikipedia日本語版の執筆者、Keita Miwa)。加工TSVと生成記録を同梱
+・新しい固有名詞の辞書: mozcdic-ut-jawiki(utuhiro78。日本語版 Wikipedia から作られた Mozc 向けの辞書)、CC BY-SA(Wikipedia日本語版の執筆者)。Mozc にない語だけを選び、品詞とコストを付けて name_lexicon.tsv として同梱
 ・Microsoft Visual C++ ランタイム: Microsoft のライセンス
 
 各ライセンスの内容・参照先と帰属表示は、インストール先(C:\\Program Files (x86)\\Asteria)の NOTICE-*.txt と documents フォルダにあります。
@@ -185,6 +186,12 @@ rtf = ("{\\rtf1\\ansi\\ansicpg932\\deff0{\\fonttbl{\\f0\\fnil\\fcharset128 Yu Go
     "  全量Wikipedia頻度による選択・コスト加工はCC BY-SA 4.0。\n"
     "  Wikipedia日本語版の執筆者、Keita Miwa / zenz-v2.5-dataset。\n"
     "  加工済みTSVと固定生成記録short_lexicon.jsonを同梱する。\n\n"
+    "■ 新しい固有名詞の辞書(name_lexicon.tsv)\n"
+    "  mozcdic-ut-jawiki(utuhiro78、https://github.com/utuhiro78/mozcdic-ut-jawiki、\n"
+    "  コミット cd3c637e2e41042da3d66e6268891d619eb8951f)。日本語版 Wikipedia から作られた辞書。\n"
+    "  CC BY-SA、Wikipedia日本語版の執筆者。\n"
+    "  変更: Mozc の辞書と短文の追加語彙にない(読み, 表記)だけを選び、\n"
+    "  品詞(固有名詞・一般)と固定のコストを付けた。加工した辞書も CC BY-SA で配布する。\n\n"
     "■ 初期変換の追加連語(fast_collocations.txt)\n"
     "  CC BY-SA 4.0、Wikipedia日本語版の執筆者、Keita Miwa。\n"
     "  zenz-v2.5-datasetのWikipedia学習区間から短い連語へ加工。\n"

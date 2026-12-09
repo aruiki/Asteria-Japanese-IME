@@ -925,6 +925,19 @@ impl MultiModelScorer {
                     };
                     joint_scores[i] = LAMBDA_LM * zlogp[i] + ranking_llm_weight * l_val - gen_pen;
                 }
+                if std::env::var_os("ASTERIA_ENGINE_SCORE_DEBUG").is_some() {
+                    for i in 0..candidates.len() {
+                        eprintln!(
+                            "[score] {} zenz={:.2} llm={:.2} w={:.2} gen={} joint={:.2}",
+                            candidates[i],
+                            zlogp[i],
+                            llogp_full[i],
+                            ranking_llm_weight,
+                            is_generated[i],
+                            joint_scores[i]
+                        );
+                    }
+                }
 
                 if let Some((mut best_idx, _)) = joint_scores
                     .iter()
