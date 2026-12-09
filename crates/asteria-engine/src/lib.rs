@@ -219,9 +219,11 @@ pub fn rank_surfaces_scored(
 /// 前の文がない短い入力では、AI が辞書の正しい答えを別の書き方・別の語に変える数と、直す数がほぼ同じだった
 /// (docs/verification/ai-override-20261208.md)。差がこれより小さければ辞書の 1 番目を残す。
 /// 別の語に変えるとき(金麦・綾鷹のように直すものと、票決・宝生流のように壊すもの)は差では分けられないので、
-/// 既定では歯止めをかけない。送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。
+/// ほぼ同点(0.3 未満)のときだけ辞書の 1 番目を残す。よろしく → 宜しく(差 0.12)を止め、
+/// サムライジャパン → 侍ジャパン(差 0.5)は通す。1.0 にすると侍ジャパンが戻って悪くなった(2026-12-09)。
+/// 送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。
 /// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN` で変えられる(0 で歯止めなし。比べるため)。
-pub const DEFAULT_KEEP_MARGIN: f32 = 0.0;
+pub const DEFAULT_KEEP_MARGIN: f32 = 0.3;
 pub const DEFAULT_KEEP_NOTATION_MARGIN: f32 = 8.0;
 
 fn env_margin(name: &str, default: f32) -> f32 {

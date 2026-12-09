@@ -39022,10 +39022,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..d1d45a6ef
+index 000000000..806801f98
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5779 @@
+@@ -0,0 +1,5783 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -40971,6 +40971,7 @@ index 000000000..d1d45a6ef
 +  if (const char* v = Env("KOTORI_LM_GEN_PENALTY")) gen_penalty_ = std::atof(v);
 +  if (const char* v = Env("KOTORI_LM_NOTATION_WEIGHT")) notation_weight_ = std::atof(v);
 +  if (const char* v = Env("KOTORI_LM_KEEP_NOTATION_MARGIN")) keep_notation_margin_ = std::atof(v);
++  if (const char* v = Env("KOTORI_LM_KEEP_MARGIN")) keep_margin_ = std::atof(v);
 +  if (const char* v = Env("KOTORI_LM_GEN_PENALTY_LLM")) {
 +    gen_penalty_llm_ = std::atof(v);
 +  }
@@ -42430,10 +42431,13 @@ index 000000000..d1d45a6ef
 +  // Asteria: 前の文がないとき、辞書(Mozc)の 1 番目を送り仮名だけ違う文(晴れ風 → 晴風、落とし物 → 落し物)に
 +  // 変えるには、大きな差を求める。前の文がない短い入力では、AI が一般的でない書き方を選んで外していた
 +  // (カード 99、docs/verification/ai-override-20261208.md)。エンジンの経路(Rust)と同じ決まり。
-+  if (context.empty() && top != 0 && keep_notation_margin_ > 0 &&
++  // 別の語・かなを漢字にする違い(よろしく → 宜しく)は、ほぼ同点(keep_margin_ 未満)のときだけ残す。
++  const double keep_margin = kotori_internal::OkuriganaOnly(values[0], values[top])
++                                 ? keep_notation_margin_
++                                 : keep_margin_;
++  if (context.empty() && top != 0 && keep_margin > 0 &&
 +      std::isfinite(joint_scores[0]) && std::isfinite(joint_scores[top]) &&
-+      joint_scores[top] - joint_scores[0] < keep_notation_margin_ &&
-+      kotori_internal::OkuriganaOnly(values[0], values[top])) {
++      joint_scores[top] - joint_scores[0] < keep_margin) {
 +    if (debug) {
 +      std::fprintf(stderr, "[keep] %s -> %s (diff=%.2f)\n", values[top].c_str(), values[0].c_str(),
 +                   joint_scores[top] - joint_scores[0]);
@@ -44807,10 +44811,10 @@ index 000000000..d1d45a6ef
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..86635da2f
+index 000000000..df61140d3
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,747 @@
+@@ -0,0 +1,749 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45527,6 +45531,8 @@ index 000000000..86635da2f
 +  double notation_weight_ = 0.5;
 +  // Asteria: 前の文がないとき、辞書(Mozc)の 1 番目を送り仮名だけ違う文に変えるのに求める点数の差(カード 99)。
 +  double keep_notation_margin_ = 8.0;
++  // Asteria: 前の文がないとき、辞書の 1 番目を別の語に変えるのに求める差(ほぼ同点なら残す)。
++  double keep_margin_ = 0.3;
 +  double gen_penalty_llm_ = 0.5;
 +  // Kotori: 文脈つきの学習(docs/adr/0075)。KOTORI_LM_CONTEXT_HISTORY=0 で使わない。
 +  // 学習で選び直した文は、学習なしの 1 番目との点の差が context_margin_ 以内のときだけ選ぶ
