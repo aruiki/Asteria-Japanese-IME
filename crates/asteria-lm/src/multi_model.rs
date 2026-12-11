@@ -99,6 +99,43 @@ pub fn is_kanji_swap(a: &str, b: &str) -> bool {
     has_diff_kanji && ai == ac.len() && bi == bc.len()
 }
 
+/// 2 つの候補が「助詞 1 文字か、同じ読みの漢字 1 文字か」だけ違う対(今日は医者 / 今日歯医者)か判定する。
+/// 読みは同じなので、漢字はその助詞と同じ音になる。違う所のすぐ後ろが漢字のとき(歯 + 医者)だけにする。
+/// 後ろがかなのとき(跳ねて / はねて、手掛けた / 手がけた)は、語の書き方の違いなので入れない。
+pub fn is_particle_split(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let (x, y) = diff_spans(a, b);
+    let ac: Vec<char> = a.chars().collect();
+    let head = ac
+        .iter()
+        .zip(b.chars())
+        .take_while(|(p, q)| **p == *q)
+        .count();
+    match ac.get(head + x.chars().count()) {
+        Some(&c) if is_kanji(c) => {}
+        _ => return false,
+    }
+    let one = |s: &str| {
+        let mut it = s.chars();
+        match (it.next(), it.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    let particle = |c: char| {
+        matches!(
+            c,
+            'は' | 'が' | 'を' | 'に' | 'で' | 'と' | 'も' | 'へ' | 'の' | 'や'
+        )
+    };
+    match (one(&x), one(&y)) {
+        (Some(p), Some(q)) => (particle(p) && is_kanji(q)) || (is_kanji(p) && particle(q)),
+        _ => false,
+    }
+}
+
 /// 2 文の共通接頭辞・共通接尾辞を除いた中央差分 `(span_a, span_b)` を返す。
 pub fn diff_spans(a: &str, b: &str) -> (String, String) {
     let ac: Vec<char> = a.chars().collect();
@@ -972,6 +1009,28 @@ impl MultiModelScorer {
                         }
                     }
 
+                    // [particle_split] 助詞 1 文字と漢字 1 文字だけが違う対(今日は医者 / 今日歯医者)は、
+                    // 意味を見る判定役の点で決める。zenz は語のつながりで「今日歯医者」を強く推し、
+                    // 「足が痛いので」のような前の文の意味を見ない(2026-12-12)。
+                    if llogp_full[best_idx].is_finite() {
+                        let mut ps_best = best_idx;
+                        for i in 0..candidates.len() {
+                            if i != best_idx
+                                && llogp_full[i].is_finite()
+                                && llogp_full[i] > llogp_full[ps_best]
+                                && is_particle_split(&candidates[best_idx], &candidates[i])
+                            {
+                                ps_best = i;
+                            }
+                        }
+                        if ps_best != best_idx {
+                            let delta =
+                                (joint_scores[best_idx] - joint_scores[ps_best]).max(0.0) + 0.05;
+                            joint_scores[ps_best] += delta;
+                            best_idx = ps_best;
+                        }
+                    }
+
                     // [copy] 前の文脈の語を不自然に反復したときは文脈なし採点で比べ直す (ADR 0075)
                     if has_ctx && llogp_full[best_idx].is_finite() {
                         let mut copy_alt: Option<usize> = None;
@@ -1097,6 +1156,19 @@ mod tests {
         assert!(is_kanji_swap("資源の解放を行う", "資源の開放を行う"));
         assert!(!is_kanji_swap("食道がんの予防", "食道癌の予防"));
         assert!(!is_kanji_swap("今日", "今日"));
+        assert!(is_particle_split(
+            "足が痛いので今日歯医者に行く",
+            "足が痛いので今日は医者に行く"
+        ));
+        assert!(is_particle_split("今日は医者", "今日歯医者"));
+        assert!(!is_particle_split("資源の解放を行う", "資源の開放を行う"));
+        assert!(!is_particle_split("電気を消してね", "電気を消して寝"));
+        assert!(!is_particle_split("今日は", "今日は"));
+        assert!(!is_particle_split("に跳ねてくる", "にはねてくる"));
+        assert!(!is_particle_split(
+            "主に女性の立像を手掛けた。",
+            "主に女性の立像を手がけた。"
+        ));
     }
 
     #[test]
