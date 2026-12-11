@@ -32302,10 +32302,18 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..316109032 100644
+index 4bbcddeca..8985fb69a 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
-@@ -193,6 +193,7 @@ mozc_cc_library(
+@@ -30,6 +30,7 @@
+ # Visibility:  please choose a more appropriate default for the package,
+ # and update any rules that should be different.
+ 
++load("//build_tools:embed_file.bzl", "mozc_embed_file")
+ load(
+     "//:build_defs.bzl",
+     "mozc_cc_binary",
+@@ -193,6 +194,7 @@ mozc_cc_library(
          "//base:file_util",
          "//base:vlog",
          "//converter:segments",
@@ -32313,7 +32321,7 @@ index 4bbcddeca..316109032 100644
          "//protocol:config_cc_proto",
          "//request:conversion_request",
          "//storage:lru_storage",
-@@ -215,6 +216,7 @@ mozc_cc_test(
+@@ -215,6 +217,7 @@ mozc_cc_test(
          "//base:system_util",
          "//config:config_handler",
          "//converter:segments",
@@ -32321,7 +32329,7 @@ index 4bbcddeca..316109032 100644
          "//protocol:config_cc_proto",
          "//request:conversion_request",
          "//testing:gunit_main",
-@@ -663,10 +665,31 @@ mozc_cc_test(
+@@ -663,10 +666,31 @@ mozc_cc_test(
      ],
  )
  
@@ -32354,7 +32362,7 @@ index 4bbcddeca..316109032 100644
      deps = [
          ":rewriter_interface",
          "//base:util",
-@@ -678,6 +701,7 @@ mozc_cc_library(
+@@ -678,6 +702,7 @@ mozc_cc_library(
          "@com_google_absl//absl/container:flat_hash_set",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
@@ -32362,7 +32370,7 @@ index 4bbcddeca..316109032 100644
      ],
      alwayslink = 1,
  )
-@@ -690,10 +714,12 @@ mozc_cc_test(
+@@ -690,10 +715,12 @@ mozc_cc_test(
          ":english_variants_rewriter",
          ":rewriter_interface",
          "//converter:attribute",
@@ -32375,7 +32383,7 @@ index 4bbcddeca..316109032 100644
          "//request:conversion_request",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -1536,6 +1562,9 @@ mozc_cc_library(
+@@ -1536,6 +1563,9 @@ mozc_cc_library(
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
          ":language_aware_rewriter",
@@ -32385,7 +32393,7 @@ index 4bbcddeca..316109032 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1772,313 @@ mozc_cc_test(
+@@ -1743,3 +1773,323 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -32603,12 +32611,22 @@ index 4bbcddeca..316109032 100644
 +    ],
 +)
 +
++# Asteria: 手で足す固有名詞の一覧(#295)。AI はこの語を含む文を選ぶ。
++mozc_embed_file(
++    name = "gen_kotori_name_additions",
++    srcs = ["//data/kotori:name_additions.tsv"],
++    out = "kotori_name_additions.inc",
++    var_name = "kKotoriNameAdditions",
++    as_string_view = True,
++)
++
 +mozc_cc_library(
 +    name = "lm_rewriter",
 +    # Asteria: asteria_engine_client は Rust のエンジン(asteria_engine.dll)を呼ぶ(docs/adr/0093)。
 +    srcs = [
 +        "asteria_engine_client.cc",
 +        "lm_rewriter.cc",
++        ":gen_kotori_name_additions",
 +    ],
 +    hdrs = [
 +        "asteria_engine.h",
@@ -39173,10 +39191,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..7e21a77b2
+index 000000000..5d10c5e38
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5787 @@
+@@ -0,0 +1,5829 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -39206,6 +39224,7 @@ index 000000000..7e21a77b2
 +#include <vector>
 +
 +#include "absl/container/flat_hash_map.h"
++#include "absl/strings/str_split.h"
 +#include "absl/strings/ascii.h"
 +#include "absl/strings/match.h"
 +#include "absl/strings/str_cat.h"
@@ -39245,6 +39264,32 @@ index 000000000..7e21a77b2
 +
 +namespace mozc {
 +namespace {
++
++#include "rewriter/kotori_name_additions.inc"
++
++// Asteria: 手で足した固有名詞(data/kotori/name_additions.tsv、#295)の(読み, 表記)。
++// AI のモデルが知らない新しい名前(安青錦など)は、辞書の 1 番目にあっても AI が別の語に変えてしまう。
++const std::vector<std::pair<std::string, std::string>>& KotoriNameAdditions() {
++  static const auto* names = [] {
++    auto* out = new std::vector<std::pair<std::string, std::string>>();
++    for (absl::string_view line : absl::StrSplit(kKotoriNameAdditions, '\n')) {
++      if (line.empty() || line[0] == '#') continue;
++      std::vector<absl::string_view> p = absl::StrSplit(line, '\t');
++      if (p.size() >= 2 && !p[0].empty() && !p[1].empty()) out->emplace_back(p[0], p[1]);
++    }
++    return out;
++  }();
++  return *names;
++}
++
++// Asteria: 文に入っている、手で足した語の表記(読みも文の読みに入っているものだけ)。
++std::vector<std::string> KotoriNameAdditionsIn(const converter::Candidate& c) {
++  std::vector<std::string> out;
++  for (const auto& [key, value] : KotoriNameAdditions()) {
++    if (absl::StrContains(c.key, key) && absl::StrContains(c.value, value)) out.push_back(value);
++  }
++  return out;
++}
 +
 +// Asteria: 短く待つ(Phase 2-1)。Windows の Sleep は 15.6 ms 単位に丸められ、1 ms のつもりで 15 ms
 +// 待つことがある。高分解能の待ち受けタイマー(Windows 10 1803 以降)で、指定の時間だけ待つ。
@@ -42885,6 +42930,21 @@ index 000000000..7e21a77b2
 +  // 打ち切った(または古くなった)計算は、C++ のモデルに戻らずにやめる。
 +  if (cancelled()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
 +  if (!choices || choices->empty()) return std::nullopt;
++  // Asteria: Mozc の 1 番目に手で足した語があれば、その語を含むエンジンの文のうち一番よいものを使う(#295)。
++  // 語の外(「が勝った」など)は AI に任せる。含む文がなければ Mozc の答えのまま(ユーザー辞書の語と同じ)。
++  if (first != nullptr) {
++    const std::vector<std::string> names = KotoriNameAdditionsIn(*first);
++    if (!names.empty()) {
++      auto has_names = [&](const AsteriaEngineClient::Choice& choice) {
++        return std::all_of(names.begin(), names.end(), [&](const std::string& name) {
++          return absl::StrContains(choice.surface, name);
++        });
++      };
++      auto it = std::find_if(choices->begin(), choices->end(), has_names);
++      if (it == choices->end()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
++      std::rotate(choices->begin(), it, it + 1);
++    }
++  }
 +
 +  // エンジンの文を Mozc の文節に当てる。Mozc の文節の切り直し(ResizeSegmentsRequest)は先頭の 8 文節までしか
 +  // 指定できない。エンジンの区切りをそのまま使うと、9 文節以上の長い文は切り直しの後も区切りが合わず、
