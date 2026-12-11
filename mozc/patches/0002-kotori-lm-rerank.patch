@@ -54071,7 +54071,7 @@ index af4753385..c95fb194f 100644
      return false;
    }
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index beaef1a55..805343ed8 100644
+index beaef1a55..645da9b5f 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -31,6 +31,7 @@
@@ -54115,7 +54115,15 @@ index beaef1a55..805343ed8 100644
  
  #ifdef GOOGLE_JAPANESE_INPUT_BUILD
  
-@@ -613,6 +619,9 @@ class TipTextServiceImpl
+@@ -477,6 +483,7 @@ class TipTextServiceImpl
+     UninitRendererCallbackWindow();
+ 
+     UninitTaskWindow();
++    KotoriCancelApplySharedInputMode();
+ 
+     // Release the ITfCategoryMgr.
+     category_.reset();
+@@ -613,6 +620,9 @@ class TipTextServiceImpl
        LOG(WARNING) << "WriteActiveUsageInfo failed";
      }
  
@@ -54125,7 +54133,7 @@ index beaef1a55..805343ed8 100644
      // Copy the initial mode.
      DWORD native_mode = 0;
      if (TipStatus::GetInputModeConversion(thread_mgr, client_id,
-@@ -714,6 +723,10 @@ class TipTextServiceImpl
+@@ -714,6 +724,10 @@ class TipTextServiceImpl
    STDMETHODIMP OnSetFocus(ITfDocumentMgr* focused,
                            ITfDocumentMgr* previous) override {
      GetThreadContext()->IncrementFocusRevision();
@@ -54136,7 +54144,7 @@ index beaef1a55..805343ed8 100644
      OnDocumentMgrChanged(focused);
      return S_OK;
    }
-@@ -729,6 +742,8 @@ class TipTextServiceImpl
+@@ -729,6 +743,8 @@ class TipTextServiceImpl
    // ITfThreadFocusSink
    STDMETHODIMP OnSetThreadFocus() override {
      EnsureKanaLockUnlocked();
@@ -54145,7 +54153,7 @@ index beaef1a55..805343ed8 100644
  
      // A temporary workaround for b/24793812.  When previous attempt to
      // establish conection failed, retry again as if this was the first attempt.
-@@ -804,6 +819,7 @@ class TipTextServiceImpl
+@@ -804,6 +820,7 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -54153,7 +54161,7 @@ index beaef1a55..805343ed8 100644
      return TipKeyeventHandler::OnKeyDown(this, context, wparam, lparam, eaten);
    }
    STDMETHODIMP OnKeyUp(ITfContext* context, WPARAM wparam, LPARAM lparam,
-@@ -813,6 +829,7 @@ class TipTextServiceImpl
+@@ -813,6 +830,7 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -54161,7 +54169,7 @@ index beaef1a55..805343ed8 100644
      return TipKeyeventHandler::OnKeyUp(this, context, wparam, lparam, eaten);
    }
    STDMETHODIMP OnPreservedKey(ITfContext* context, REFGUID guid,
-@@ -827,6 +844,7 @@ class TipTextServiceImpl
+@@ -827,6 +845,7 @@ class TipTextServiceImpl
      if (it == preserved_key_map_.end()) {
        return result;
      }
@@ -54169,7 +54177,7 @@ index beaef1a55..805343ed8 100644
      const UINT vk = it->second;
      const UINT alt_down = (::GetKeyState(VK_MENU) & 0x8000) != 0 ? 1 : 0;
      const UINT scan_code = ::MapVirtualKey(VK_F10, 0);
-@@ -892,8 +910,10 @@ class TipTextServiceImpl
+@@ -892,8 +911,10 @@ class TipTextServiceImpl
      }
  
      if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
@@ -54180,7 +54188,7 @@ index beaef1a55..805343ed8 100644
        TipEditSession::OnOpenCloseChangedAsync(this);
      }
      return S_OK;
-@@ -901,6 +921,7 @@ class TipTextServiceImpl
+@@ -901,6 +922,7 @@ class TipTextServiceImpl
  
    // TipLangBarCallback
    STDMETHODIMP OnMenuSelect(ItemId menu_id) override {
@@ -54188,7 +54196,7 @@ index beaef1a55..805343ed8 100644
      switch (menu_id) {
        case TipLangBarCallback::kDirect:
        case TipLangBarCallback::kHiragana:
-@@ -924,6 +945,7 @@ class TipTextServiceImpl
+@@ -924,6 +946,7 @@ class TipTextServiceImpl
      }
    }
    STDMETHODIMP OnItemClick(const wchar_t* description) override {
@@ -54196,7 +54204,7 @@ index beaef1a55..805343ed8 100644
      // Change input mode to be consistent with MSIME 2012 on Windows 8.
      const bool open =
          thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
-@@ -973,6 +995,44 @@ class TipTextServiceImpl
+@@ -973,6 +996,44 @@ class TipTextServiceImpl
      PostMessageW(task_window_handle_, kUpdateUIMessage, 0, 0);
    }
  
@@ -54241,7 +54249,7 @@ index beaef1a55..805343ed8 100644
    void UpdateLangbar(bool enabled, uint32_t mozc_mode) override {
      langbar_.UpdateMenu(enabled, mozc_mode);
    }
-@@ -1002,6 +1062,196 @@ class TipTextServiceImpl
+@@ -1002,6 +1063,225 @@ class TipTextServiceImpl
      return static_cast<TipTextServiceImpl*>(::TlsGetValue(g_tls_index));
    }
  
@@ -54317,7 +54325,36 @@ index beaef1a55..805343ed8 100644
 +  void KotoriOnFocusEvent() {
 +    kotori_last_focus_event_ = ::GetTickCount64();
 +    kotori_restores_since_focus_ = 0;
-+    KotoriApplySharedInputMode();
++    // Asteria: その場では当てはめず、メッセージループに戻ってから当てはめる(#308)。アプリをクリックで
++    // 前に出したときは、Windows がそのクリックの「押す」を処理している最中にここが呼ばれる。
++    // ここで compartment と IMM の状態を書くと、同じ「押す」がもう一度読まれてダブルクリックに
++    // なった(2026-12-11 の実機で 12 回中 6 回。共有を切ると 0 回)。WM_TIMER は入力の
++    // メッセージより後に来るので、クリックを処理し終えてから当てはめる。
++    KotoriScheduleApplySharedInputMode();
++  }
++
++  void KotoriScheduleApplySharedInputMode() {
++    KotoriCancelApplySharedInputMode();
++    kotori_apply_timer_ =
++        ::SetTimer(nullptr, 0, 0, &TipTextServiceImpl::KotoriApplyTimerProc);
++  }
++
++  void KotoriCancelApplySharedInputMode() {
++    if (kotori_apply_timer_ != 0) {
++      ::KillTimer(nullptr, kotori_apply_timer_);
++      kotori_apply_timer_ = 0;
++    }
++  }
++
++  static void CALLBACK KotoriApplyTimerProc(HWND window, UINT message,
++                                            UINT_PTR id, DWORD time) {
++    ::KillTimer(nullptr, id);
++    TipTextServiceImpl* self = Self();
++    if (self == nullptr || self->kotori_apply_timer_ != id) {
++      return;
++    }
++    self->kotori_apply_timer_ = 0;
++    self->KotoriApplySharedInputMode();
 +  }
 +
 +  // スレッドのオン/オフか変換モードが変わった。利用者が TIP で選んだモードなら全体の値に書き、
@@ -54438,7 +54475,7 @@ index beaef1a55..805343ed8 100644
    HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
      // nullptr document is not an error.
      if (document_mgr != nullptr) {
-@@ -1332,6 +1582,7 @@ class TipTextServiceImpl
+@@ -1332,6 +1612,7 @@ class TipTextServiceImpl
      if (!::IsWindow(task_window_handle_)) {
        return S_FALSE;
      }
@@ -54446,7 +54483,7 @@ index beaef1a55..805343ed8 100644
      ::DestroyWindow(task_window_handle_);
      task_window_handle_ = nullptr;
      return S_OK;
-@@ -1349,6 +1600,10 @@ class TipTextServiceImpl
+@@ -1349,6 +1630,10 @@ class TipTextServiceImpl
          self->OnUpdateUI();
          return 0;
        }
@@ -54457,7 +54494,7 @@ index beaef1a55..805343ed8 100644
      }
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
-@@ -1452,6 +1707,14 @@ class TipTextServiceImpl
+@@ -1452,6 +1737,16 @@ class TipTextServiceImpl
    // Stores the flag passed to ActivateEx.
    DWORD activate_flags_;
  
@@ -54468,11 +54505,13 @@ index beaef1a55..805343ed8 100644
 +  int kotori_restores_since_focus_ = 0;
 +  // Kotori: 共有の値を当てはめている間(その変更通知では書きも戻しもしない)。
 +  bool kotori_applying_shared_mode_ = false;
++  // Asteria: フォーカスの変化の後に共有の値を当てはめるタイマー(スレッドのタイマー。#308)。
++  UINT_PTR kotori_apply_timer_ = 0;
 +
    // Represents the cookie ID for the thread manager.
    DWORD thread_mgr_cookie_;
  
-@@ -1481,6 +1744,8 @@ class TipTextServiceImpl
+@@ -1481,6 +1776,8 @@ class TipTextServiceImpl
    PreservedKeyMap preserved_key_map_;
    std::unique_ptr<TipThreadContext> thread_context_;
    HWND task_window_handle_;
