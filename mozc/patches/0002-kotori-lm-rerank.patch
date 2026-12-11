@@ -21615,7 +21615,7 @@ index 40a10582d..b8e671c01 100644
          "//base:util",
          "//base:vlog",
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..72303c1c3 100644
+index fd03a6c0c..1c407280b 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -44,8 +44,10 @@
@@ -21714,7 +21714,7 @@ index fd03a6c0c..72303c1c3 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -164,12 +227,24 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -164,14 +227,27 @@ bool EngineConverter::Convert(const composer::Composer& composer,
            .SetOptions(std::move(options))
            .Build();
  
@@ -21739,8 +21739,11 @@ index fd03a6c0c..72303c1c3 100644
 +  KotoriPopulateCorrectedAlternatives(conversion_request);
    segment_index_ = 0;
    state_ = CONVERSION;
++  kotori_visible_prediction_ids_.clear();
    // If TalkBack is enabled, the candidate list should be always visible to
-@@ -181,6 +256,85 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+   // propagate the candidate words to TalkBack. Otherwise, the candidate list
+   // is not visible on the first conversion.
+@@ -181,6 +257,85 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
  
@@ -21826,7 +21829,7 @@ index fd03a6c0c..72303c1c3 100644
  bool EngineConverter::GetReadingText(absl::string_view source_text,
                                       std::string* reading) {
    DCHECK(reading);
-@@ -490,6 +644,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+@@ -490,6 +645,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
  bool EngineConverter::Suggest(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -21834,7 +21837,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(CheckState(COMPOSITION | SUGGESTION));
    candidate_list_visible_ = false;
  
-@@ -502,6 +657,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -502,6 +658,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
      return false;
    }
  
@@ -21855,7 +21858,7 @@ index fd03a6c0c..72303c1c3 100644
    // Initialize the conversion request and segments for suggestion.
    ConversionRequest::Options options;
    options.enable_user_history_for_conversion = preferences.use_history;
-@@ -541,10 +710,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -541,10 +711,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    DCHECK(config_);
    const ConversionRequest conversion_request =
        ConversionRequestBuilder()
@@ -21868,7 +21871,7 @@ index fd03a6c0c..72303c1c3 100644
            .SetOptions(std::move(options))
            .Build();
  
-@@ -599,11 +769,154 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -599,11 +770,154 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    segment_index_ = 0;
    state_ = SUGGESTION;
    UpdateCandidateList();
@@ -22024,7 +22027,7 @@ index fd03a6c0c..72303c1c3 100644
  bool EngineConverter::IsEmptySegment(const Segment& segment) const {
    return ((segment.candidates_size() == 0) &&
            (segment.meta_candidates_size() == 0));
-@@ -612,10 +925,14 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
+@@ -612,10 +926,44 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
  bool EngineConverter::Predict(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -22033,13 +22036,43 @@ index fd03a6c0c..72303c1c3 100644
    // DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION));
    DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION | PREDICTION));
    ResetResult();
++  // Asteria: 入力中の窓に続きの予測が出ていれば、Tab はその候補を同じ順で選ぶ(#309)。
++  // 予測を作り直したり、窓に出していなかった候補を混ぜたりしない(docs/adr/0081)。
++  if (CheckState(PREDICTION) && !kotori_visible_prediction_ids_.empty()) {
++    return true;
++  }
++  if (CheckState(SUGGESTION) && KotoriCompletionsOnly() &&
++      KotoriSuggestionVisible() && candidate_list_visible_ &&
++      segments_.conversion_segments_size() == 1 && !composer.Empty() &&
++      composer.GetInputFieldType() != commands::Context::PASSWORD) {
++    commands::CandidateWindow window;
++    FillCandidateWindow(&window);
++    for (const auto& candidate : window.candidate()) {
++      if (!candidate.has_id() || candidate.id() < 0) continue;
++      if (segments_.conversion_segment(0).is_valid_index(candidate.id())) {
++        kotori_visible_prediction_ids_.push_back(candidate.id());
++      }
++    }
++    if (!kotori_visible_prediction_ids_.empty()) {
++      request_type_ = ConversionRequest::PREDICTION;
++      state_ = PREDICTION;
++      segment_index_ = 0;
++      kotori_awaiting_ai_ = false;
++      candidate_list_visible_ = true;
++      UpdateCandidateList();
++      InitializeSelectedCandidateIndices();
++      UpdateSelectedCandidateIndex();
++      return true;
++    }
++  }
++  kotori_visible_prediction_ids_.clear();
 +  // Kotori: 既にAIが評価した本文だけを参照する。途中の単語を通常変換へ
 +  // 先に固定せず、初回Tabは予測用の生成・採点そのものを非同期に待つ。
 +  KotoriPrepareConversionImpl(composer, context, preferences, true, false);
  
    // Initialize the segments and conversion_request for prediction
    ConversionRequest::Options options;
-@@ -624,8 +941,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -624,8 +972,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    DCHECK(config_);
    SetRequestType(ConversionRequest::PREDICTION, options);
    options.use_actual_converter_for_realtime_conversion = true;
@@ -22051,7 +22084,7 @@ index fd03a6c0c..72303c1c3 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -641,11 +961,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -641,11 +992,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
         candidate_list_.size() > 0 && candidate_list_.focused() &&
         candidate_list_.focused_index() == candidate_list_.last_index());
  
@@ -22066,7 +22099,7 @@ index fd03a6c0c..72303c1c3 100644
      if (!result && predict_first) {
        // Returns false if we failed at the first prediction.
        // If predict_expand is true, it means we have prevous_suggestions_.
-@@ -655,9 +976,16 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -655,9 +1007,16 @@ bool EngineConverter::Predict(const composer::Composer& composer,
      }
    } else {
      converter_->PrependCandidates(conversion_request, previous_suggestions_,
@@ -22084,7 +22117,7 @@ index fd03a6c0c..72303c1c3 100644
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -666,6 +994,47 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -666,13 +1025,55 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    return true;
  }
  
@@ -22132,7 +22165,17 @@ index fd03a6c0c..72303c1c3 100644
  void EngineConverter::MaybeExpandPrediction(
      const composer::Composer& composer) {
    DCHECK(CheckState(PREDICTION | CONVERSION));
-@@ -690,7 +1059,27 @@ void EngineConverter::MaybeExpandPrediction(
+ 
+   // Expand the current suggestions and fill with Prediction results.
+-  if (!CheckState(PREDICTION) || IsEmptySegment(previous_suggestions_) ||
+-      !candidate_list_.focused() ||
++  // Asteria: 窓に出ていた予測を選んでいる間は、末尾で広げずに先頭へ戻る(#309)。
++  if (!CheckState(PREDICTION) || !kotori_visible_prediction_ids_.empty() ||
++      IsEmptySegment(previous_suggestions_) || !candidate_list_.focused() ||
+       candidate_list_.focused_index() != candidate_list_.last_index()) {
+     return;
+   }
+@@ -690,7 +1091,27 @@ void EngineConverter::MaybeExpandPrediction(
    UpdateSelectedCandidateIndex();
  }
  
@@ -22160,7 +22203,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -700,6 +1089,7 @@ void EngineConverter::Cancel() {
+@@ -700,6 +1121,7 @@ void EngineConverter::Cancel() {
  }
  
  void EngineConverter::Reset() {
@@ -22168,7 +22211,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
  
    // Even if composition mode, call ResetConversion
-@@ -717,6 +1107,7 @@ void EngineConverter::Reset() {
+@@ -717,6 +1139,7 @@ void EngineConverter::Reset() {
  
  void EngineConverter::Commit(const composer::Composer& composer,
                               const commands::Context& context) {
@@ -22176,7 +22219,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -748,6 +1139,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -748,6 +1171,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
  
  void EngineConverter::CommitContext(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -22184,7 +22227,7 @@ index fd03a6c0c..72303c1c3 100644
    const ConversionRequest conversion_request = ConversionRequestBuilder()
                                                     .SetComposer(composer)
                                                     .SetRequestView(*request_)
-@@ -760,6 +1152,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
+@@ -760,6 +1184,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
  bool EngineConverter::CommitSuggestionInternal(
      const composer::Composer& composer, const commands::Context& context,
      size_t* consumed_key_size) {
@@ -22192,7 +22235,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(consumed_key_size);
    DCHECK(CheckState(SUGGESTION));
    ResetResult();
-@@ -860,6 +1253,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -860,6 +1285,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                                               const commands::Context& context,
                                               size_t segments_to_commit,
                                               size_t* consumed_key_size) {
@@ -22200,7 +22243,7 @@ index fd03a6c0c..72303c1c3 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    DCHECK(segments_.conversion_segments_size() >= segments_to_commit);
    ResetResult();
-@@ -919,14 +1313,19 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -919,14 +1345,19 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
  
  void EngineConverter::CommitPreedit(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -22222,7 +22265,7 @@ index fd03a6c0c..72303c1c3 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +1355,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +1387,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -22230,7 +22273,7 @@ index fd03a6c0c..72303c1c3 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -1095,6 +1495,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1527,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -22238,7 +22281,7 @@ index fd03a6c0c..72303c1c3 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +1513,121 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +1545,121 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -22360,7 +22403,7 @@ index fd03a6c0c..72303c1c3 100644
    SegmentFocus();
  }
  
-@@ -1128,6 +1636,11 @@ void EngineConverter::CandidateNextPage() {
+@@ -1128,6 +1668,11 @@ void EngineConverter::CandidateNextPage() {
    ResetResult();
  
    candidate_list_.MoveNextPage();
@@ -22372,7 +22415,7 @@ index fd03a6c0c..72303c1c3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1138,6 +1651,11 @@ void EngineConverter::CandidatePrev() {
+@@ -1138,6 +1683,11 @@ void EngineConverter::CandidatePrev() {
    ResetResult();
  
    candidate_list_.MovePrev();
@@ -22384,7 +22427,7 @@ index fd03a6c0c..72303c1c3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1148,6 +1666,11 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1148,6 +1698,11 @@ void EngineConverter::CandidatePrevPage() {
    ResetResult();
  
    candidate_list_.MovePrevPage();
@@ -22396,7 +22439,7 @@ index fd03a6c0c..72303c1c3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1261,6 +1784,34 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
+@@ -1261,6 +1816,34 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
    output::FillPreedit(composer, preedit);
  }
  
@@ -22431,7 +22474,7 @@ index fd03a6c0c..72303c1c3 100644
  void EngineConverter::FillOutput(const composer::Composer& composer,
                                   commands::Output* output) const {
    if (!output) {
-@@ -1272,7 +1823,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +1855,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -22440,7 +22483,7 @@ index fd03a6c0c..72303c1c3 100644
      }
    }
  
-@@ -1287,16 +1838,24 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,16 +1870,24 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -22466,7 +22509,7 @@ index fd03a6c0c..72303c1c3 100644
    }
  
    // All candidate words
-@@ -1315,10 +1874,55 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +1906,55 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -22522,7 +22565,7 @@ index fd03a6c0c..72303c1c3 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,6 +1937,10 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +1969,14 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
@@ -22533,7 +22576,11 @@ index fd03a6c0c..72303c1c3 100644
    state_ = COMPOSITION;
    segment_index_ = 0;
    previous_suggestions_.clear();
-@@ -1562,9 +2170,16 @@ void EngineConverter::AppendCandidateList() {
++  kotori_visible_prediction_ids_.clear();
+   candidate_list_visible_ = false;
+   candidate_list_.Clear();
+   selected_candidate_indices_.clear();
+@@ -1562,9 +2203,16 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -22550,7 +22597,23 @@ index fd03a6c0c..72303c1c3 100644
      candidate_list_.AddCandidate(i, get_candidate_dedup_key(c));
      // if candidate has spelling correction attribute,
      // always display the candidate to let user know the
-@@ -1712,6 +2327,26 @@ void EngineConverter::FillCandidateWindow(
+@@ -1621,6 +2269,15 @@ void EngineConverter::AppendCandidateList() {
+ void EngineConverter::UpdateCandidateList() {
+   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
+   candidate_list_.Clear();
++  // Asteria: Tab で選び始めた予測は、窓に出ていた候補だけを出ていた順に並べる(#309)。
++  if (CheckState(PREDICTION) && !kotori_visible_prediction_ids_.empty()) {
++    const Segment& segment = segments_.conversion_segment(segment_index_);
++    for (int id : kotori_visible_prediction_ids_) {
++      candidate_list_.AddCandidate(id, segment.candidate(id).value);
++    }
++    candidate_list_.set_focused(true);
++    return;
++  }
+   AppendCandidateList();
+ }
+ 
+@@ -1712,6 +2369,26 @@ void EngineConverter::FillCandidateWindow(
    output::FillCandidateWindow(segment, candidate_list_, position,
                                candidate_window);
  
@@ -22577,7 +22640,7 @@ index fd03a6c0c..72303c1c3 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1823,12 +2458,18 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1823,12 +2500,18 @@ void EngineConverter::FillIncognitoCandidateWords(
  void EngineConverter::SetRequest(
      std::shared_ptr<const commands::Request> request) {
    DCHECK(request);
@@ -22596,7 +22659,7 @@ index fd03a6c0c..72303c1c3 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +2477,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +2519,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -22605,7 +22668,7 @@ index fd03a6c0c..72303c1c3 100644
    if (context.has_revision()) {
      revision_changed = (context.revision() != client_revision_);
 diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
-index 6d061cfca..13ee7396b 100644
+index 6d061cfca..ee9b0a239 100644
 --- a/src/engine/engine_converter.h
 +++ b/src/engine/engine_converter.h
 @@ -32,6 +32,7 @@
@@ -22702,7 +22765,7 @@ index 6d061cfca..13ee7396b 100644
  
    // Returns the length of committed candidate's key in characters.
    // True is returned if the selected candidate is successfully committed.
-@@ -424,6 +469,21 @@ class EngineConverter : public EngineConverterInterface {
+@@ -424,6 +469,23 @@ class EngineConverter : public EngineConverterInterface {
    int32_t client_revision_;
  
    bool candidate_list_visible_;
@@ -22713,6 +22776,8 @@ index 6d061cfca..13ee7396b 100644
 +                                 absl::string_view key) const;
 +  void KotoriUpdateSuggestionVisibility();
 +  bool kotori_suggestion_hidden_ = false;
++  // Asteria: Tab を押したときに入力中の窓に出ていた候補の番号(並び順のまま。飛び飛びになる)(#309)。
++  std::vector<int> kotori_visible_prediction_ids_;
 +  // Asteria: 変換の後に文節の区切りを変えたか(正答率では「外れ」に数える)。
 +  bool kotori_resized_ = false;
 +  std::optional<Segments> kotori_prepared_conversion_;
@@ -22784,7 +22849,7 @@ index f8e3b43ec..7be651ec3 100644
    virtual void Reset() = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..08dcb5365 100644
+index 808058c64..a37c0c338 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -111,6 +111,9 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
@@ -22852,7 +22917,7 @@ index 808058c64..08dcb5365 100644
  TEST_F(EngineConverterTest, AppendCandidateListForRequestTypes) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3970,6 +4014,389 @@ TEST_F(EngineConverterTest, PredictWithContext) {
+@@ -3970,6 +4014,475 @@ TEST_F(EngineConverterTest, PredictWithContext) {
    EXPECT_TRUE(converter.Predict(*composer_, context));
  }
  
@@ -22987,6 +23052,92 @@ index 808058c64..08dcb5365 100644
 +  converter.FillOutput(*composer_, &output);
 +  ASSERT_EQ(output.preedit().segment_size(), 1);
 +  EXPECT_EQ(output.preedit().segment(0).value(), "今日は");
++}
++
++// Asteria: Tab で選ぶ候補は、入力中の窓に出ていた候補と同じものが同じ順に並ぶ(#309)。
++TEST_F(EngineConverterTest, KotoriTabPreservesVisibleCompletionIdsAndOrder) {
++  config_->set_kotori_suggest_completions_only(true);
++  config_->set_kotori_lm_enabled(true);
++  config_->set_use_history_suggest(true);
++  config_->set_use_dictionary_suggest(true);
++  config_->set_suggestions_size(3);
++  auto mock = std::make_shared<MockConverter>();
++  EngineConverter converter(mock, request_, config_);
++  Segments suggestion;
++  Segment* segment = suggestion.add_segment();
++  segment->set_key("かんれん");
++  auto add = [&](absl::string_view key, absl::string_view value,
++                 uint32_t attributes) {
++    auto* c = segment->add_candidate();
++    c->key = c->content_key = std::string(key);
++    c->value = c->content_value = std::string(value);
++    c->attributes = attributes;
++  };
++  add("かんれん", "関連", 0);
++  add("かんれんじょうほうをひろく", "関連情報を広く", 0);
++  add("かんれん", "かんれん", 0);
++  add("かんれんじょうほうを", "関連情報を",
++      converter::Attribute::USER_HISTORY_PREDICTION);
++  add("かんれんする", "関連する", 0);
++  add("かんれんせい", "関連性", 0);  // beyond display limit
++  suggestion.set_kotori_ai_status(Segments::KotoriAiStatus::kPending);
++  composer_->InsertCharacterPreedit("かんれん");
++  EXPECT_CALL(*mock, StartPrediction(_, _))
++      .WillOnce(DoAll(SetArgPointee<1>(suggestion), Return(true)));
++  EXPECT_CALL(*mock, StartConversion(_, _)).Times(0);
++  EXPECT_CALL(*mock, StartPredictionWithPreviousSuggestion(_, _, _)).Times(0);
++  EXPECT_CALL(*mock, PrependCandidates(_, _, _)).Times(0);
++  ASSERT_TRUE(converter.Suggest(*composer_, commands::Context()));
++  ASSERT_TRUE(converter.KotoriIsAwaitingAi());
++  const std::vector<std::string> values{
++      "関連情報を広く", "関連情報を", "関連する"};
++  const std::vector<int> ids{1, 3, 4};
++  auto check = [&](const EngineConverter& conv, int focused) {
++    commands::Output output;
++    conv.FillOutput(*composer_, &output);
++    ASSERT_TRUE(output.has_candidate_window());
++    const auto& window = output.candidate_window();
++    ASSERT_EQ(window.candidate_size(), 3);
++    for (int i = 0; i < 3; ++i) {
++      EXPECT_EQ(window.candidate(i).value(), values[i]);
++      EXPECT_EQ(window.candidate(i).id(), ids[i]);
++    }
++    if (focused < 0) {
++      EXPECT_FALSE(window.has_focused_index());
++    } else {
++      ASSERT_TRUE(window.has_focused_index());
++      EXPECT_EQ(window.focused_index(), focused);
++      ASSERT_EQ(output.preedit().segment_size(), 1);
++      EXPECT_EQ(output.preedit().segment(0).value(), values[focused]);
++    }
++  };
++  check(converter, -1);
++  ASSERT_TRUE(converter.Predict(*composer_));
++  EXPECT_FALSE(converter.KotoriIsAwaitingAi());
++  check(converter, 0);
++  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 3)).Times(2)
++      .WillRepeatedly(Return(true));
++  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 4)).Times(2)
++      .WillRepeatedly(Return(true));
++  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
++  converter.CandidateNext(*composer_);
++  check(converter, 1);
++  converter.CandidateNext(*composer_);
++  check(converter, 2);
++  converter.CandidateNext(*composer_);  // wrap without expanding
++  check(converter, 0);
++  converter.CandidatePrev();
++  check(converter, 2);
++  converter.CandidatePrev();
++  check(converter, 1);
++  std::unique_ptr<EngineConverter> clone(converter.Clone());
++  check(*clone, 1);
++  EXPECT_CALL(*mock, CommitSegmentValue(_, 0, 3)).WillOnce(Return(true));
++  converter.Commit(*composer_, commands::Context());
++  commands::Output output;
++  converter.FillOutput(*composer_, &output);
++  ASSERT_TRUE(output.has_result());
++  EXPECT_EQ(output.result().value(), values[1]);
 +}
 +
 +// 打ち間違いを補正した結果(読みが打った読みと違う)も出し、Enter でそのまま確定する。
@@ -23242,7 +23393,7 @@ index 808058c64..08dcb5365 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5249,199 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5335,199 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
