@@ -49,10 +49,10 @@ WIDE = FAST + [
     "eval/sets/asteria-typo.json",
     "eval/sets/asteria-typo-keys-20261026.json",
     "eval/sets/asteria-regression-golden.json",
-    "filler:kotori-daily",
+    "filler:asteria-daily",
     "filler:asteria-short-dev-20261022",
-    "filler:kotori-notation",
-    "filler:kotori-homophone",
+    "filler:asteria-notation",
+    "filler:asteria-homophone",
 ]
 TIME_RE = re.compile(r"\[time\].*?load=(\d+)ms .*?total=(\d+)ms")
 
