@@ -207,6 +207,11 @@ def main():
             send("SEND_KEY\tESC")
         p.stdin.close()
         p.wait(timeout=60)
+        # 一時的なプロファイルは消えるので、AI の状態(使った機器・モデル・計算の時間)を結果の隣に残す。
+        status = Path(profile) / "session" / "kotori_ai_status.txt"
+        if status.is_file():
+            Path(args.out + ".ai_status.txt").write_text(
+                status.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
         if args.timeline:
             stderr.close()
             timeline = stderr_path.read_text(encoding="utf-8", errors="replace")
