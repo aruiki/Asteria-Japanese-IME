@@ -7,6 +7,9 @@ name_lexicon.tsv を作って置く(カード 99、docs/verification/new-words-u
   珍しい語として低い順位で入れ、普段の変換を邪魔しない。
 - 出力は Mozc の辞書(--define=asteria_name_lexicon=true)と、AI のエンジンの辞書(asteria-dictc)の両方が読む形式
   「読み<TAB>左ID<TAB>右ID<TAB>コスト<TAB>表記」。
+- 公開辞書に正しい読みで入っていない語は、手で足す一覧 <Mozc>/src/data/kotori/name_additions.tsv(パッチで入る)
+  から加える(#295)。品詞とコストは公開辞書の語と同じ。Mozc の辞書にすでにある組は入れない。
+  AI もこの一覧を読み、この語を別の語に変えない(rewriter/lm_rewriter.cc)。
 
 使い方: python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src <Mozc>/src --out <出力先>... [--cache <取得済みの .bz2>]
 短文の語彙を先に <Mozc>/src/data/kotori/short_lexicon.tsv へ置いておく。
@@ -27,8 +30,22 @@ COST_OFFSET = 1000
 MAX_READING = 40
 
 
-def build(ut_lines, mozc_lines, short_lines):
-    """mozcdic-ut の行から、Mozc にない組だけを TSV の行にする(順序は入力のまま、重複は先を残す)。"""
+def read_additions(lines):
+    """手で足す一覧(読み<TAB>表記<TAB>出どころ)を、mozcdic-ut と同じ形の行にする。# で始まる行と空行は飛ばす。"""
+    out = []
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        p = line.split("\t")
+        if len(p) < 2 or not p[0] or not p[1]:
+            raise ValueError(f"name_additions.tsv の {n} 行目の形が違う: {line!r}")
+        out.append(f"{p[0]}\t0000\t0000\t0\t{p[1]}")
+    return out
+
+
+def build(ut_lines, mozc_lines, short_lines, additions=()):
+    """mozcdic-ut の行から、Mozc にない組だけを TSV の行にする(順序は入力のまま、重複は先を残す)。
+    手で足す語(additions)は最後に加える。"""
     known, costs = set(), []
     for line in mozc_lines:
         r, lid, _rid, cost, s = line.split("\t")[:5]
@@ -41,7 +58,7 @@ def build(ut_lines, mozc_lines, short_lines):
             known.add((p[0], p[4]))
     cost = int(statistics.median(costs)) + COST_OFFSET
     out, seen = [], set()
-    for line in ut_lines:
+    for line in list(ut_lines) + list(additions):
         p = line.split("\t")
         if len(p) < 5:
             continue
@@ -75,13 +92,18 @@ def main():
     mozc_lines = []
     for f in sorted((args.mozc_src / "data/dictionary_oss").glob("dictionary0*.txt")):
         mozc_lines += f.read_text(encoding="utf-8").splitlines()
-    rows, cost = build(fetch(args.cache), mozc_lines, short.read_text(encoding="utf-8").splitlines())
+    additions_file = args.mozc_src / "data/kotori/name_additions.tsv"
+    if not additions_file.is_file():
+        sys.exit(f"{additions_file} がない(パッチを当てた Mozc を指す)")
+    additions = read_additions(additions_file.read_text(encoding="utf-8").splitlines())
+    rows, cost = build(fetch(args.cache), mozc_lines, short.read_text(encoding="utf-8").splitlines(),
+                       additions)
     text = "\n".join(rows) + "\n"
     for out in args.out:
         out.mkdir(parents=True, exist_ok=True)
         (out / "name_lexicon.tsv").write_text(text, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    print(f"name_lexicon.tsv {len(rows)} 語、コスト {cost}、SHA-256 {digest}")
+    print(f"name_lexicon.tsv {len(rows)} 語(手で足す語 {len(additions)})、コスト {cost}、SHA-256 {digest}")
 
 
 if __name__ == "__main__":

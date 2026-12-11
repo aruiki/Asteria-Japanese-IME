@@ -1,6 +1,6 @@
 import unittest
 
-from stage_ut_lexicon import COST_OFFSET, POS_ID, build
+from stage_ut_lexicon import COST_OFFSET, POS_ID, build, read_additions
 
 
 class BuildTest(unittest.TestCase):
@@ -20,6 +20,18 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(rows, [f"きんむぎ\t{POS_ID}\t{POS_ID}\t{cost}\t金麦",
                                 f"ばにつぁ\t{POS_ID}\t{POS_ID}\t{cost}\tバニツァ"])
 
+
+    def test_appends_hand_additions_after_ut_without_duplicates(self):
+        mozc = [f"とうきょう\t{POS_ID}\t{POS_ID}\t5000\t東京"]
+        additions = read_additions(["# 説明", "", "あおにしき\t安青錦\t#295", "とうきょう\t東京\tMozc にある",
+                                    "きんむぎ\t金麦\tUT にもある"])
+        rows, cost = build(["きんむぎ\t0000\t0000\t8000\t金麦"], mozc, [], additions)
+        self.assertEqual(rows, [f"きんむぎ\t{POS_ID}\t{POS_ID}\t{cost}\t金麦",
+                                f"あおにしき\t{POS_ID}\t{POS_ID}\t{cost}\t安青錦"])
+
+    def test_rejects_malformed_addition(self):
+        with self.assertRaises(ValueError):
+            read_additions(["あおにしき"])
 
 if __name__ == "__main__":
     unittest.main()
