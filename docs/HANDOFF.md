@@ -1,3 +1,40 @@
+# 現在の引き継ぎ(2026-12-11、#308 を直した・ノートでの作業)
+
+## ノートの PC で作業を始めるとき(Claude Code がここから読む)
+
+利用者は 2026-12-11、ノートの PC の環境でデバッグしたいと言った。**何をデバッグするかはまだ聞いていないので、最初に利用者に聞く**
+(GPU のない環境の Low の動き、#308・#309 がノートでも起きるか、など)。
+
+- ノートには Mozc のビルド環境(`D:\dev\mz` の third_party にある LLVM・MSYS2・Qt)がない。ノートでは**再現と観察**をし、
+  直したものはデスクトップ(`D:\dev\mz-*` の作業ツリー、`setup_mozc_tree.ps1`)でビルドする、と分けるのが早い。
+  ノートでビルドまでしたいと言われたら、`docs/DEVELOPMENT.md` の 1 章で環境を作る(初回 70 分ほど)。
+- 入っている版を確かめる: `Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | ? DisplayName -match Asteria`。
+  公開中の最新は v5.9.0(5.9.6564.100)。#308 を直した手元の版 5.9.6565.100 はデスクトップの
+  `D:\dev\bins\Asteria64-local-20261211-308.msi`(1.6 GB。ノートで要るなら USB などで写す)。
+- 見るファイル: `%USERPROFILE%\AppData\LocalLow\Asteria\`(設定 `config1.db`、AI の状態 `kotori_ai_status.txt`、
+  `asteria_usage.txt`、落ちたときの `crash\`)。設定や学習を変える試験の前は、このフォルダの `.db .txt .tsv .ini` を控えて、
+  終わったら戻す(`mozc/tools/live_conversion_check.py` のやり方)。
+- 実機の試験の道具は `eval/imebench/*.cs`。Windows に入っている `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
+  でコンパイルでき、ほかに何も入れなくてよい。Asteria の TSF の番号は CLSID `2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591`、
+  プロファイル `455A87E7-275F-4582-92CB-6600917A436D`(比べるときの Microsoft IME は `03B5835F-F03C-411B-9CE2-AA23E1171E36` /
+  `A76C93D9-5523-4E90-AAFA-4DB112F9AC76`)。マウスとキーを実際に動かすので、走らせる前に利用者に一言伝える。
+
+## #308(アプリに戻ったときのクリックがダブルクリックになる)を直した(PR #310、main に入った・未リリース)
+
+入力モードの共有(カード 84、既定でオン)が、フォーカスが戻った瞬間に compartment と IMM の状態を書いていた。クリックで
+アプリを前に出すときは Windows がその「押す」を処理している最中なので、同じ「押す」がもう一度読まれ `WM_LBUTTONDBLCLK` に
+なっていた。当てはめを 0 ms のスレッドのタイマーに遅らせた。デスクトップの実機で、直す前は共有オン 6/12・オフ 0/12、
+直した後は共有オン 0/12(`eval/imebench/DblClickProbe.cs`)。共有は `eval/imebench/ShareProbe.cs` で 16/16。
+
+残っていること:
+
+- #309(Tab で表示中の予測候補が作り直されて入れ替わる)は未着手。報告者が原因の見立て(`EngineConverter::Predict()` の
+  SUGGESTION → PREDICTION)と修正のパッチを添えている。中身を確かめて取り込む。
+- #308・#309 の報告者への返事は、リリースのときに文面を利用者に見せてから送る。
+- 下の v5.9.0 の「残っていること」(#295 など)もそのまま。
+
+---
+
 # 現在の引き継ぎ(2026-12-09、v5.9.0: 誤変換をまとめて直した)
 
 v5.9.0 を出した([カード 99](tasks/done/99-dict-ai-batch.md)、[出す前の確認](verification/release-v590-20261209.md))。
