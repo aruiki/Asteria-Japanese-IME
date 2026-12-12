@@ -173,10 +173,10 @@ index 20c649de6..b04a0e9bf 100644
      L"Software\\Policies\\Kotori Project\\Kotori\\Preferences";
 diff --git a/src/base/kotori_diagnostics.cc b/src/base/kotori_diagnostics.cc
 new file mode 100644
-index 000000000..69fffd532
+index 000000000..04a50b3b1
 --- /dev/null
 +++ b/src/base/kotori_diagnostics.cc
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,210 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "base/kotori_diagnostics.h"
@@ -209,8 +209,11 @@ index 000000000..69fffd532
 +
 +// kotori_ai_status.txt のうち、診断情報に出してよいキー(rewriter/lm_rewriter.cc の WriteStatus)。
 +// どれも状態・GPU の名前・モデルのファイル名で、入力した文字は入らない。
-+constexpr absl::string_view kStatusKeys[] = {"state", "device", "zenz", "llm",
-+                                             "message"};
++// Asteria: conversion・conversion_skip・conversion_last_skip は、変換で AI の結果を使えたかの回数と、
++// 使えなかった最後の 1 件の時刻・理由・時間(2026-12-12)。これも入力した文字は入らない。
++constexpr absl::string_view kStatusKeys[] = {
++    "state", "device", "zenz", "llm", "message",
++    "conversion", "conversion_skip", "conversion_last_skip"};
 +// 異常終了の記録のうち、出してよいキー(下の WriteCrashLog が書くもの)。
 +constexpr absl::string_view kCrashKeys[] = {"time",   "version", "kind",
 +                                            "code",   "module",  "offset",
@@ -447,10 +450,10 @@ index 000000000..f11d94e16
 +#endif  // MOZC_BASE_KOTORI_DIAGNOSTICS_H_
 diff --git a/src/base/kotori_diagnostics_test.cc b/src/base/kotori_diagnostics_test.cc
 new file mode 100644
-index 000000000..3bcfec328
+index 000000000..04b7eb9b3
 --- /dev/null
 +++ b/src/base/kotori_diagnostics_test.cc
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,129 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "base/kotori_diagnostics.h"
@@ -509,6 +512,19 @@ index 000000000..3bcfec328
 +  EXPECT_NE(out.find("code=0xC0000005\n"), std::string::npos);
 +  EXPECT_NE(out.find("frame=mozc_server.exe+0x10\n"), std::string::npos);
 +  EXPECT_NE(out.find("[異常終了の記録] 1 件"), std::string::npos);
++}
++
++// Asteria: 変換で AI の結果を使えなかった理由の行も出す(2026-12-12)。
++TEST(KotoriDiagnosticsTest, KeepsConversionOutcome) {
++  DiagnosticsInput in = Sample();
++  in.ai_status_file +=
++      "conversion=ai:10 learned:0 skip:1\nconversion_skip=busy:1\n"
++      "conversion_last_skip=2026-12-12 10:05:12 busy 301ms\n";
++  const std::string out = FormatDiagnostics(in);
++  EXPECT_NE(out.find("conversion=ai:10 learned:0 skip:1\n"), std::string::npos);
++  EXPECT_NE(out.find("conversion_skip=busy:1\n"), std::string::npos);
++  EXPECT_NE(out.find("conversion_last_skip=2026-12-12 10:05:12 busy 301ms\n"),
++            std::string::npos);
 +}
 +
 +// モデルのパスはユーザー名を含むので、指定の有無だけを出す。
@@ -32849,10 +32865,10 @@ index 000000000..fa7ea72c6
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..bc0cf0647
+index 000000000..10bae9af4
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,205 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33011,7 +33027,7 @@ index 000000000..bc0cf0647
 +
 +std::optional<std::vector<AsteriaEngineClient::Choice>> AsteriaEngineClient::Choose(
 +    const std::string& keys, const std::string& reading, const std::string& left,
-+    const std::vector<Sentence>& extras, uint32_t timeout_ms, int* ai) const {
++    const std::vector<Sentence>& extras, uint32_t timeout_ms, int* ai, int* rc_out) const {
 +  // 打ったキーは 1 文字ずつ渡す(時刻はまだ取っていないので 0。段 2c で入れる)。
 +  std::vector<std::string> key_text;
 +  key_text.reserve(keys.size());
@@ -33033,6 +33049,7 @@ index 000000000..bc0cf0647
 +  const int rc = api_->choose(static_cast<AsteriaEngine*>(engine_), key_list.data(),
 +                              key_list.size(), reading.c_str(), left.c_str(), nullptr,
 +                              sentences.data(), sentences.size(), timeout_ms, &result);
++  if (rc_out != nullptr) *rc_out = rc;
 +  if (rc != ASTERIA_ENGINE_OK || result == nullptr) {
 +    if (Debug()) std::fprintf(stderr, "[asteria-engine] choose rc=%d\n", rc);
 +    return std::nullopt;
@@ -33059,10 +33076,10 @@ index 000000000..bc0cf0647
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..af0a2f59d
+index 000000000..6e5c53a80
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,84 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33126,10 +33143,13 @@ index 000000000..af0a2f59d
 +
 +  // 文を選ぶ。keys は打ったキー(1 文字ずつ渡す)。失敗・時間切れは nullopt(呼んだ側は C++ の採点に戻る)。
 +  // ai には ASTERIA_ENGINE_AI_* を入れる。
++  // Asteria: rc には DLL の戻り値(ASTERIA_ENGINE_OK・ASTERIA_ENGINE_TIMEOUT など)を入れる(変換で AI を
++  // 使えなかった理由を状態ファイルに残すため。2026-12-12)。
 +  std::optional<std::vector<Choice>> Choose(const std::string& keys, const std::string& reading,
 +                                            const std::string& left,
 +                                            const std::vector<Sentence>& extras,
-+                                            uint32_t timeout_ms, int* ai) const;
++                                            uint32_t timeout_ms, int* ai,
++                                            int* rc = nullptr) const;
 +
 +  AsteriaEngineClient(const AsteriaEngineClient&) = delete;
 +  AsteriaEngineClient& operator=(const AsteriaEngineClient&) = delete;
@@ -39191,10 +39211,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..5d10c5e38
+index 000000000..08100a749
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5829 @@
+@@ -0,0 +1,5952 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -39266,6 +39286,52 @@ index 000000000..5d10c5e38
 +namespace {
 +
 +#include "rewriter/kotori_name_additions.inc"
++
++// Asteria: 変換(Space など)で AI の結果を使えなかった理由(2026-12-12、利用者の「一回目だけ 制度 になった」)。
++// 変換の要求は 1 つのスレッドで CheckResizeSegmentsRequest から SelectSentence まで進むので、理由は
++// このスレッドだけの変数に置き、ConversionOutcomeScope が終わるときに数える。裏の計算(先回り・予測)の
++// スレッドでは数えない。
++thread_local bool t_conversion_tracking = false;
++thread_local const char* t_conversion_reason = nullptr;
++
++// AI を使えなかった理由を置く。最初に置いた理由を残す(後の理由は、最初の失敗から続いて起きたもの)。
++void NoteConversionSkip(const char* reason) {
++  if (t_conversion_tracking && t_conversion_reason == nullptr) t_conversion_reason = reason;
++}
++
++// AI の結果を使えた。エンジンが失敗して C++ の採点で選べたときも含む。エンジンが AI なしの順を返した
++// ときは使えたことにしない。
++void NoteConversionUsed() {
++  if (!t_conversion_tracking) return;
++  if (t_conversion_reason != nullptr && absl::string_view(t_conversion_reason) == "no_ai") return;
++  t_conversion_reason = "ai";
++}
++
++class ConversionOutcomeScope {
++ public:
++  ConversionOutcomeScope(const LmRewriter* rewriter, bool enabled)
++      : rewriter_(enabled ? rewriter : nullptr), start_(std::chrono::steady_clock::now()) {
++    if (rewriter_ == nullptr) return;
++    t_conversion_tracking = true;
++    t_conversion_reason = nullptr;
++  }
++  ~ConversionOutcomeScope() {
++    if (rewriter_ == nullptr) return;
++    const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                           std::chrono::steady_clock::now() - start_)
++                           .count();
++    rewriter_->RecordConversionOutcome(
++        t_conversion_reason != nullptr ? t_conversion_reason : "other", ms);
++    t_conversion_tracking = false;
++    t_conversion_reason = nullptr;
++  }
++  ConversionOutcomeScope(const ConversionOutcomeScope&) = delete;
++  ConversionOutcomeScope& operator=(const ConversionOutcomeScope&) = delete;
++
++ private:
++  const LmRewriter* rewriter_;
++  std::chrono::steady_clock::time_point start_;
++};
 +
 +// Asteria: 手で足した固有名詞(data/kotori/name_additions.tsv、#295)の(読み, 表記)。
 +// AI のモデルが知らない新しい名前(安青錦など)は、辞書の 1 番目にあっても AI が別の語に変えてしまう。
@@ -41260,6 +41326,7 @@ index 000000000..5d10c5e38
 +  if (!missing_models_.empty()) line("missing", absl::StrJoin(missing_models_, ","));
 +  // Kotori: 状態と計算量のみ。入力文・読み・文脈は記録しない。
 +  line("stats", ZenzScorer::Stats());
++  absl::StrAppend(&text, ConversionOutcomeText());
 +#ifdef _WIN32
 +  line("pid", std::to_string(::GetCurrentProcessId()));
 +  FILETIME created, exited, kernel, user;
@@ -41271,6 +41338,51 @@ index 000000000..5d10c5e38
 +    line("process_started", std::to_string(ticks));
 +  }
 +#endif
++  return text;
++}
++
++void LmRewriter::RecordConversionOutcome(const char* reason, int64_t elapsed_ms) const {
++  const absl::string_view r(reason);
++  std::lock_guard<std::mutex> lock(outcome_mu_);
++  if (r == "ai") {
++    ++conversion_ai_;
++    return;
++  }
++  if (r == "learned") {
++    ++conversion_learned_;
++    return;
++  }
++  ++conversion_skips_[std::string(r)];
++  // ユーザー辞書の語・打ち間違いの補正・手で足した名前を守ったときは、わざと AI に変えさせなかったので、
++  // 「最後に使えなかった 1 件」にはしない(本当に間に合わなかった 1 件を上書きしない)。
++  if (r == "user_dict" || r == "typo_kept" || r == "name_kept") return;
++  // 時刻はこの PC の時計の時刻(異常終了の記録と同じ。absl の地域の時刻は Windows では UTC になった)。
++#ifdef _WIN32
++  SYSTEMTIME t;
++  ::GetLocalTime(&t);
++  char now[32];
++  std::snprintf(now, sizeof(now), "%04u-%02u-%02u %02u:%02u:%02u", t.wYear, t.wMonth, t.wDay,
++                t.wHour, t.wMinute, t.wSecond);
++#else
++  const std::string now =
++      absl::FormatTime("%Y-%m-%d %H:%M:%S", absl::Now(), absl::LocalTimeZone());
++#endif
++  conversion_last_skip_ = absl::StrCat(now, " ", r, " ", elapsed_ms, "ms");
++}
++
++std::string LmRewriter::ConversionOutcomeText() const {
++  std::lock_guard<std::mutex> lock(outcome_mu_);
++  int64_t skips = 0;
++  for (const auto& [reason, count] : conversion_skips_) skips += count;
++  std::string text = absl::StrCat("conversion=ai:", conversion_ai_, " learned:", conversion_learned_,
++                                  " skip:", skips, "\n");
++  if (!conversion_skips_.empty()) {
++    absl::StrAppend(&text, "conversion_skip=",
++                    absl::StrJoin(conversion_skips_, " ", absl::PairFormatter(":")), "\n");
++  }
++  if (!conversion_last_skip_.empty()) {
++    absl::StrAppend(&text, "conversion_last_skip=", conversion_last_skip_, "\n");
++  }
 +  return text;
 +}
 +
@@ -41945,9 +42057,16 @@ index 000000000..5d10c5e38
 +      request.options().skip_slow_rewriters) {
 +    return std::nullopt;
 +  }
++  // Asteria: 変換で AI の結果を使えたか、使えなかった理由を数える。入力中の取り直し(preview)と、
++  // 文節を切り直した後の変換(文全体の候補がない)は数えない。
++  ConversionOutcomeScope outcome_scope(
++      this, !request.options().kotori_preview && !segments.kotori_sentences().empty());
 +  // Kotori: 先回りのメモを読む前にも保護する。読みを補った候補を、
 +  // キャッシュにある字面優先の生成へ戻さない。
-+  if (kotori_internal::HasTypingCorrectedTop(segments)) return std::nullopt;
++  if (kotori_internal::HasTypingCorrectedTop(segments)) {
++    NoteConversionSkip("typo_kept");
++    return std::nullopt;
++  }
 +  const std::vector<converter::Candidate>& sentences =
 +      segments.kotori_sentences();
 +  if (Env("KOTORI_LM_DEBUG") != nullptr) {
@@ -41966,6 +42085,7 @@ index 000000000..5d10c5e38
 +      if (Env("KOTORI_LM_DEBUG") != nullptr) {
 +        std::fprintf(stderr, "[context_history] exact %s\n", absl::StrJoin(exact->values, "").c_str());
 +      }
++      NoteConversionSkip("learned");
 +      Best best{exact_reading, exact_context, exact->keys, exact->values};
 +      // AI の結果と同じ道筋(覚えておいた結果を、文節を切り直した後の変換で当てはめる)で出す。
 +      StoreMemo(MemoKey(request.config(), exact_reading, exact_context), best, false, [] { return false; });
@@ -41982,7 +42102,10 @@ index 000000000..5d10c5e38
 +  const std::string context = HistoryContext(request, segments);
 +  const std::string key = reading + "\t" + context;
 +  if (!request.options().kotori_preview && !HasGpu() &&
-+      Util::CharsLen(reading) > kMaxCpuChars) return std::nullopt;
++      Util::CharsLen(reading) > kMaxCpuChars) {
++    NoteConversionSkip("cpu_long");
++    return std::nullopt;
++  }
 +  // Kotori: 入力中の候補に出した結果(または、前に同じ読みで選んだ結果)があれば、それを使う
 +  // (表示と Space の結果をそろえ、裏の計算を止めない。docs/adr/0039)。
 +  const std::string memo_key = MemoKey(request.config(), reading, context);
@@ -41992,7 +42115,8 @@ index 000000000..5d10c5e38
 +      std::lock_guard<std::mutex> jl(job_mu_);
 +      last_converted_key_ = key;
 +    }
-+    if (!*memo) return std::nullopt;
++    if (!*memo) return std::nullopt;  // 失敗の印は取り直しの間だけ使う(Space では計算し直す)
++    NoteConversionUsed();
 +    return ResizeFor(**memo, segments);
 +  }
 +  if (preview) {
@@ -42050,6 +42174,7 @@ index 000000000..5d10c5e38
 +  }
 +  const std::optional<ResizeSegmentsRequest> resize =
 +      SelectSentence(request, segments, reading, LlmHistoryContext(request, segments), key);
++  if (const auto stored = FindMemo(memo_key, request); stored && *stored) NoteConversionUsed();
 +  // Kotori: モデルの準備中・ロック待ち・時間切れは結果ではない。
 +  // 失敗を保存すると、同じ読みの取り直しでも永久に再評価できなくなる。
 +  return resize;
@@ -42114,6 +42239,7 @@ index 000000000..5d10c5e38
 +    }
 +  }
 +  if (!TryLockForRequest(wait_ms)) {
++    NoteConversionSkip(loading_.load() ? "loading" : "busy");
 +    if (retry) *retry = true;
 +    return std::nullopt;
 +  }
@@ -42161,7 +42287,10 @@ index 000000000..5d10c5e38
 +                 reading.c_str(), background ? 1 : 0, scorer != nullptr ? 1 : 0, llm != nullptr ? 1 : 0);
 +  }
 +  if (scorer == nullptr ||
-+      (!HasGpu() && Util::CharsLen(reading) > kMaxCpuChars)) return std::nullopt;
++      (!HasGpu() && Util::CharsLen(reading) > kMaxCpuChars)) {
++    NoteConversionSkip(scorer == nullptr ? "no_model" : "cpu_long");
++    return std::nullopt;
++  }
 +  const auto t_load = std::chrono::steady_clock::now();
 +  const auto correction_models = background && identify_correction_models_
 +      ? BindCorrectionModels(scorer, llm) : nullptr;
@@ -42832,9 +42961,11 @@ index 000000000..5d10c5e38
 +      break;
 +    case AsteriaEngineClient::State::kLoading:
 +      // 読み込みの途中は C++ のモデルを読まない(2 重に読むと GPU のメモリと時間を使う)。取り直しを待つ。
++      NoteConversionSkip("loading");
 +      if (retry) *retry = true;
 +      return std::optional<ResizeSegmentsRequest>(std::nullopt);
 +    case AsteriaEngineClient::State::kFailed:
++      NoteConversionSkip("engine_failed");
 +      return std::nullopt;
 +  }
 +  // 思考時間(設定画面のつまみ)。値を置くだけなので毎回渡す。
@@ -42859,6 +42990,7 @@ index 000000000..5d10c5e38
 +  // ユーザー辞書の語・Mozc の打ち間違いの補正が 1 位なら変えない(C++ の経路と同じ。docs/adr/0027)。
 +  if (first != nullptr && (first->attributes & (converter::Attribute::USER_DICTIONARY |
 +                                                converter::Attribute::TYPING_CORRECTION))) {
++    NoteConversionSkip("user_dict");
 +    return std::optional<ResizeSegmentsRequest>(std::nullopt);
 +  }
 +  // Asteria: AI を使わない軽い打ち間違いの補正(CPU だけ。docs/adr/0089)は、エンジンの結果を使わないので、
@@ -42886,6 +43018,7 @@ index 000000000..5d10c5e38
 +    ~StopOnExit() { stop->store(true); }
 +  } stop_on_exit{&typo_stop};
 +  int ai = -1;
++  int rc = ASTERIA_ENGINE_OK;
 +  const auto t0 = std::chrono::steady_clock::now();
 +  std::optional<std::vector<AsteriaEngineClient::Choice>> choices;
 +  // 打ったキーは、このスレッドで取り出しておく。先回りの変換(裏)では、キーはこのスレッドだけの
@@ -42901,7 +43034,7 @@ index 000000000..5d10c5e38
 +    std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
 +        std::async(std::launch::async, [&] {
 +          return engine->Choose(typed_keys, reading, llm_context, extras,
-+                                static_cast<uint32_t>(BudgetMs()), &ai);
++                                static_cast<uint32_t>(BudgetMs()), &ai, &rc);
 +        });
 +    bool stopped = false;
 +    while (pending.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
@@ -42918,7 +43051,7 @@ index 000000000..5d10c5e38
 +    }
 +  } else {
 +    choices = engine->Choose(typed_keys, reading, llm_context, extras,
-+                             static_cast<uint32_t>(BudgetMs()), &ai);
++                             static_cast<uint32_t>(BudgetMs()), &ai, &rc);
 +  }
 +  if (debug) {
 +    std::fprintf(stderr, "[asteria-engine] reading=%s extras=%zu choices=%zu ai=%d %.1fms top=%s\n",
@@ -42929,7 +43062,14 @@ index 000000000..5d10c5e38
 +  }
 +  // 打ち切った(または古くなった)計算は、C++ のモデルに戻らずにやめる。
 +  if (cancelled()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
-+  if (!choices || choices->empty()) return std::nullopt;
++  if (!choices || choices->empty()) {
++    NoteConversionSkip(rc == ASTERIA_ENGINE_TIMEOUT ? "timeout"
++                       : rc != ASTERIA_ENGINE_OK    ? "engine_error"
++                                                    : "engine_empty");
++    return std::nullopt;
++  }
++  // エンジンが答えたが、AI の採点ができず辞書の順のまま返した。
++  if (ai == ASTERIA_ENGINE_AI_NO_SCORER || ai == ASTERIA_ENGINE_AI_FAILED) NoteConversionSkip("no_ai");
 +  // Asteria: Mozc の 1 番目に手で足した語があれば、その語を含むエンジンの文のうち一番よいものを使う(#295)。
 +  // 語の外(「が勝った」など)は AI に任せる。含む文がなければ Mozc の答えのまま(ユーザー辞書の語と同じ)。
 +  if (first != nullptr) {
@@ -42941,7 +43081,10 @@ index 000000000..5d10c5e38
 +        });
 +      };
 +      auto it = std::find_if(choices->begin(), choices->end(), has_names);
-+      if (it == choices->end()) return std::optional<ResizeSegmentsRequest>(std::nullopt);
++      if (it == choices->end()) {
++        NoteConversionSkip("name_kept");
++        return std::optional<ResizeSegmentsRequest>(std::nullopt);
++      }
 +      std::rotate(choices->begin(), it, it + 1);
 +    }
 +  }
@@ -45026,10 +45169,10 @@ index 000000000..5d10c5e38
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..df61140d3
+index 000000000..48d7341ca
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,749 @@
+@@ -0,0 +1,762 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45047,6 +45190,7 @@ index 000000000..df61140d3
 +#include <chrono>
 +#include <condition_variable>
 +#include <deque>
++#include <map>
 +#include <mutex>
 +#include <utility>
 +#include <vector>
@@ -45254,6 +45398,12 @@ index 000000000..df61140d3
 +    context_history_->set_weight(context_weight_);
 +  }
 +  const kotori::ContextHistory* context_history() const { return context_history_.get(); }
++
++  // Asteria: 変換(Space など)で AI の結果を使えたか、使えなかった理由ごとの回数と、最後に使えなかった
++  // 1 件(時刻・理由・かかった時間)。状態ファイルの conversion・conversion_skip・conversion_last_skip の行。
++  // 入力した文字は入れない(2026-12-12、利用者の「一回目だけ 制度 になった」の原因を後から見るため)。
++  std::string ConversionOutcomeText() const;
++  void RecordConversionOutcome(const char* reason, int64_t elapsed_ms) const;
 +
 + private:
 +  friend class LmRewriterGenerationTest;
@@ -45686,6 +45836,12 @@ index 000000000..df61140d3
 +  // Kotori: 利用者がSpaceを押して結果を待っている読み(MemoKey、job_mu_)。この読みの計算では
 +  // 補正の生成を省く(採点の結果をすぐ出す。入力中に手が止まって計算したときは補正する)。
 +  mutable std::string user_waiting_key_;
++  // Asteria: 変換で AI の結果を使えたかの回数(ConversionOutcomeText)。
++  mutable std::mutex outcome_mu_;
++  mutable int64_t conversion_ai_ = 0;
++  mutable int64_t conversion_learned_ = 0;
++  mutable std::map<std::string, int64_t> conversion_skips_;
++  mutable std::string conversion_last_skip_;
 +  bool UserWaitingFor(const std::string& key) const;
 +  mutable std::deque<Entry> cache_;
 +  // 文全体で選んだ結果(MemoKey と結果)。job_mu_ で守る。
@@ -45781,10 +45937,10 @@ index 000000000..df61140d3
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..3f319bb42
+index 000000000..294688c98
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1438 @@
+@@ -0,0 +1,1506 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -46658,6 +46814,37 @@ index 000000000..3f319bb42
 +    std::lock_guard<std::mutex> lock(rewriter_->job_mu_);
 +    return rewriter_->job_.has_value();
 +  }
++  // Asteria: 変換で AI の結果を使えたかの記録(ConversionOutcomeText)の試験用。
++  std::string Outcome() const { return rewriter_->ConversionOutcomeText(); }
++  void RecordOutcome(const char* reason, int64_t ms) const {
++    rewriter_->RecordConversionOutcome(reason, ms);
++  }
++  // 読み「ぜんたいてきなせいど」の文全体の候補を持つ変換を 1 回する。memo を渡すと、先に覚えておく
++  // (std::nullopt を入れた memo は、裏の計算が失敗した印)。
++  void ConvertForOutcome(bool preview, std::optional<std::optional<Best>> memo = std::nullopt) const {
++    const std::string reading = "ぜんたいてきなせいど";
++    if (memo) {
++      ASSERT_TRUE(rewriter_->StoreMemo(rewriter_->MemoKey(config_, reading, ""), *memo, false,
++                                       [] { return false; }));
++    }
++    auto owner = std::make_shared<std::atomic<uint64_t>>(1);
++    ConversionRequest::Options options;
++    options.request_type = ConversionRequest::CONVERSION;
++    options.kotori_preview = preview;
++    const auto request = ConversionRequestBuilder()
++                             .SetConfig(Request(Snapshot{owner, 1}).config())
++                             .SetKotoriInputGeneration(Snapshot{owner, 1})
++                             .SetOptions(options)
++                             .Build();
++    Segments material;
++    auto* segment = material.add_segment();
++    segment->set_key(reading);
++    auto* candidate = segment->add_candidate();
++    candidate->key = candidate->content_key = reading;
++    candidate->value = candidate->content_value = "全体的な制度";
++    material.kotori_sentences().push_back(*candidate);
++    rewriter_->CheckResizeSegmentsRequest(request, material);
++  }
 +  void CheckScoredAlternativePublication(bool user_word) const {
 +    auto owner = std::make_shared<std::atomic<uint64_t>>(1);
 +    Best best{"あしをいためた", "", {"あしを", "いためた"}, {"足を", "痛めた"}};
@@ -47154,6 +47341,43 @@ index 000000000..3f319bb42
 +  EXPECT_FALSE(CachedOnlyConversion(request, &material));
 +  EXPECT_EQ(material.kotori_ai_status(), Segments::KotoriAiStatus::kUnavailable);
 +  EXPECT_EQ(material.conversion_segment(0).candidate(0).value, "失礼医");
++}
++
++
++// Asteria: 変換で AI の結果を使えなかった理由を、回数と最後の 1 件で残す(2026-12-12)。入力した文字は残さない。
++TEST_F(LmRewriterGenerationTest, ConversionOutcomeTextCountsReasonsWithoutInput) {
++  StopWorkerForMemoTest();
++  EXPECT_EQ(Outcome(), "conversion=ai:0 learned:0 skip:0\n");
++  RecordOutcome("ai", 30);
++  RecordOutcome("ai", 40);
++  RecordOutcome("learned", 1);
++  RecordOutcome("busy", 301);
++  // わざと AI に変えさせなかった理由は数えるが、最後の 1 件は上書きしない。
++  RecordOutcome("user_dict", 2);
++  const std::string text = Outcome();
++  EXPECT_TRUE(absl::StrContains(text, "conversion=ai:2 learned:1 skip:2\n")) << text;
++  EXPECT_TRUE(absl::StrContains(text, "conversion_skip=busy:1 user_dict:1\n")) << text;
++  EXPECT_TRUE(absl::StrContains(text, " busy 301ms\n")) << text;
++  EXPECT_TRUE(absl::StrContains(text, "conversion_last_skip=20")) << text;
++}
++
++// Space の変換で、覚えておいた AI の結果を使えたら ai。裏の計算が失敗した印があっても Space では計算し直し、
++// その理由を残す(この試験にはモデルがないので no_model)。入力中の取り直し(preview)は数えない。
++TEST_F(LmRewriterGenerationTest, ConversionOutcomeFollowsMemo) {
++  StopWorkerForMemoTest();
++  Best best{"ぜんたいてきなせいど", "", {"ぜんたいてきなせいど"}, {"全体的な精度"}};
++  ConvertForOutcome(false, std::optional<Best>(best));
++  EXPECT_TRUE(absl::StrContains(Outcome(), "conversion=ai:1 learned:0 skip:0\n")) << Outcome();
++  ConvertForOutcome(true);  // 取り直しは数えない
++  EXPECT_TRUE(absl::StrContains(Outcome(), "conversion=ai:1 learned:0 skip:0\n")) << Outcome();
++  ConvertForOutcome(false, std::optional<Best>(std::nullopt));
++  const std::string text = Outcome();
++  EXPECT_TRUE(absl::StrContains(text, "conversion=ai:1 learned:0 skip:1\n")) << text;
++  EXPECT_TRUE(absl::StrContains(text, "conversion_skip=no_model:1\n")) << text;
++  EXPECT_TRUE(absl::StrContains(text, " no_model ")) << text;
++  // 入力した読みと表記は残さない。
++  EXPECT_FALSE(absl::StrContains(text, "せいど")) << text;
++  EXPECT_FALSE(absl::StrContains(text, "制度")) << text;
 +}
 +
 +// Asteria: UTF-8 境界を壊さずに末尾を切り出す。
