@@ -292,6 +292,127 @@ pub fn keep_incumbent(
     true
 }
 
+/// 同音の字の組で、AI(zenz と判定役の両方)が手がかりのない文でも片方へ寄りすぎるもの(2026-12-12)。
+///
+/// 「これは直ってないよ」「まだ直ってない」「もう直った？」を AI は「治」にする(差 2〜3.6)。病気・怪我の文
+/// (風邪が治った、咳が治らない、傷が治った)では「治」の差は 4.1〜10。今の文と、前の文脈のうち最後の区切り
+/// より後ろ(同じ文)に手がかりの語がないときだけ、`to` の字の文に `bias` を足す。前の文脈の別の文
+/// (「歯医者に行く　これは…」の「歯医者」)では足すのをやめない。
+pub struct HomophoneBias {
+    pub from: char,
+    pub to: char,
+    pub cues: &'static [&'static str],
+    pub bias: f32,
+}
+
+pub const HOMOPHONE_BIASES: &[HomophoneBias] = &[HomophoneBias {
+    from: '治',
+    to: '直',
+    cues: &[
+        "病",
+        "風邪",
+        "カゼ",
+        "怪我",
+        "ケガ",
+        "傷",
+        "キズ",
+        "咳",
+        "熱",
+        "痛",
+        "症",
+        "医",
+        "薬",
+        "骨折",
+        "捻挫",
+        "喉",
+        "腫",
+        "炎",
+        "アレルギー",
+        "肌",
+        "歯",
+        "湿疹",
+        "体調",
+        "火傷",
+        "やけど",
+        "治療",
+        "鼻水",
+        "下痢",
+        "便秘",
+        "頭痛",
+        "腹痛",
+        "腰痛",
+        "癌",
+        "がん",
+    ],
+    bias: 5.0,
+}];
+
+/// 前の文脈のうち、最後の文の区切り(。！？・改行・空白)より後ろ。
+fn same_sentence_context(left: &str) -> &str {
+    match left.char_indices().rev().find(|(_, c)| {
+        matches!(
+            c,
+            '。' | '！' | '？' | '!' | '?' | '\n' | '\r' | '　' | ' ' | '．'
+        )
+    }) {
+        Some((i, c)) => &left[i + c.len_utf8()..],
+        None => left,
+    }
+}
+
+/// `HOMOPHONE_BIASES` を当てて並べ直す。足したら `true`。`scores` は `ranked` と同じ順。
+pub fn apply_homophone_bias(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    left_context: &str,
+) -> bool {
+    if ranked.len() != scores.len() || ranked.len() < 2 {
+        return false;
+    }
+    let tail = same_sentence_context(left_context);
+    let mut changed = false;
+    for b in HOMOPHONE_BIASES {
+        if b.cues.iter().any(|c| tail.contains(c)) {
+            continue;
+        }
+        for i in 0..ranked.len() {
+            let surface = &ranked[i].0;
+            if !scores[i].is_finite() || b.cues.iter().any(|c| surface.contains(c)) {
+                continue;
+            }
+            let chars: Vec<char> = surface.chars().collect();
+            // 1 か所だけ `from` に替えた文が候補にあるとき(同じ読みの同音の語)だけ足す。
+            let paired = chars.iter().enumerate().any(|(at, &c)| {
+                c == b.to && {
+                    let swapped: String = chars
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &d)| if j == at { b.from } else { d })
+                        .collect();
+                    ranked.iter().any(|(t, _)| *t == swapped)
+                }
+            });
+            if paired {
+                scores[i] += b.bias;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let mut order: Vec<usize> = (0..ranked.len()).collect();
+        order.sort_by(|&x, &y| {
+            scores[y]
+                .partial_cmp(&scores[x])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let r: Vec<(String, i64)> = order.iter().map(|&i| ranked[i].clone()).collect();
+        let sc: Vec<f32> = order.iter().map(|&i| scores[i]).collect();
+        *ranked = r;
+        *scores = sc;
+    }
+    changed
+}
+
 /// 前の文がないとき、AI が辞書(Mozc)の 1 番目を変えたら、辞書の 1 番目を候補の 2 番目に置く(カード 99)。
 ///
 /// 前の文がない単語(ひょうけつ → 票決/氷結、ほうしょうりゅう → 宝生流/豊昇龍)は、どちらとも取れて、AI の点数でも
@@ -500,6 +621,8 @@ impl Engine {
                     cancel,
                 ) {
                     Some((mut r, mut scores)) => {
+                        // 手がかりのない文で AI が寄りすぎる同音の字(治/直)を戻す。
+                        apply_homophone_bias(&mut r, &mut scores, &req.left_context);
                         // 前の文がないときは、AI がはっきり上回らない限り辞書(Mozc)の 1 番目を残す(カード 99)。
                         if let (true, Some(first)) =
                             (req.left_context.is_empty(), req.extra.first())

@@ -619,3 +619,33 @@ fn incumbent_second_moves_dictionary_top_up_to_second() {
     assert!(!incumbent_second(&mut r, &mut s, "氷結"));
     assert!(!incumbent_second(&mut r, &mut s, "ひょうけつ"));
 }
+
+#[test]
+fn homophone_bias_prefers_nao_without_illness_cues() {
+    let mk = |v: &[(&str, f32)]| {
+        (
+            v.iter()
+                .map(|(s, _)| (s.to_string(), 0i64))
+                .collect::<Vec<_>>(),
+            v.iter().map(|(_, x)| *x).collect::<Vec<_>>(),
+        )
+    };
+    // 手がかりがない: 差 3.6 なら「直」が上がる。
+    let (mut r, mut s) = mk(&[("まだ治ってない", -14.5), ("まだ直ってない", -18.1)]);
+    assert!(apply_homophone_bias(&mut r, &mut s, ""));
+    assert_eq!(r[0].0, "まだ直ってない");
+    // 前の文脈の別の文に病気の語があっても足す(歯医者に行く　これは…)。
+    let (mut r, mut s) = mk(&[("これは治ってないよ", -24.7), ("これは直ってないよ", -27.3)]);
+    assert!(apply_homophone_bias(&mut r, &mut s, "今日歯医者に行く　"));
+    assert_eq!(r[0].0, "これは直ってないよ");
+    // 同じ文に病気の語があれば足さない。
+    let (mut r, mut s) = mk(&[("まだ治ってない", -14.5), ("まだ直ってない", -18.1)]);
+    assert!(!apply_homophone_bias(&mut r, &mut s, "風邪をひいて、"));
+    assert_eq!(r[0].0, "まだ治ってない");
+    let (mut r, mut s) = mk(&[("風邪が治った", -13.2), ("風邪が直った", -21.6)]);
+    assert!(!apply_homophone_bias(&mut r, &mut s, ""));
+    assert_eq!(r[0].0, "風邪が治った");
+    // 組になる「治」の文がなければ足さない(直接など)。
+    let (mut r, mut s) = mk(&[("直接話す", -10.0), ("直説話す", -12.0)]);
+    assert!(!apply_homophone_bias(&mut r, &mut s, ""));
+}
