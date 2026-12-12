@@ -1263,6 +1263,24 @@ index c77da1f3b..f6b15e279 100644
  TEST(CandidateTest, EffectiveConvertedSegmentCount) {
    Candidate candidate;
  
+diff --git a/src/converter/converter.cc b/src/converter/converter.cc
+index 86ae1cd65..8bfe35347 100644
+--- a/src/converter/converter.cc
++++ b/src/converter/converter.cc
+@@ -505,7 +505,12 @@ bool Converter::ResizeSegment(Segments* segments,
+   }
+   const std::array<uint8_t, 1> new_size_array = {
+       static_cast<uint8_t>(new_size)};
+-  return ResizeSegments(segments, request, segment_index, new_size_array);
++  // Asteria: 1 つの文節の幅を変えるのは利用者の操作(Shift+矢印)。AI の区切り直しは ResizeSegments を直接呼ぶ。
++  if (!ResizeSegments(segments, request, segment_index, new_size_array)) {
++    return false;
++  }
++  segments->set_kotori_user_resized(true);
++  return true;
+ }
+ 
+ bool Converter::ResizeSegments(Segments* segments,
 diff --git a/src/converter/converter_main.cc b/src/converter/converter_main.cc
 index 38454e903..3775374b4 100644
 --- a/src/converter/converter_main.cc
@@ -1434,7 +1452,7 @@ index 08d602a65..4eb1bd0fa 100644
  
    // key: The user input.
 diff --git a/src/converter/segments.cc b/src/converter/segments.cc
-index d9176b9a8..22a8bf257 100644
+index d9176b9a8..63a43696f 100644
 --- a/src/converter/segments.cc
 +++ b/src/converter/segments.cc
 @@ -271,7 +271,9 @@ Segments::Segments(const Segments& x)
@@ -1448,16 +1466,17 @@ index d9176b9a8..22a8bf257 100644
    // Deep-copy segments.
    for (const Segment* segment : x.segments_) {
      *add_segment() = *segment;
-@@ -283,6 +285,8 @@ Segments& Segments::operator=(const Segments& x) {
+@@ -283,6 +285,9 @@ Segments& Segments::operator=(const Segments& x) {
  
    max_history_segments_size_ = x.max_history_segments_size_;
    resized_ = x.resized_;
 +  kotori_sentences_ = x.kotori_sentences_;
 +  kotori_ai_status_ = x.kotori_ai_status_;
++  kotori_user_resized_ = x.kotori_user_resized_;
    // Deep-copy segments.
    for (const Segment* segment : x.segments_) {
      *add_segment() = *segment;
-@@ -429,6 +433,8 @@ void Segments::InitForCommit(absl::string_view key, absl::string_view value) {
+@@ -429,6 +434,8 @@ void Segments::InitForCommit(absl::string_view key, absl::string_view value) {
  
  void Segments::Clear() {
    clear_segments();
@@ -1466,19 +1485,29 @@ index d9176b9a8..22a8bf257 100644
    revert_id_ = 0;
  }
  
-@@ -533,6 +539,7 @@ void Segments::clear_history_segments() {
+@@ -518,6 +525,7 @@ bool Segments::Resize(size_t start_index, absl::Span<const uint8_t> new_sizes) {
+ void Segments::clear_segments() {
+   pool_.Clear();
+   resized_ = false;
++  kotori_user_resized_ = false;
+   segments_.clear();
+ }
+ 
+@@ -533,7 +541,9 @@ void Segments::clear_history_segments() {
  }
  
  void Segments::clear_conversion_segments() {
 +  kotori_ai_status_ = KotoriAiStatus::kUnavailable;
    resized_ = false;
++  kotori_user_resized_ = false;
    erase_segments(history_segments_end(), end());
  }
+ 
 diff --git a/src/converter/segments.h b/src/converter/segments.h
-index dff166325..f91e5452e 100644
+index dff166325..79a50027f 100644
 --- a/src/converter/segments.h
 +++ b/src/converter/segments.h
-@@ -405,6 +405,20 @@ class Segments final {
+@@ -405,7 +405,25 @@ class Segments final {
    }
  
    bool resized() const { return resized_; }
@@ -1497,19 +1526,25 @@ index dff166325..f91e5452e 100644
 +  void set_kotori_ai_status(KotoriAiStatus status) { kotori_ai_status_ = status; }
 +
    void set_resized(bool resized) { resized_ = resized; }
++  // Asteria: 利用者が自分で文節の区切りを変えたか(Shift+矢印など)。AI の答えに合わせて区切り直したときは立てない。
++  // 文脈つきの学習が「利用者が選び直した」と「AI の答えが間に合わず出ていた変換をそのまま確定した」を見分けるのに使う。
++  bool kotori_user_resized() const { return kotori_user_resized_; }
++  void set_kotori_user_resized(bool v) { kotori_user_resized_ = v; }
  
    // Returns history key of `size` segments.
-@@ -459,6 +473,8 @@ class Segments final {
+   // Returns all history key when size == -1.
+@@ -459,6 +477,9 @@ class Segments final {
    uint64_t revert_id_ = 0;
    uint32_t max_history_segments_size_ = 0;
    bool resized_ = false;
 +  std::vector<converter::Candidate> kotori_sentences_;
 +  KotoriAiStatus kotori_ai_status_ = KotoriAiStatus::kUnavailable;
++  bool kotori_user_resized_ = false;
    // LINT.ThenChange(//converter/segments_matchers.h)
  };
  
 diff --git a/src/converter/segments_matchers.h b/src/converter/segments_matchers.h
-index 2bfeb844c..8d69a55e1 100644
+index 2bfeb844c..253cda1ff 100644
 --- a/src/converter/segments_matchers.h
 +++ b/src/converter/segments_matchers.h
 @@ -81,6 +81,8 @@ MATCHER_P(EqualsCandidate, candidate, "") {
@@ -1521,11 +1556,12 @@ index 2bfeb844c..8d69a55e1 100644
  #undef COMPARE_FIELD
    return true;
  }
-@@ -227,6 +229,7 @@ MATCHER_P(EqualsSegments, segments, "") {
+@@ -227,6 +229,8 @@ MATCHER_P(EqualsSegments, segments, "") {
    }
    COMPARE_PROPERTY(max_history_segments_size);
    COMPARE_PROPERTY(resized);
 +  COMPARE_PROPERTY(kotori_ai_status);
++  COMPARE_PROPERTY(kotori_user_resized);
  #undef COMPARE_PROPERTY
  
    const size_t common_segments_size =
@@ -39232,10 +39268,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..096565465
+index 000000000..56218a58d
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5836 @@
+@@ -0,0 +1,5854 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41857,6 +41893,24 @@ index 000000000..096565465
 +  if (!memo || !*memo) return;
 +  const Best& best = **memo;
 +  if (best.reading != reading || best.keys.size() != best.values.size()) return;
++  // Asteria: 利用者が何も選び直さずに確定したとき(候補を選ばず、区切りも変えていない)は覚えない。出ていた変換が
++  // AI の答えと違うのは、AI の答えが間に合わず辞書の順の変換が出ていたためで、利用者の選択ではない。これを
++  // 「AI の答えを退けた」と覚えると、次からその誤変換を毎回出す(2026-12-09 に「悪しが痛いので今日歯医者に行く」を
++  // そのまま確定して覚え、12-12 にまた出た)。候補を選んだ文節は確定のときに RERANKED が付く(Converter)。
++  if (!segments.kotori_user_resized()) {
++    bool user_selected = false;
++    for (const Segment& seg : segments.conversion_segments()) {
++      if (seg.candidates_size() > 0 &&
++          (seg.candidate(0).attributes & converter::Attribute::RERANKED)) {
++        user_selected = true;
++        break;
++      }
++    }
++    if (!user_selected) {
++      if (debug) std::fprintf(stderr, "[context_history] skip: no user selection\n");
++      return;
++    }
++  }
 +  // AI の結果の文節を、読みの位置でたどれるようにする。
 +  absl::flat_hash_map<size_t, size_t> ai_at;
 +  size_t offset = 0;
@@ -45829,10 +45883,10 @@ index 000000000..df61140d3
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..3f319bb42
+index 000000000..4936cb856
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1438 @@
+@@ -0,0 +1,1473 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -46805,6 +46859,33 @@ index 000000000..3f319bb42
 +    rewriter_->correction_models_.reset();
 +  }
 +
++  // Asteria: 「悪しが|痛い」を確定したときに覚えた件数。AI の答えは「足が|痛い」。mode 0: そのまま確定
++  // 1: 候補を選んだ(RERANKED) 2: 区切りを変えた。
++  size_t LearnedAfterCommit(int mode) {
++    rewriter_->ResetContextHistoryForTest("");
++    Segments segments;
++    Segment* first = segments.add_segment();
++    first->set_key("あしが");
++    auto* chosen = first->add_candidate();
++    chosen->key = "あしが";
++    chosen->content_key = "あし";
++    chosen->value = "悪しが";
++    chosen->content_value = "悪し";
++    if (mode == 1) chosen->attributes |= converter::Attribute::RERANKED;
++    Segment* second = segments.add_segment();
++    second->set_key("いたい");
++    auto* rest = second->add_candidate();
++    rest->key = rest->content_key = "いたい";
++    rest->value = rest->content_value = "痛い";
++    if (mode == 2) segments.set_kotori_user_resized(true);
++    const ConversionRequest request = ConversionRequestBuilder().SetConfig(config_).Build();
++    const Best best{"あしがいたい", "", {"あしが", "いたい"}, {"足が", "痛い"}};
++    EXPECT_TRUE(rewriter_->StoreMemo(rewriter_->MemoKey(config_, best.reading, ""), best, true,
++                                     [] { return false; }));
++    rewriter_->Finish(request, segments);
++    return rewriter_->context_history()->size();
++  }
++
 + private:
 +  testing::MockDataManager data_;
 +  config::Config original_config_;
@@ -46856,6 +46937,14 @@ index 000000000..3f319bb42
 +  ASSERT_TRUE(Save(Corrected({owner, 3})));
 +  EXPECT_FALSE(Save(old));  // A late worker cannot overwrite the new result.
 +  EXPECT_TRUE(Recall(current_request));
++}
++
++// Asteria: 利用者が候補も区切りも選び直さずに確定した変換は、AI の答えと違っても覚えない。AI の答えが間に合わず
++// 辞書の順の変換(悪しが…)が出ていたのを確定しただけで、次から毎回それを出してしまう(2026-12-12)。
++TEST_F(LmRewriterGenerationTest, LearnsContextOnlyWhenUserChangedTheConversion) {
++  EXPECT_EQ(LearnedAfterCommit(0), 0);  // そのまま確定
++  EXPECT_GT(LearnedAfterCommit(1), 0);  // 候補を選んだ
++  EXPECT_GT(LearnedAfterCommit(2), 0);  // 区切りを変えた
 +}
 +
 +TEST_F(LmRewriterGenerationTest, RejectsAnotherSessionWithSameReadingAndCounter) {
