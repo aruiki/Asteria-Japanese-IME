@@ -55,6 +55,8 @@ def main():
                          "(kotori_live_conversion=true を一緒に渡す)。その後 Space で候補の1番目と比べる")
     ap.add_argument("--timeline", action="store_true",
                     help="KOTORI_LM_TIMELINEでサーバーの各段の時刻を取り、Space→候補の内訳を出す")
+    ap.add_argument("--seed-profile", type=Path,
+                    help="利用者の学習を入れた状態で試す。このフォルダ(LocalLow/Asteria の控え)の中身を写してから始める")
     args, extra = ap.parse_known_args()
     eval_ai.check_models(args.models)
     items = json.load(open(args.data, encoding="utf-8"))
@@ -68,6 +70,9 @@ def main():
     lines = queue.Queue()
     rows = []
     with tempfile.TemporaryDirectory(prefix="kotori-session-eval-", ignore_cleanup_errors=True) as profile:
+        if args.seed_profile:
+            import shutil
+            shutil.copytree(args.seed_profile, Path(profile) / "session")
         stderr_path = Path(profile) / "stderr.txt"
         stderr = open(stderr_path, "wb") if args.timeline else subprocess.DEVNULL
         p = subprocess.Popen([str(exe), "--dictionary=oss", "--profile=" + str(Path(profile) / "session")],
