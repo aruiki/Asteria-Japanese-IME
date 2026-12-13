@@ -22,7 +22,8 @@ from imebench import to_romaji  # noqa: E402
 
 EXE = Path(sys.argv[1]).resolve()
 MODELS = os.environ.get("ASTERIA_MODELS", "C:/Program Files (x86)/Asteria")
-items = [(it["input"], it["expected_output"][0]) for it in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))]
+# romaji があれば打ったキーとしてそのまま送る(英語をローマ字で打った問題)。正解は expected_output のどれか。
+items = [(it["input"], it["expected_output"], it.get("romaji")) for it in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))]
 env = dict(os.environ, KOTORI_MODEL_DIR=MODELS, KOTORI_RUNTIME_DIR=MODELS)
 env.update(dict(a.split("=", 1) for a in sys.argv[4:]))
 lines = queue.Queue()
@@ -82,8 +83,9 @@ with tempfile.TemporaryDirectory(prefix="tab-eval-", ignore_cleanup_errors=True)
     send("SEND_KEY\tON\nSEND_KEYS\tai")
     time.sleep(8)
     send("SEND_KEY\tESC")
-    for reading, answer in items:
-        romaji = to_romaji(reading)
+    for reading, answers, keys in items:
+        romaji = keys or to_romaji(reading)
+        answer = answers[0]
         for ch in romaji:
             text = send("SEND_KEY\t" + ch)
             time.sleep(0.11)
@@ -106,9 +108,9 @@ with tempfile.TemporaryDirectory(prefix="tab-eval-", ignore_cleanup_errors=True)
         sp_all = all_words(text)
         send("SEND_KEY\tESC"); send("SEND_KEY\tESC"); send("SEND_KEY\tESC")
         rows.append(dict(reading=reading, answer=answer, window_before=before_cat, before=before[:5],
-                         tab_top=tab_top, tab_win=tab_win[:9], tab_top_ok=tab_top == answer,
-                         tab_in9=answer in tab_win[:9], tab_in_all=answer in tab_all, tab_ms=round(tab_ms),
-                         space_top=sp_top, space_top_ok=sp_top == answer, space_in_all=answer in sp_all))
+                         tab_top=tab_top, tab_win=tab_win[:9], tab_top_ok=tab_top in answers,
+                         tab_in9=any(a in tab_win[:9] for a in answers), tab_in_all=any(a in tab_all for a in answers), tab_ms=round(tab_ms),
+                         space_top=sp_top, space_top_ok=sp_top in answers, space_in_all=any(a in sp_all for a in answers)))
         r = rows[-1]
         print(f"{reading}\t{answer}\tTab:{tab_top}{'○' if r['tab_top_ok'] else ('△' if r['tab_in9'] else '×')}"
               f"\tSpace:{sp_top}{'○' if r['space_top_ok'] else ('△' if r['space_in_all'] else '×')}\t{round(tab_ms)}ms",

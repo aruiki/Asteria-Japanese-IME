@@ -39268,10 +39268,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..76339d438
+index 000000000..2f7f6251e
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5929 @@
+@@ -0,0 +1,5990 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -43706,6 +43706,23 @@ index 000000000..76339d438
 +// (カタカナはひらがなに直す)が、読みの中に同じ順で現れること。読みにないかなを足した文や、
 +// 読みのまま(変換していない)の文は出さない。漢字の読みは確かめられないので AI に任せる。
 +namespace kotori_internal {
++bool ReadingLooksBroken(absl::string_view reading) {
++  // ローマ字の英語をかなに直すと、日本語にない並びが残る(develop → でゔぇぉp)。英字が残る、
++  // 小さい母音(ぁぃぅぇぉ)が前の音と合わない、ゔ を含む、のどれかなら崩れているとみなす。
++  constexpr absl::string_view kSmallVowels = "ぁぃぅぇぉ";
++  // ふぁ・てぃ・うぇ・しぇ・ちぇ・じぇ・でぃ・とぅ などの外来語の音は崩れていない。
++  constexpr absl::string_view kOkBefore = "ふうてでとどしちじつきぎくぐにひびぴみりすず";
++  const std::vector<std::string> r = Chars(reading);
++  for (size_t i = 0; i < r.size(); ++i) {
++    const std::string& ch = r[i];
++    if (Util::GetScriptType(ch) == Util::ALPHABET) return true;  // 半角・全角の英字が残った
++    if (ch == "ゔ") return true;
++    if (kSmallVowels.find(ch) == absl::string_view::npos) continue;
++    if (i == 0 || kOkBefore.find(r[i - 1]) == absl::string_view::npos) return true;
++  }
++  return false;
++}
++
 +bool KanaFollowsReading(absl::string_view text, absl::string_view reading) {
 +  if (text.empty() || text == reading || !Util::IsValidUtf8(text)) return false;
 +  const std::string hira = japanese::KatakanaToHiragana(text);
@@ -43833,9 +43850,45 @@ index 000000000..76339d438
 +                        t0 + std::chrono::milliseconds(tab_budget_ms_));
 +  size_t bets_added = 0;
 +  std::vector<std::string> bets;  // zenz の生成の順(よい順)
++  // Asteria: 打ったキーをそのまま英字として読んだ候補(develop、GitHub)。かなに直した読みが崩れて
++  // いれば(でゔぇぉp)先頭に置く。打ったキーは英字の小文字だけのときに使う(2026-12-13 の利用者の指摘)。
++  std::vector<std::string> raw_words;
++  bool raw_first = false;
++  // AI に文を作らせる読み。読み(seg.key)が打ちかけの n を含まない(nihon → にほ)ときは、打ったキー
++  // 全体のかな(にほん)を使う。
++  std::string gen_reading = reading;
++  if (tab_bet_) {
++    const std::string keys = TypingKeys(request);
++    if (IsTypoKeys(keys) && keys.size() >= 2 && keys.find('-') == std::string::npos) {
++      bool name = false;
++      const std::string listed = kotori::RomajiEnglishWord(keys, &name);
++      if (!listed.empty()) raw_words.push_back(listed);
++      if (listed != keys) raw_words.push_back(keys);
++      // 読み(seg.key)は打ちかけの子音を含まないことがある(email → えまい)。打ったキー全体をかなに
++      // 直した読みも見る。最後の n だけは ん とみなす(nihon は にほん)。
++      std::string whole = RomajiToReading(keys);
++      if (absl::EndsWith(whole, "n")) whole = absl::StrCat(whole.substr(0, whole.size() - 1), "ん");
++      // 最後に英字が 1 つ残っただけ(ございまs)は打ち間違いのこともあるので、英単語の一覧にある語の
++      // ときだけ英字を先頭にする。それより前が崩れていれば(でゔぇぉ)一覧になくても先頭にする。
++      auto strip_tail = [](std::string text) {
++        while (!text.empty() && std::isalpha(static_cast<unsigned char>(text.back()))) text.pop_back();
++        return text;
++      };
++      const std::string core = strip_tail(whole);
++      const bool trailing = core.size() != whole.size();
++      if (!trailing && whole != reading && absl::StartsWith(whole, reading) &&
++          IsKanaReading(whole)) {
++        gen_reading = whole;
++      }
++      raw_first = kotori_internal::ReadingLooksBroken(strip_tail(reading)) ||
++                  kotori_internal::ReadingLooksBroken(core) ||
++                  (!listed.empty() &&
++                   (trailing || (dictionary_ != nullptr && !dictionary_->HasKey(whole))));
++    }
++  }
 +  if (bet) {
-+    for (const std::string& g : zenz->Generate(context, reading, tab_bet_beams_)) {
-+      if (!kotori_internal::KanaFollowsReading(g, reading) || (HasDigit(g) && !HasDigit(reading))) continue;
++    for (const std::string& g : zenz->Generate(context, gen_reading, tab_bet_beams_)) {
++      if (!kotori_internal::KanaFollowsReading(g, gen_reading) || (HasDigit(g) && !HasDigit(reading))) continue;
 +      bets.push_back(g);  // 既に候補にある文も、生成の順を見るために残す
 +      if (std::find(pool.begin(), pool.end(), g) != pool.end()) continue;
 +      pool.push_back(g);
@@ -43876,13 +43929,18 @@ index 000000000..76339d438
 +  // 元の候補もこの要求のLLM採点が有限の場合だけ先頭の基準にする。
 +  const auto leading_base = evaluated ? evaluated :
 +      late_base_scored ? late_base : std::nullopt;
-+  if (bet && !bets.empty()) {
++  if ((bet && !bets.empty()) || !raw_words.empty()) {
 +    // Asteria: 当てにいく Tab の並び。zenz が辞書に縛られずに一番よいとした文、Space と同じ答え、
 +    // zenz のほかの文、残り(Mozc の予測など)の順。LLM の 1 トークンあたりの点で並べ直すと、
 +    // 区切りのおかしな文(「会話い」)が上に来たため、生成の順を使う。
-+    std::vector<std::string> order = {bets[0]};
++    // 読みが崩れていれば、打ったキーの英字、zenz の一番、Space の答えの順。そうでなければ英字は
++    // Space の答えの次に置く(英語の名前を打ったときに 3 番目までに届く)。
++    std::vector<std::string> order;
++    if (raw_first) order.insert(order.end(), raw_words.begin(), raw_words.end());
++    if (!bets.empty()) order.push_back(bets[0]);
 +    if (leading_base) order.push_back(*leading_base);
-+    order.insert(order.end(), bets.begin() + 1, bets.end());
++    if (!raw_first) order.insert(order.end(), raw_words.begin(), raw_words.end());
++    if (bets.size() > 1) order.insert(order.end(), bets.begin() + 1, bets.end());
 +    std::vector<std::string> next;
 +    std::vector<bool> next_ai;
 +    for (const std::string& v : order) {
@@ -43929,7 +43987,7 @@ index 000000000..76339d438
 +  }
 +  const size_t shown = std::min<size_t>(
 +      ranked.size(),
-+      std::max<size_t>(bet ? tab_bet_show_ : 0,
++      std::max<size_t>(bet || !raw_words.empty() ? tab_bet_show_ : 0,
 +                       tab_show_ > 0 ? tab_show_ : predict_beams_ + 1));
 +  ranked.resize(shown);
 +  ranked_ai.resize(shown);
@@ -43990,6 +44048,7 @@ index 000000000..76339d438
 +    job.prediction_request = request.request();
 +    job.prediction_options = request.options();
 +    job.prediction_options.kotori_preview = false;
++    job.raw_keys = request.composer().GetRawString();  // Asteria: 当てにいく Tab が打ったキーを読む
 +    job_ = std::move(job);
 +    new_job_ = true;
 +    job_cv_.notify_one();
@@ -44357,7 +44416,9 @@ index 000000000..76339d438
 +          ZenzScorer* llm = nullptr;
 +          PrepareFor(job.config, &k, &llm, &beams, &top, true, true);
 +          if (llm != nullptr && !cancelled()) {
++            g_job_raw_keys = job.raw_keys;
 +            rewritten = RewritePrediction(request, job.preview.get());
++            g_job_raw_keys.clear();
 +          }
 +        }
 +        epoch = model_epoch_.load();
@@ -45203,10 +45264,10 @@ index 000000000..76339d438
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..7c2678e4c
+index 000000000..fd9529aa0
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,764 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45292,6 +45353,9 @@ index 000000000..7c2678e4c
 +// Asteria: 当てにいく Tab の生成文の確かめ。文の中のかな(カタカナはひらがなに直す)が読みの中に同じ順で
 +// 現れ、読みのままではないこと。漢字の読みは確かめない。
 +bool KanaFollowsReading(absl::string_view text, absl::string_view reading);
++
++// Asteria: かなに直した読みが、ローマ字の英語のように日本語にない並びか(でゔぇぉp)。
++bool ReadingLooksBroken(absl::string_view reading);
 +
 +// Windowsの環境変数も、モデルや文脈のパスに必要なUTF-8で返す。
 +std::string EnvironmentValue(const char* name);
@@ -45970,10 +46034,10 @@ index 000000000..7c2678e4c
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..6806862d5
+index 000000000..d8b87b1fd
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1485 @@
+@@ -0,0 +1,1498 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -47267,6 +47331,19 @@ index 000000000..6806862d5
 +  EXPECT_FALSE(kotori_internal::KanaFollowsReading("子の推し", "おしのこ"));
 +  EXPECT_FALSE(kotori_internal::KanaFollowsReading("おしのこ", "おしのこ"));
 +  EXPECT_FALSE(kotori_internal::KanaFollowsReading("", "おしのこ"));
++}
++
++TEST(KotoriTabBetTest, ReadingLooksBrokenFindsRomajiEnglish) {
++  // 英語をローマ字で打つと崩れたかなになる。
++  EXPECT_TRUE(kotori_internal::ReadingLooksBroken("でゔぇぉp"));
++  EXPECT_TRUE(kotori_internal::ReadingLooksBroken("あp"));
++  EXPECT_TRUE(kotori_internal::ReadingLooksBroken("えまいｌ"));
++  EXPECT_TRUE(kotori_internal::ReadingLooksBroken("ぉ"));
++  // 日本語の読みと外来語の音は崩れていない。
++  EXPECT_FALSE(kotori_internal::ReadingLooksBroken("おしのこ"));
++  EXPECT_FALSE(kotori_internal::ReadingLooksBroken("ふぁいる"));
++  EXPECT_FALSE(kotori_internal::ReadingLooksBroken("てぃっしゅ"));
++  EXPECT_FALSE(kotori_internal::ReadingLooksBroken("うぇぶ"));
 +}
 +
 +
