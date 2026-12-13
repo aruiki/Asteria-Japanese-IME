@@ -39268,10 +39268,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..56218a58d
+index 000000000..76339d438
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5854 @@
+@@ -0,0 +1,5929 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41279,6 +41279,9 @@ index 000000000..56218a58d
 +  if (const char* v = Env("KOTORI_LM_SPLIT")) split_generated_ = *v != '0';
 +  if (const char* v = Env("KOTORI_LM_FILTER_JUNK")) filter_junk_ = *v != '0';
 +  if (const char* v = Env("KOTORI_LM_TAB_SHOW")) tab_show_ = std::atoi(v);
++  if (const char* v = Env("KOTORI_LM_TAB_BET")) tab_bet_ = std::atoi(v) != 0;
++  if (const char* v = Env("KOTORI_LM_TAB_BET_BEAMS")) tab_bet_beams_ = std::max(1, std::atoi(v));
++  if (const char* v = Env("KOTORI_LM_TAB_BET_SHOW")) tab_bet_show_ = std::max(1, std::atoi(v));
 +  if (const char* v = Env("KOTORI_LM_MIN_CONTINUATION")) {
 +    min_continuation_chars_ = std::atoi(v);
 +  }
@@ -41855,6 +41858,11 @@ index 000000000..56218a58d
 +    return v != nullptr ? static_cast<size_t>(std::atoll(v)) : size_t{5632};
 +  }();
 +  return LlamaGpuMemoryMb() >= min_mb;
++}
++
++bool LmRewriter::TabUsesAi(const config::Config& config) const {
++  // 続きの予測(実験用)は従来どおり。当てにいく Tab は GPU で LLM を使えるときだけ(CPU では待たせない)。
++  return config.kotori_lm_predict() && (predict_ || (tab_bet_ && UsesLlm(config)));
 +}
 +
 +bool LmRewriter::UsesLlm(const config::Config& config) const {
@@ -43694,6 +43702,26 @@ index 000000000..56218a58d
 +  return ready;
 +}
 +
++// Asteria: 辞書で読みを確かめられない生成文(Tab で当てにいく候補)の最低限の確かめ。文の中のかな
++// (カタカナはひらがなに直す)が、読みの中に同じ順で現れること。読みにないかなを足した文や、
++// 読みのまま(変換していない)の文は出さない。漢字の読みは確かめられないので AI に任せる。
++namespace kotori_internal {
++bool KanaFollowsReading(absl::string_view text, absl::string_view reading) {
++  if (text.empty() || text == reading || !Util::IsValidUtf8(text)) return false;
++  const std::string hira = japanese::KatakanaToHiragana(text);
++  const std::vector<std::string> t = Chars(hira);
++  const std::vector<std::string> r = Chars(reading);
++  size_t j = 0;
++  for (const std::string& ch : t) {
++    if (Util::GetScriptType(ch) != Util::HIRAGANA) continue;  // 漢字・英字などは確かめない
++    while (j < r.size() && r[j] != ch) ++j;
++    if (j == r.size()) return false;
++    ++j;
++  }
++  return true;  // 読みのまま(ひらがなだけで同じ)の文は最初に除いた
++}
++}  // namespace kotori_internal
++
 +void LmRewriter::InsertPredictions(Segment* seg, const std::string& reading,
 +                                   const std::vector<std::string>& texts,
 +                                   const std::vector<bool>& from_ai) const {
@@ -43728,8 +43756,8 @@ index 000000000..56218a58d
 +
 +bool LmRewriter::RewritePrediction(const ConversionRequest& request,
 +                                   Segments* segments) const {
-+  if (!predict_ || segments->conversion_segments_size() != 1) return false;
-+  if (!request.config().kotori_lm_predict()) return false;
++  if (segments->conversion_segments_size() != 1) return false;
++  if (!TabUsesAi(request.config())) return false;
 +  // シークレットモードでは AI の予測を作らず、覚えておいた予測も使わない。
 +  if (request.incognito_mode()) return false;
 +  Segment& seg = *segments->mutable_conversion_segment(0);
@@ -43742,10 +43770,12 @@ index 000000000..56218a58d
 +  std::string conv;
 +  // 入力中の候補のために裏で計算した予測があれば使う(Tab を待たせない)。なければ計算する。
 +  // その場の計算には時間の上限を設け、超えたら Mozc の予測だけを出す(案 03)。
-+  std::vector<Prediction> preds = CachedPredictions(reading, key, 6);
++  // Asteria: 続きの予測を止めている(predict_ が偽、既定)ときは続きを作らず、当てにいく候補だけを足す。
++  std::vector<Prediction> preds =
++      predict_ ? CachedPredictions(reading, key, 6) : std::vector<Prediction>();
 +  const bool from_cache = !preds.empty();
 +  bool completed_after_deadline = false;
-+  if (!from_cache) {
++  if (predict_ && !from_cache) {
 +    const auto deadline = tab_budget_ms_ > 0
 +                              ? t0 + std::chrono::milliseconds(tab_budget_ms_)
 +                              : std::chrono::steady_clock::time_point::max();
@@ -43765,7 +43795,8 @@ index 000000000..56218a58d
 +  size_t k = 0, llm_top = 0;
 +  int beams = 0;
 +  ZenzScorer* llm = nullptr;
-+  PrepareFor(request.config(), &k, &llm, &beams, &llm_top, true, sync_load_);
++  ZenzScorer* zenz =
++      PrepareFor(request.config(), &k, &llm, &beams, &llm_top, true, sync_load_);
 +  if (llm == nullptr) return false;
 +  const auto evaluated = EvaluatedPredictionBase(request, reading, context);
 +  const auto late_base = completed_after_deadline && seg.candidates_size() > 0
@@ -43792,6 +43823,25 @@ index 000000000..56218a58d
 +  if (evaluated && std::find(pool.begin(), pool.end(), *evaluated) == pool.end()) {
 +    pool.push_back(*evaluated);
 +    from_ai.push_back(true);
++  }
++  // Asteria: 当てにいく Tab。zenz に読みから文を多めに作らせ、辞書で読みを確かめられない文
++  // (辞書にない名前・新しい言葉・珍しい書き方)も候補に入れる。1 番目の正しさより、窓のどこかに
++  // 答えがあることを取る(2026-12-13 の利用者の指示)。時間の上限を過ぎていれば作らない。
++  const bool bet = tab_bet_ && zenz != nullptr &&
++                   (tab_budget_ms_ <= 0 ||
++                    std::chrono::steady_clock::now() <
++                        t0 + std::chrono::milliseconds(tab_budget_ms_));
++  size_t bets_added = 0;
++  std::vector<std::string> bets;  // zenz の生成の順(よい順)
++  if (bet) {
++    for (const std::string& g : zenz->Generate(context, reading, tab_bet_beams_)) {
++      if (!kotori_internal::KanaFollowsReading(g, reading) || (HasDigit(g) && !HasDigit(reading))) continue;
++      bets.push_back(g);  // 既に候補にある文も、生成の順を見るために残す
++      if (std::find(pool.begin(), pool.end(), g) != pool.end()) continue;
++      pool.push_back(g);
++      from_ai.push_back(true);
++      ++bets_added;
++    }
 +  }
 +  std::vector<std::string> ranked;
 +  std::vector<bool> ranked_ai;
@@ -43826,7 +43876,30 @@ index 000000000..56218a58d
 +  // 元の候補もこの要求のLLM採点が有限の場合だけ先頭の基準にする。
 +  const auto leading_base = evaluated ? evaluated :
 +      late_base_scored ? late_base : std::nullopt;
-+  if (leading_base) {
++  if (bet && !bets.empty()) {
++    // Asteria: 当てにいく Tab の並び。zenz が辞書に縛られずに一番よいとした文、Space と同じ答え、
++    // zenz のほかの文、残り(Mozc の予測など)の順。LLM の 1 トークンあたりの点で並べ直すと、
++    // 区切りのおかしな文(「会話い」)が上に来たため、生成の順を使う。
++    std::vector<std::string> order = {bets[0]};
++    if (leading_base) order.push_back(*leading_base);
++    order.insert(order.end(), bets.begin() + 1, bets.end());
++    std::vector<std::string> next;
++    std::vector<bool> next_ai;
++    for (const std::string& v : order) {
++      if (std::find(next.begin(), next.end(), v) != next.end()) continue;
++      next.push_back(v);
++      next_ai.push_back(true);
++    }
++    for (size_t i = 0; i < ranked.size(); ++i) {
++      if (std::find(next.begin(), next.end(), ranked[i]) != next.end()) continue;
++      next.push_back(ranked[i]);
++      next_ai.push_back(ranked_ai[i]);
++    }
++    ranked = std::move(next);
++    ranked_ai = std::move(next_ai);
++    if (evaluated && EvaluatedPredictionBase(request, reading, context) != evaluated)
++      return false;
++  } else if (leading_base) {
 +    // Kotori: 本文を保持し、初回表示と同じ採用条件を満たす続きだけを先頭へ。
 +    // 弱い予測や別表記は、明示的に選べる候補として一覧に残す。
 +    std::string leading = *leading_base;
@@ -43855,16 +43928,18 @@ index 000000000..56218a58d
 +      return false;
 +  }
 +  const size_t shown = std::min<size_t>(
-+      ranked.size(), tab_show_ > 0 ? tab_show_ : predict_beams_ + 1);
++      ranked.size(),
++      std::max<size_t>(bet ? tab_bet_show_ : 0,
++                       tab_show_ > 0 ? tab_show_ : predict_beams_ + 1));
 +  ranked.resize(shown);
 +  ranked_ai.resize(shown);
 +  if (Env("KOTORI_LM_TIME") != nullptr) {
 +    std::fprintf(
-+        stderr, "[predict] %.0fms pool=%zu shown=%zu cache=%d\n",
++        stderr, "[predict] %.0fms pool=%zu shown=%zu cache=%d bets=%zu\n",
 +        std::chrono::duration<double, std::milli>(
 +            std::chrono::steady_clock::now() - t0)
 +            .count(),
-+        pool.size(), shown, from_cache ? 1 : 0);
++        pool.size(), shown, from_cache ? 1 : 0, bets_added);
 +  }
 +  if (shown == 0) return false;
 +  InsertPredictions(&seg, reading, ranked, ranked_ai);
@@ -43887,7 +43962,7 @@ index 000000000..56218a58d
 +
 +bool LmRewriter::RewritePredictionPreview(const ConversionRequest& request,
 +                                           Segments* segments) const {
-+  if (!predict_ || !request.config().kotori_lm_predict() ||
++  if (!TabUsesAi(request.config()) ||
 +      segments->conversion_segments_size() != 1) return false;
 +  const std::string reading = ConversionReading(*segments);
 +  const size_t len = Util::CharsLen(reading);
@@ -44264,9 +44339,10 @@ index 000000000..56218a58d
 +    if (!job.prediction_key.empty()) {
 +      const ConversionRequest request = ConversionRequestBuilder()
 +          .SetConfigView(job.config).SetContextView(job.prediction_context)
-+          .SetRequestView(job.prediction_request).SetKey(job.reading)
++          .SetRequestView(job.prediction_request)
 +          .SetKotoriInputGeneration(job.input_generation)
-+          .SetOptions(job.prediction_options).Build();
++          // Asteria: SetKey は最後(段 3)。前に置くと DCHECK で落ちる(続きの予測を止めていた間に入った制約)。
++          .SetOptions(job.prediction_options).SetKey(job.reading).Build();
 +      bool rewritten = false;
 +      uint64_t epoch = 0;
 +      auto cancelled = [&] {
@@ -44442,8 +44518,7 @@ index 000000000..56218a58d
 +  }
 +  // LLM がないときの Tab、GPU がなく長い読みでは AI を使わないので、ロックを待たない。
 +  if (request.request_type() == ConversionRequest::PREDICTION &&
-+      !(predict_ && request.config().kotori_lm_predict() &&
-+        UsesLlm(request.config()))) {
++      !(TabUsesAi(request.config()) && UsesLlm(request.config()))) {
 +    return false;
 +  }
 +  if (!HasGpu() && Util::CharsLen(ConversionReading(*segments)) > kMaxCpuChars) {
@@ -45128,10 +45203,10 @@ index 000000000..56218a58d
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..df61140d3
+index 000000000..7c2678e4c
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,749 @@
+@@ -0,0 +1,761 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45213,6 +45288,10 @@ index 000000000..df61140d3
 +
 +// Mozcの先頭候補が入力補正済みなら、自動の再採点/生成で戻さない。
 +bool HasTypingCorrectedTop(const Segments& segments);
++
++// Asteria: 当てにいく Tab の生成文の確かめ。文の中のかな(カタカナはひらがなに直す)が読みの中に同じ順で
++// 現れ、読みのままではないこと。漢字の読みは確かめない。
++bool KanaFollowsReading(absl::string_view text, absl::string_view reading);
 +
 +// Windowsの環境変数も、モデルや文脈のパスに必要なUTF-8で返す。
 +std::string EnvironmentValue(const char* name);
@@ -45567,6 +45646,9 @@ index 000000000..df61140d3
 +  bool EngineFits() const;
 +  // この設定で LLM を使うか(GPU があり、AI モデルが zenz のみでない)。
 +  bool UsesLlm(const config::Config& config) const;
++  // Asteria: Tab を押したときに AI を使うか。続きの予測(predict_、既定は廃止)か、当てにいく Tab
++  // (tab_bet_。押したときだけ計算し、入力中は何もしない。GPU で LLM を使えるときだけ)。
++  bool TabUsesAi(const config::Config& config) const;
 +  // 変換で AI に使う時間の上限(ms)。
 +  int BudgetMs() const;
 +  // 読みの予測を作る(zenz の変換 + LLM の続き、打ちかけの語)。background なら、変換の要求が
@@ -45760,6 +45842,11 @@ index 000000000..df61140d3
 +  int min_continuation_chars_ = 2;
 +  // Tab で AI が先頭に並べる候補の数(KOTORI_LM_TAB_SHOW。0 なら生成する続きの数 + 1。docs/adr/0030)。
 +  int tab_show_ = 2;
++  // Asteria: 窓に予測が出ていないときの Tab は、辞書で読みを確かめられない文も AI に作らせて当てにいく
++  // (KOTORI_LM_TAB_BET。0 なら従来どおり Space と同じ答えを先頭にする)。作る数と、先頭に並べる数。
++  bool tab_bet_ = true;
++  int tab_bet_beams_ = 16;
++  int tab_bet_show_ = 9;
 +  // Kotori: しばらく入力がなければモデルを外し、VRAM とメモリを空ける(ms。KOTORI_LM_IDLE_UNLOAD は秒、
 +  // 0 なら外さない)。次の入力で裏で読み込み直す(docs/adr/0034)。既定はログイン時に読み込んだまま
 +  // 常駐し、外さない(GOAL 2026-10-22。外すと次の変換が読み込み直しを待つため。docs/adr/0069)。
@@ -45883,10 +45970,10 @@ index 000000000..df61140d3
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..4936cb856
+index 000000000..6806862d5
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1473 @@
+@@ -0,0 +1,1485 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -47168,6 +47255,18 @@ index 000000000..4936cb856
 +  EXPECT_FALSE(kotori_internal::HasTypingCorrectedTop(segments));
 +  current->mutable_candidate(0)->attributes = converter::Attribute::TYPING_CORRECTION;
 +  EXPECT_TRUE(kotori_internal::HasTypingCorrectedTop(segments));
++}
++
++TEST(KotoriTabBetTest, KanaFollowsReadingKeepsOnlyKanaInReadingOrder) {
++  // 辞書にない書き方でも、かなが読みに沿っていれば候補にする。
++  EXPECT_TRUE(kotori_internal::KanaFollowsReading("推しの子", "おしのこ"));
++  EXPECT_TRUE(kotori_internal::KanaFollowsReading("ダンダダン", "だんだだん"));
++  EXPECT_TRUE(kotori_internal::KanaFollowsReading("結翔", "ゆいと"));
++  // 読みにないかなを足した文、順の違う文、読みのままの文は出さない。
++  EXPECT_FALSE(kotori_internal::KanaFollowsReading("推しの子です", "おしのこ"));
++  EXPECT_FALSE(kotori_internal::KanaFollowsReading("子の推し", "おしのこ"));
++  EXPECT_FALSE(kotori_internal::KanaFollowsReading("おしのこ", "おしのこ"));
++  EXPECT_FALSE(kotori_internal::KanaFollowsReading("", "おしのこ"));
 +}
 +
 +
