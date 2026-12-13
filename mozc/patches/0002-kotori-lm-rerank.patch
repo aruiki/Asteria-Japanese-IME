@@ -21651,7 +21651,7 @@ index 40a10582d..b8e671c01 100644
          "//base:util",
          "//base:vlog",
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..c1295dba8 100644
+index fd03a6c0c..2fbc01757 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -44,8 +44,10 @@
@@ -22072,7 +22072,7 @@ index fd03a6c0c..c1295dba8 100644
  bool EngineConverter::IsEmptySegment(const Segment& segment) const {
    return ((segment.candidates_size() == 0) &&
            (segment.meta_candidates_size() == 0));
-@@ -612,10 +935,44 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
+@@ -612,10 +935,49 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
  bool EngineConverter::Predict(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -22092,9 +22092,14 @@ index fd03a6c0c..c1295dba8 100644
 +      composer.GetInputFieldType() != commands::Context::PASSWORD) {
 +    commands::CandidateWindow window;
 +    FillCandidateWindow(&window);
++    // Asteria: 打っている文字そのもの(前に確定して覚えた でゔぇぉp など)は、選んでも何も変わらない。
++    // その候補は数えず、ほかに候補がなければ AI の Tab へ進む(2026-12-14 の利用者の指摘「タブが効かない」)。
++    const std::string typed = composer.GetStringForPreedit();
++    const Segment& segment = segments_.conversion_segment(0);
 +    for (const auto& candidate : window.candidate()) {
 +      if (!candidate.has_id() || candidate.id() < 0) continue;
-+      if (segments_.conversion_segment(0).is_valid_index(candidate.id())) {
++      if (segment.is_valid_index(candidate.id()) &&
++          segment.candidate(candidate.id()).value != typed) {
 +        kotori_visible_prediction_ids_.push_back(candidate.id());
 +      }
 +    }
@@ -22117,7 +22122,7 @@ index fd03a6c0c..c1295dba8 100644
  
    // Initialize the segments and conversion_request for prediction
    ConversionRequest::Options options;
-@@ -624,8 +981,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -624,8 +986,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    DCHECK(config_);
    SetRequestType(ConversionRequest::PREDICTION, options);
    options.use_actual_converter_for_realtime_conversion = true;
@@ -22129,7 +22134,7 @@ index fd03a6c0c..c1295dba8 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -641,11 +1001,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -641,11 +1006,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
         candidate_list_.size() > 0 && candidate_list_.focused() &&
         candidate_list_.focused_index() == candidate_list_.last_index());
  
@@ -22144,7 +22149,7 @@ index fd03a6c0c..c1295dba8 100644
      if (!result && predict_first) {
        // Returns false if we failed at the first prediction.
        // If predict_expand is true, it means we have prevous_suggestions_.
-@@ -655,9 +1016,16 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -655,9 +1021,16 @@ bool EngineConverter::Predict(const composer::Composer& composer,
      }
    } else {
      converter_->PrependCandidates(conversion_request, previous_suggestions_,
@@ -22162,7 +22167,7 @@ index fd03a6c0c..c1295dba8 100644
    segment_index_ = 0;
    state_ = PREDICTION;
    UpdateCandidateList();
-@@ -666,13 +1034,55 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -666,13 +1039,55 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    return true;
  }
  
@@ -22220,7 +22225,7 @@ index fd03a6c0c..c1295dba8 100644
        candidate_list_.focused_index() != candidate_list_.last_index()) {
      return;
    }
-@@ -690,7 +1100,27 @@ void EngineConverter::MaybeExpandPrediction(
+@@ -690,7 +1105,27 @@ void EngineConverter::MaybeExpandPrediction(
    UpdateSelectedCandidateIndex();
  }
  
@@ -22248,7 +22253,7 @@ index fd03a6c0c..c1295dba8 100644
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -700,6 +1130,7 @@ void EngineConverter::Cancel() {
+@@ -700,6 +1135,7 @@ void EngineConverter::Cancel() {
  }
  
  void EngineConverter::Reset() {
@@ -22256,7 +22261,7 @@ index fd03a6c0c..c1295dba8 100644
    DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
  
    // Even if composition mode, call ResetConversion
-@@ -717,6 +1148,7 @@ void EngineConverter::Reset() {
+@@ -717,6 +1153,7 @@ void EngineConverter::Reset() {
  
  void EngineConverter::Commit(const composer::Composer& composer,
                               const commands::Context& context) {
@@ -22264,7 +22269,7 @@ index fd03a6c0c..c1295dba8 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -748,6 +1180,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -748,6 +1185,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
  
  void EngineConverter::CommitContext(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -22272,7 +22277,7 @@ index fd03a6c0c..c1295dba8 100644
    const ConversionRequest conversion_request = ConversionRequestBuilder()
                                                     .SetComposer(composer)
                                                     .SetRequestView(*request_)
-@@ -760,6 +1193,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
+@@ -760,6 +1198,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
  bool EngineConverter::CommitSuggestionInternal(
      const composer::Composer& composer, const commands::Context& context,
      size_t* consumed_key_size) {
@@ -22280,7 +22285,7 @@ index fd03a6c0c..c1295dba8 100644
    DCHECK(consumed_key_size);
    DCHECK(CheckState(SUGGESTION));
    ResetResult();
-@@ -860,6 +1294,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -860,6 +1299,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                                               const commands::Context& context,
                                               size_t segments_to_commit,
                                               size_t* consumed_key_size) {
@@ -22288,7 +22293,7 @@ index fd03a6c0c..c1295dba8 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    DCHECK(segments_.conversion_segments_size() >= segments_to_commit);
    ResetResult();
-@@ -919,14 +1354,19 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -919,14 +1359,19 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
  
  void EngineConverter::CommitPreedit(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -22310,7 +22315,7 @@ index fd03a6c0c..c1295dba8 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +1396,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +1401,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -22318,7 +22323,7 @@ index fd03a6c0c..c1295dba8 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -1095,6 +1536,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1541,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -22326,7 +22331,7 @@ index fd03a6c0c..c1295dba8 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +1554,121 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +1559,121 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -22448,7 +22453,7 @@ index fd03a6c0c..c1295dba8 100644
    SegmentFocus();
  }
  
-@@ -1128,6 +1677,11 @@ void EngineConverter::CandidateNextPage() {
+@@ -1128,6 +1682,11 @@ void EngineConverter::CandidateNextPage() {
    ResetResult();
  
    candidate_list_.MoveNextPage();
@@ -22460,7 +22465,7 @@ index fd03a6c0c..c1295dba8 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1138,6 +1692,11 @@ void EngineConverter::CandidatePrev() {
+@@ -1138,6 +1697,11 @@ void EngineConverter::CandidatePrev() {
    ResetResult();
  
    candidate_list_.MovePrev();
@@ -22472,7 +22477,7 @@ index fd03a6c0c..c1295dba8 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1148,6 +1707,11 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1148,6 +1712,11 @@ void EngineConverter::CandidatePrevPage() {
    ResetResult();
  
    candidate_list_.MovePrevPage();
@@ -22484,7 +22489,7 @@ index fd03a6c0c..c1295dba8 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1261,6 +1825,34 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
+@@ -1261,6 +1830,34 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
    output::FillPreedit(composer, preedit);
  }
  
@@ -22519,7 +22524,7 @@ index fd03a6c0c..c1295dba8 100644
  void EngineConverter::FillOutput(const composer::Composer& composer,
                                   commands::Output* output) const {
    if (!output) {
-@@ -1272,7 +1864,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +1869,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -22528,7 +22533,7 @@ index fd03a6c0c..c1295dba8 100644
      }
    }
  
-@@ -1287,16 +1879,24 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,16 +1884,24 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -22554,7 +22559,7 @@ index fd03a6c0c..c1295dba8 100644
    }
  
    // All candidate words
-@@ -1315,10 +1915,55 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +1920,55 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -22610,7 +22615,7 @@ index fd03a6c0c..c1295dba8 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,9 +1978,14 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +1983,14 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
@@ -22625,7 +22630,7 @@ index fd03a6c0c..c1295dba8 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1562,9 +2212,16 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,9 +2217,16 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -22642,7 +22647,7 @@ index fd03a6c0c..c1295dba8 100644
      candidate_list_.AddCandidate(i, get_candidate_dedup_key(c));
      // if candidate has spelling correction attribute,
      // always display the candidate to let user know the
-@@ -1621,6 +2278,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +2283,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -22658,7 +22663,7 @@ index fd03a6c0c..c1295dba8 100644
    AppendCandidateList();
  }
  
-@@ -1712,6 +2378,26 @@ void EngineConverter::FillCandidateWindow(
+@@ -1712,6 +2383,26 @@ void EngineConverter::FillCandidateWindow(
    output::FillCandidateWindow(segment, candidate_list_, position,
                                candidate_window);
  
@@ -22685,7 +22690,7 @@ index fd03a6c0c..c1295dba8 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1823,12 +2509,18 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1823,12 +2514,18 @@ void EngineConverter::FillIncognitoCandidateWords(
  void EngineConverter::SetRequest(
      std::shared_ptr<const commands::Request> request) {
    DCHECK(request);
@@ -22704,7 +22709,7 @@ index fd03a6c0c..c1295dba8 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +2528,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +2533,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
