@@ -36,6 +36,9 @@ def main() -> None:
     inst = os.environ.get("KOTORI_INSTALL_DIR", (r"C:\Program Files (x86)\Asteria" if os.path.isdir(r"C:\Program Files (x86)\Asteria") else r"C:\Program Files (x86)\Kotori"))
     env = dict(os.environ, KOTORI_RUNTIME_DIR=inst, KOTORI_MODEL_DIR=inst)
     env.update(dict(a.split("=", 1) for a in args.env))
+    # Asteria: 文書が長く ASTERIA_LM_DEVICE と書いていたが、変換器が読むのは KOTORI_LM_DEVICE。古い名前は黙って
+    # 無視され、v5.9.0〜5.10.0 の「CPU だけ」は GPU で測っていた(2026-12-15)。ASTERIA_LM_* は KOTORI_LM_* にも渡す。
+    env.update({"KOTORI_LM_" + k[len("ASTERIA_LM_"):]: v for k, v in list(env.items()) if k.startswith("ASTERIA_LM_")})
     warmup = json.load(open("eval/sets/asteria-daily.json", encoding="utf-8"))[: args.warm]
     items = json.load(open(args.data, encoding="utf-8"))[: args.n]
     p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

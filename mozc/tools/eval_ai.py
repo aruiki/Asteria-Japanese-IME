@@ -15,6 +15,7 @@ CANDIDATES = (
     P / "target/accuracy-guide/eval-models",
     P / "target/accuracy-guide/v310-ci-msi-6459/extract/PFiles/Asteria",
     P / "target/accuracy-guide/short-word-package-check-v7/payload/ext/PFiles/Kotori",
+    Path(r"C:\Program Files (x86)\Asteria"),  # Asteria: 入っている製品のモデル(D ドライブを作り直した後もある)
 )
 
 
