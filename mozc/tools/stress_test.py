@@ -17,6 +17,9 @@ cwd = exe + ".runfiles/_main"
 inst = os.environ.get("KOTORI_INSTALL_DIR", (r"C:\Program Files (x86)\Asteria" if os.path.isdir(r"C:\Program Files (x86)\Asteria") else r"C:\Program Files (x86)\Kotori"))
 env = dict(os.environ, KOTORI_RUNTIME_DIR=inst, KOTORI_MODEL_DIR=inst)
 env.update(dict(a.split("=", 1) for a in sys.argv[1:]))
+# Asteria: 文書が長く ASTERIA_LM_DEVICE と書いていたが、変換器が読むのは KOTORI_LM_DEVICE。古い名前は黙って
+# 無視され、v5.9.0〜5.10.0 の「CPU だけ」は GPU で測っていた(2026-12-15)。ASTERIA_LM_* は KOTORI_LM_* にも渡す。
+env.update({"KOTORI_LM_" + k[len("ASTERIA_LM_"):]: v for k, v in list(env.items()) if k.startswith("ASTERIA_LM_")})
 random.seed(1)
 kana = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだでどばびぶべぼぱぴぷぺぽゃゅょっー"
 extra = ["、", "。", "！", "？", "「", "」", "1", "23", "abc", "A", "ｗ", "😀", " ", "・", "〜", "(", ")", "%", "\\"]
@@ -57,6 +60,9 @@ p.wait(timeout=60)
 print("exit", p.returncode, "commands", len(lat))
 for c in cmds:
     xs = sorted(d for d, cc, _ in lat if cc == c)
-    print(f"{c:8s} p50 {xs[len(xs) // 2]:.0f} ms  p95 {xs[int(len(xs) * 0.95)]:.0f} ms  max {xs[-1]:.0f} ms")
+    p99 = xs[max(0, -(-len(xs) * 99 // 100) - 1)]
+    over = sum(d >= 5000 for d in xs)
+    print(f"{c:8s} p50 {xs[len(xs) // 2]:.0f} ms  p95 {xs[int(len(xs) * 0.95)]:.0f} ms  p99 {p99:.0f} ms  "
+          f"max {xs[-1]:.0f} ms  5秒以上 {over} 回")
 for d, c, n in sorted(lat, reverse=True)[:5]:
     print(f"  slow {c} len={n} {d:.0f} ms")

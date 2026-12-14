@@ -54,8 +54,8 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 | 精度(3 品質 × 4 セット) | `mozc/tools/eval_all.sh ~/mz/src/bazel-bin/converter/converter_main.exe` |
 | 精度(最終評価用、調整に使わない) | `python mozc/eval_baseline.py --context --data eval/sets/asteria-heldout.json <converter_main>` |
 | GPU の負荷 | `python mozc/tools/cost_bench.py` |
-| ノート PC(GPU なし)の Space | `python mozc/tools/space_latency.py ASTERIA_LM_DEVICE=cpu` |
-| 負荷試験 | `python mozc/tools/stress_test.py`(`ASTERIA_LM_DEVICE=cpu` でも) |
+| ノート PC(GPU なし)の Space | `python mozc/tools/space_latency.py KOTORI_LM_DEVICE=cpu` |
+| 負荷試験 | `python mozc/tools/stress_test.py`(`KOTORI_LM_DEVICE=cpu` でも) |
 | 予測 | `python mozc/eval_predict.py <converter_main> --data eval/sets/asteria-predict.json --warm 1` |
 | 性能表 | `python mozc/tools/perf_table.py`(`docs/PERFORMANCE.md`) |
 | 設定画面の画像 | `msiexec /a <MSI> /qn TARGETDIR=<展開先>` のあと `python mozc/tools/capture_window.py <展開先>/PFiles/Asteria/mozc_tool.exe --mode=config_dialog out.png` |

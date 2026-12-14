@@ -49,8 +49,8 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 | 精度(調整・回帰用) | `mozc/tools/eval_all.sh`(AJIMEE・慣用句・ニュアンス・日常) | 下がらないこと。Mozc より悪くなった問題を見る |
 | 精度(最終評価用) | `eval_baseline.py --data eval/sets/asteria-heldout.json` | **調整に使わない**。報告にだけ使う(eval/README.md) |
 | GPU の負荷 | `mozc/tools/cost_bench.py`(AI の稼働率) | GPU の使用率は他のアプリで揺れるので、計算の時間で比べる |
-| Space の待ち・ノート PC | `mozc/tools/space_latency.py ASTERIA_LM_DEVICE=cpu` | 固まらない。正解数も出る |
-| 落ちない・待たせない | `mozc/tools/stress_test.py`(GPU と `ASTERIA_LM_DEVICE=cpu`) | 異常終了なし、変換の最大が上限内 |
+| Space の待ち・ノート PC | `mozc/tools/space_latency.py KOTORI_LM_DEVICE=cpu` | 固まらない。正解数も出る |
+| 落ちない・待たせない | `mozc/tools/stress_test.py`(GPU と `KOTORI_LM_DEVICE=cpu`) | 異常終了なし、変換の最大が上限内 |
 | 予測 | `mozc/eval_predict.py --warm 1`(`--suggest` で入力中の候補) | 当たり・節約文字数・外れ候補の割合 |
 | 単体テスト | `bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test` | 通る(CI でも回る) |
 | 設定画面 | `mozc/tools/capture_window.py`(MSI を展開した mozc_tool) | 崩れない。倍率・ダークモード |
