@@ -22,12 +22,13 @@ BAZEL_LLVM・runfiles の写しを毎回そろえることになる。この 1 �
 param(
   [Parameter(Mandatory = $true)][string]$Name,
   [string]$AsteriaRef = 'origin/main',
-  [string]$Root = 'D:\dev',
-  [string]$MozcRepo = 'D:\dev\mz',
-  [string]$ThirdParty = 'D:\dev\mz\src\third_party',
-  [string]$DataFrom = 'D:\dev\mz\src\data\kotori',
-  [string]$BinRoot = 'D:\dev\bins',
-  [string]$DiskCache = 'D:/bazel-disk-cache-local',
+  # 置き場は D:\Asteria にまとめる(2026-12-14。docs/DEVELOPMENT.md の 1.6)。
+  [string]$Root = 'D:\Asteria\mozc\trees',
+  [string]$MozcRepo = 'D:\Asteria\mozc\base',
+  [string]$ThirdParty = 'D:\Asteria\mozc\base\src\third_party',
+  [string]$DataFrom = 'D:\Asteria\mozc\base\src\data\kotori',
+  [string]$BinRoot = 'D:\Asteria\builds\bins',
+  [string]$DiskCache = 'D:/Asteria/cache/bazel',
   [string]$Snapshot = '',
   [switch]$Recreate
 )
