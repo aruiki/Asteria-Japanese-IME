@@ -276,7 +276,7 @@ def check_contents(msi: pathlib.Path, work: pathlib.Path, check: Checks, require
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("tag", nargs="?", default="")
-    ap.add_argument("--work", default=str(pathlib.Path.home() / "kotori-dev" / "work" / "check-release"))
+    ap.add_argument("--work", default=r"D:\Asteria\builds\check-release")  # Asteria: 置き場は D:\Asteria(C ドライブに 1.5 GB を落とさない)
     ap.add_argument("--local", default="", help="手元の MSI の中身だけを確かめる(ハッシュと前の版は見ない)")
     ap.add_argument("--previous-local", default="", help="比較する公開済みMSI。--localと併用し、ProductVersionの先頭3項目で更新可能か確認する")
     ap.add_argument("--require-generator", action="store_true", help="新リリースの学習済み追加モデルを必須とする")
