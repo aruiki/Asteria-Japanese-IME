@@ -131,6 +131,7 @@ fn open_eval_scorer(
         histories.push(Arc::new(h));
     }
     asteria_engine::open_scorer(asteria_engine::ScorerOptions {
+        integrated: false,
         bundle_dir,
         lm_file,
         runtime_dir,

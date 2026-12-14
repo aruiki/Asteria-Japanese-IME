@@ -113,12 +113,14 @@ fn cstring(s: &str) -> CString {
 }
 
 /// 辞書・モデルを読み、エンジンを作る(専用のスレッドで呼ばれる)。
+#[allow(clippy::too_many_arguments)]
 pub fn load_engine(
     dict_path: &Path,
     model_dir: Option<&Path>,
     runtime_dir: Option<&Path>,
     tier: LmQuality,
     gpu: bool,
+    integrated: bool,
     history_path: Option<&Path>,
     context_defaults: bool,
 ) -> anyhow::Result<Engine> {
@@ -144,6 +146,7 @@ pub fn load_engine(
                 runtime_dir: runtime_dir.unwrap_or(dir),
                 tier,
                 gpu,
+                integrated,
                 dict: Some(Arc::clone(&dict)),
                 histories,
             })?;
@@ -234,6 +237,8 @@ pub unsafe extern "C" fn asteria_engine_open(
                 runtime.as_deref(),
                 tier,
                 gpu != 0,
+                // 2 は内蔵 GPU も使ってよい(docs/adr/0078)。0 と 1 は前と同じ。
+                gpu == 2,
                 history.as_deref(),
                 defaults,
             )
