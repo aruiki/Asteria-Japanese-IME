@@ -37,7 +37,8 @@ $bazelArgs = @('test') + $targets + @('--config', 'release_build',
 "テスト $($targets.Count) 本: $Tree" | Out-File -Encoding utf8 $Log
 # bazel は経過を標準エラーに書く。PowerShell 5.1 は Stop のままだとそれで止まるので、ここだけ続ける。
 $ErrorActionPreference = 'Continue'
-& bazelisk @bazelArgs *>> $Log
+# *>> は UTF-16 で足すので、頭の行(UTF-8)と混ざって読めなくなる。UTF-8 にそろえて書く。
+& bazelisk @bazelArgs 2>&1 | ForEach-Object { "$_" } | Out-File -Append -Encoding utf8 $Log
 $code = $LASTEXITCODE
 "exit=$code" | Out-File -Append -Encoding utf8 $Log
 Write-Output "テスト $($targets.Count) 本、exit=$code、記録: $Log"

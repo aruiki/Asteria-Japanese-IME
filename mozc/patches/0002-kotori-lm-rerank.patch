@@ -39298,10 +39298,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..5dd613f9f
+index 000000000..add11c6c5
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5998 @@
+@@ -0,0 +1,6152 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42012,6 +42012,101 @@ index 000000000..5dd613f9f
 +        reading.resize(reading.size() - key_tail.size());
 +      }
 +    }
++    // Asteria: エンジンの文節は長い(「子どもの笑顔」で 1 文節)。文節ごと覚えると、選んだ語のほかの語まで
++    // 覚えた表記に入り、手がかりの語もなくなって(ほかの文節がない)、次から効かなかった(2026-12-15、カード 100)。
++    // 違う所を含む文節の中の語(候補の内側の区切り)だけを覚え、同じ文節のほかの語を手がかりに足す。
++    if (chosen != rejected && top.key == seg.key() && absl::StartsWith(top.value, chosen)) {
++      const std::vector<std::string> a = Util::SplitStringToUtf8Chars(chosen);
++      const std::vector<std::string> b = Util::SplitStringToUtf8Chars(rejected);
++      size_t pre = 0, pre_bytes = 0;
++      while (pre < a.size() && pre < b.size() && a[pre] == b[pre]) pre_bytes += a[pre++].size();
++      size_t suf = 0, suf_bytes = 0;
++      while (suf < a.size() - pre && suf < b.size() - pre &&
++             a[a.size() - 1 - suf] == b[b.size() - 1 - suf]) {
++        suf_bytes += a[a.size() - 1 - suf].size();
++        ++suf;
++      }
++      // 漢字の語の途中で切らない(子供/子ども の共通の「子」は違う所に入れる)。
++      auto kanji = [](const std::string& c) { return Util::IsScriptType(c, Util::KANJI); };
++      while (pre > 0 && kanji(a[pre - 1])) pre_bytes -= a[--pre].size();
++      while (suf > 0 && kanji(a[a.size() - suf])) suf_bytes -= a[a.size() - suf--].size();
++      // 確定した表記の中の違う所: [pre_bytes, diff_end)。これと重なる内側の語を集める。
++      const size_t diff_end = chosen.size() - suf_bytes;
++      size_t value_at = 0, key_at = 0;
++      size_t span_begin = std::string::npos, span_end = 0, key_begin = 0, key_end = 0;
++      std::vector<std::string> others;
++      for (const auto& inner : top.inner_segments()) {
++        const size_t v0 = value_at, v1 = value_at + inner.GetValue().size();
++        const size_t k0 = key_at, k1 = key_at + inner.GetKey().size();
++        value_at = v1;
++        key_at = k1;
++        if (v1 > chosen.size()) break;
++        if (v0 < diff_end && v1 > pre_bytes) {
++          if (span_begin == std::string::npos) {
++            span_begin = v0;
++            key_begin = k0;
++          }
++          span_end = v1;
++          key_end = k1;
++        } else {
++          others.emplace_back(inner.GetValue());
++        }
++      }
++      // 内側の区切りがない候補(文節が 1 語のまま)は、読みはそのままで、表記の違う所だけを覚える。
++      if ((span_begin == 0 && span_end >= chosen.size()) && (pre > 0 || suf > 0) &&
++          pre + suf < a.size() && pre + suf < b.size()) {
++        const std::string same = absl::StrCat(chosen.substr(0, pre_bytes), chosen.substr(diff_end));
++        std::vector<std::string> same_cues = kotori::ContextHistory::CuesOf(same, 1);
++        if (!same_cues.empty()) {
++          const std::string narrow_chosen = chosen.substr(pre_bytes, diff_end - pre_bytes);
++          const std::string narrow_rejected =
++              rejected.substr(pre_bytes, rejected.size() - suf_bytes - pre_bytes);
++          if (debug) {
++            std::fprintf(stderr, "[context_history] narrow %s %s<-%s -> %s<-%s\n", reading.c_str(),
++                         chosen.c_str(), rejected.c_str(), narrow_chosen.c_str(),
++                         narrow_rejected.c_str());
++          }
++          chosen = narrow_chosen;
++          rejected = narrow_rejected;
++          for (std::string& c : same_cues) cues.push_back(std::move(c));
++          span_begin = std::string::npos;  // 下の内側の区切りでの絞り込みはしない。
++        }
++      }
++      if (span_begin != std::string::npos && (span_begin > 0 || span_end < chosen.size()) &&
++          span_begin <= pre_bytes && chosen.size() - span_end <= suf_bytes &&
++          key_end <= reading.size()) {
++        const size_t tail = chosen.size() - span_end;
++        std::string narrow_reading = reading.substr(key_begin, key_end - key_begin);
++        std::string narrow_chosen = chosen.substr(span_begin, span_end - span_begin);
++        std::string narrow_rejected = rejected.substr(span_begin, rejected.size() - tail - span_begin);
++        // 語の後ろの同じひらがな(子供の/子どもの の「の」)は、読みと一緒に外す。
++        while (!narrow_chosen.empty() && !narrow_rejected.empty() && !narrow_reading.empty()) {
++          const std::vector<std::string> c = Util::SplitStringToUtf8Chars(narrow_chosen);
++          const std::vector<std::string> r = Util::SplitStringToUtf8Chars(narrow_rejected);
++          const std::vector<std::string> k = Util::SplitStringToUtf8Chars(narrow_reading);
++          if (c.size() < 2 || r.size() < 2 || c.back() != r.back() || c.back() != k.back() ||
++              !Util::IsScriptType(c.back(), Util::HIRAGANA)) {
++            break;
++          }
++          narrow_chosen.resize(narrow_chosen.size() - c.back().size());
++          narrow_rejected.resize(narrow_rejected.size() - r.back().size());
++          narrow_reading.resize(narrow_reading.size() - k.back().size());
++        }
++        if (Util::CharsLen(narrow_reading) >= 2 && narrow_chosen != narrow_rejected) {
++          if (debug) {
++            std::fprintf(stderr, "[context_history] narrow %s %s<-%s -> %s %s<-%s\n", reading.c_str(),
++                         chosen.c_str(), rejected.c_str(), narrow_reading.c_str(),
++                         narrow_chosen.c_str(), narrow_rejected.c_str());
++          }
++          reading = std::move(narrow_reading);
++          chosen = std::move(narrow_chosen);
++          rejected = std::move(narrow_rejected);
++          for (const std::string& o : others) {
++            for (std::string& c : kotori::ContextHistory::CuesOf(o, 1)) cues.push_back(std::move(c));
++          }
++        }
++      }
++    }
 +    // 全角・半角だけの違い(AI の文の「!」と、確定のときに書き方の設定で直った「！」など)は、選び直しではない。
 +    // 覚えると、同じ文の選び直しを当てはめるときに AI の文と合わなくなる(docs/adr/0081)。
 +    if (chosen == rejected ||
@@ -43078,6 +43173,65 @@ index 000000000..5dd613f9f
 +  // (EngineConverter::Convert)。
 +  if (background && (ai == ASTERIA_ENGINE_AI_NO_SCORER || ai == ASTERIA_ENGINE_AI_FAILED)) {
 +    return std::optional<ResizeSegmentsRequest>(std::nullopt);
++  }
++  // Asteria: 利用者の文脈つきの学習(docs/adr/0075)をエンジンの結果にも効かせる。エンジンは利用者の学習の
++  // ファイルを持たず(同梱の手がかりだけ)、C++ の経路の学習の点はエンジンを使うときに通らなかったので、
++  // 選び直して確定しても同じ手がかりの文で前の表記に戻っていた(2026-12-15、カード 100。学習の流れが
++  // エンジンなしで 6/6、ありで 4/6)。エンジンは点を返さないので、学習の点がエンジンの 1 番目より高い文を
++  // 1 番目にする。一覧になければ、1 番目の文節の退けた表記を選んだ表記に置き換えた文を作る。手がかりの語が
++  // 前の文か文の中にあるときだけ効く(手がかりのない文には広げない)。
++  // C++ の経路の「AI の強い確信を 1 回の古い選択で覆さない」(点の差 context_margin_ 以内)の代わりに、
++  // エンジンの上位 kEngineLearnRank 件の中の文だけを選ぶ。エンジンが作らなかった文は、同じ選び直しを
++  // 2 回以上したときだけ作る(連続入力の試験で、ばらばらに選んだ 1 回で「会議の資料」が「史料」になった)。
++  if (context_history_ != nullptr && context_history_->size() > 0 && LearnsContext(request)) {
++    std::vector<AsteriaEngineClient::Choice>& cs = *choices;
++    const int64_t now = absl::ToUnixSeconds(absl::Now());
++    const double top_learned = context_history_->Score(reading, context, cs.front().surface, now);
++    size_t best = 0;
++    double best_learned = top_learned;
++    constexpr size_t kEngineLearnRank = 3;
++    for (size_t i = 1; i < std::min(cs.size(), kEngineLearnRank); ++i) {
++      const double learned = context_history_->Score(reading, context, cs[i].surface, now);
++      if (learned > best_learned) {
++        best = i;
++        best_learned = learned;
++      }
++    }
++    if (best == 0 && dictionary_ != nullptr) {
++      // 手がかりは文の全体で探す(文節だけでは、ほかの文節にある手がかりが見えない)。
++      const std::string cue_context = absl::StrCat(context, cs.front().surface);
++      std::optional<AsteriaEngineClient::Choice> made;
++      for (size_t j = 0; j < cs.front().segments.size() && !made; ++j) {
++        for (const std::string& v :
++             context_history_->Variants(reading, cue_context, cs.front().segments[j].surface)) {
++          AsteriaEngineClient::Choice c = cs.front();
++          c.segments[j].surface = v;
++          c.surface.clear();
++          for (const AsteriaEngineClient::Segment& seg : c.segments) c.surface += seg.surface;
++          if (!MatchesReading(*dictionary_, single_kanji_, c.surface, reading)) continue;
++          // 1 回の選び直しは、選んだ表記に +w、退けた表記に -w で差が 2w。2 回で 4w になる。
++          if (context_history_->Score(reading, context, c.surface, now) - top_learned <=
++              2.5 * context_weight_) {
++            continue;
++          }
++          made = std::move(c);
++          break;
++        }
++      }
++      if (made) {
++        cs.insert(cs.begin(), std::move(*made));
++        if (debug) {
++          std::fprintf(stderr, "[context_history] engine %s -> %s (made)\n", cs[1].surface.c_str(),
++                       cs.front().surface.c_str());
++        }
++      }
++    } else if (best != 0) {
++      if (debug) {
++        std::fprintf(stderr, "[context_history] engine %s -> %s\n", cs.front().surface.c_str(),
++                     cs[best].surface.c_str());
++      }
++      std::rotate(cs.begin(), cs.begin() + best, cs.begin() + best + 1);
++    }
 +  }
 +  // Asteria: Mozc の 1 番目に手で足した語があれば、その語を含むエンジンの文のうち一番よいものを使う(#295)。
 +  // 語の外(「が勝った」など)は AI に任せる。含む文がなければ Mozc の答えのまま(ユーザー辞書の語と同じ)。

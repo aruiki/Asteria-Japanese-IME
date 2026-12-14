@@ -8,6 +8,10 @@
 
 手元の環境は `D:\Asteria` に作り直した(DEVELOPMENT.md の 1.6)。
 
+**安定化(カード 100)**: 出発点を測った([stability-baseline-20261215](verification/stability-baseline-20261215.md))。
+直した: エンジンを使うと選び直しが次の変換に効かなかった件([engine-learning-20261215](verification/engine-learning-20261215.md)、未リリース)。
+次の候補: GPU で 250 文字を超える読みの変換が 1.7〜2.4 秒、8 時間の連続入力、アプリの表、上書きの版の表。
+
 ## 内蔵 GPU を既定でオン、Low に落とさない(2026-12-14、ADR 0078 の追記、未リリース)
 
 利用者の指示「最初からオンに。Low は精度が低すぎる」。内蔵 GPU だけのノートで stemstudio が「s手ms辻お」になっていた
