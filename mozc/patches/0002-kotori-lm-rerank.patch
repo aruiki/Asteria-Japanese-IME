@@ -32825,7 +32825,7 @@ index 4bbcddeca..8985fb69a 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..fa7ea72c6
+index 000000000..127bd355f
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
 @@ -0,0 +1,124 @@
@@ -32903,7 +32903,7 @@ index 000000000..fa7ea72c6
 +
 +/* 開く。読み込みは裏で行い、すぐ返る(状態は asteria_engine_status)。
 + * dict_path: Rust の system.dict。model_dir: genmai・TinySwallow などの置き場。runtime_dir: llama.cpp の DLL の置き場
-+ * (NULL なら model_dir)。tier: "low" / "standard" / "high" / "unreal"(NULL なら standard)。gpu: 0 なら CPU。
++ * (NULL なら model_dir)。tier: "low" / "standard" / "high" / "unreal"(NULL なら standard)。gpu: 0 なら CPU、1 なら専用 GPU、2 なら専用 GPU がなければ内蔵 GPU も使う。
 + * history_path: 利用者の文脈の学習のファイル(NULL なら学習しない)。context_defaults: 0 以外なら同梱の手がかりを使う。
 + * model_dir が NULL なら AI なし(ラティスの順だけ)。失敗したら NULL。 */
 +AsteriaEngine* asteria_engine_open(const char* dict_path, const char* model_dir,
@@ -32955,7 +32955,7 @@ index 000000000..fa7ea72c6
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..bc0cf0647
+index 000000000..7cfe37d59
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
 @@ -0,0 +1,204 @@
@@ -33028,7 +33028,7 @@ index 000000000..bc0cf0647
 +};
 +
 +AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
-+                                              const std::string& runtime_dir, bool gpu) {
++                                              const std::string& runtime_dir, int gpu) {
 +  static AsteriaEngineClient* client = nullptr;
 +  static std::once_flag once;
 +  std::call_once(once, [&] {
@@ -33078,7 +33078,7 @@ index 000000000..bc0cf0647
 +    const std::string runtime = EnvOr("ASTERIA_ENGINE_RUNTIME_DIR", runtime_dir);
 +    const std::string tier = EnvOr("ASTERIA_ENGINE_TIER", "standard");
 +    AsteriaEngine* engine = api.open(dict.c_str(), model_dir.c_str(), runtime.c_str(),
-+                                     tier.c_str(), gpu ? 1 : 0, nullptr, 1);
++                                     tier.c_str(), gpu, nullptr, 1);
 +    if (engine == nullptr) {
 +      std::fprintf(stderr, "[asteria-engine] 開けない(辞書 %s、モデル %s)\n", dict.c_str(),
 +                   model_dir.c_str());
@@ -33165,10 +33165,10 @@ index 000000000..bc0cf0647
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..af0a2f59d
+index 000000000..7b9399dcd
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33219,8 +33219,9 @@ index 000000000..af0a2f59d
 +  // ASTERIA_RUST_ENGINE=1 のときだけ、最初の呼び出しで DLL を読み込んでエンジンを開く(読み込みは裏で進む)。
 +  // 使えないときは nullptr。model_dir・runtime_dir は LmRewriter のモデルの置き場(環境変数で上書きできる:
 +  // ASTERIA_ENGINE_DLL・ASTERIA_ENGINE_DICT・ASTERIA_ENGINE_RUNTIME_DIR・ASTERIA_ENGINE_TIER)。
++  // gpu は asteria_engine_open と同じ(0 = CPU、1 = 専用 GPU、2 = 内蔵 GPU も使う)。
 +  static AsteriaEngineClient* Get(const std::string& model_dir, const std::string& runtime_dir,
-+                                  bool gpu);
++                                  int gpu);
 +
 +  State state() const;
 +
@@ -39297,10 +39298,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..eae83df2b
+index 000000000..5dd613f9f
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,5990 @@
+@@ -0,0 +1,5998 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41880,6 +41881,9 @@ index 000000000..eae83df2b
 +
 +bool LmRewriter::EngineFits() const {
 +  if (!HasGpu()) return false;
++  // Asteria: 内蔵 GPU(共有メモリ 3 GiB 以上で選ばれたもの)でも使う。英語の名前(stemstudio → stemstudio)や
++  // 文の選び直しはエンジンが出すので、使わないとノートで stemstudio が「s手msつぢお」になった(2026-12-14)。
++  if (LlamaGpuIsIntegrated()) return true;
 +  // GPU のメモリの合計がこれ以上(MiB)。6 GB の GPU を入れ、4 GB の GPU を外す。
 +  // エンジンを入れると変換サーバーの GPU のメモリは 2.1 → 3.9 GB(RTX 3060、日常の文、2026-12-02)。
 +  // ASTERIA_ENGINE_MIN_VRAM_MB で変えられる(弱い GPU を真似て確かめるため)。
@@ -41888,6 +41892,11 @@ index 000000000..eae83df2b
 +    return v != nullptr ? static_cast<size_t>(std::atoll(v)) : size_t{5632};
 +  }();
 +  return LlamaGpuMemoryMb() >= min_mb;
++}
++
++int LmRewriter::EngineGpu() const {
++  // Asteria: エンジンにも同じ GPU を使わせる(内蔵 GPU なら 2。docs/adr/0078)。
++  return LlamaGpuIsIntegrated() ? 2 : 1;
 +}
 +
 +bool LmRewriter::TabUsesAi(const config::Config& config) const {
@@ -42948,7 +42957,7 @@ index 000000000..eae83df2b
 +  // (docs/adr/0024)。エンジンは Standard のモデルを使うので、CPU では変換が遅くなり、CI の受入れ
 +  // (GPU のないランナー)で F6 → Enter の確定が間に合わなかった(2026-12-01)。
 +  if (!EngineFits()) return std::nullopt;
-+  AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
++  AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
 +  if (engine == nullptr) return std::nullopt;
 +  const bool debug = Env("KOTORI_LM_DEBUG") != nullptr;
 +  // Asteria: 評価の道具(converter_main)は取り直しをしないので、読み込みの途中の変換は AI を通らない。
@@ -44334,7 +44343,7 @@ index 000000000..eae83df2b
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
 +            // 辞書とモデルは自分のスレッドで読む。
-+            if (EngineFits()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, true);
++            if (EngineFits()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
 +          }
 +          // Asteria: 取り直しの時間は、変換の要求(Touch)を待たずにここでも決める(起動して最初の入力から
 +          // 先回りの変換を始めるため。打鍵ごとの要求に頼ると、要求が来ない経路で最初の Space が
@@ -45293,10 +45302,10 @@ index 000000000..eae83df2b
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..fd9529aa0
+index 000000000..810b533b9
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,766 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45734,6 +45743,8 @@ index 000000000..fd9529aa0
 +  void ClearPredictions() const;
 +  // AI を載せる GPU があるか。通常入力ではワーカーの判定済み結果だけを読む。
 +  bool HasGpu() const;
++  // Asteria: エンジンに渡す GPU の指定(1 = 専用 GPU、2 = 内蔵 GPU も使う)。
++  int EngineGpu() const;
 +  // Asteria: AI で文を選び直すエンジンも載せられる GPU か(エンジンは自分のモデルを読むので、GPU のメモリを
 +  // C++ の分と合わせて 4 GB ほど使う。足りない GPU では C++ の経路だけにする。2026-12-02)。
 +  bool EngineFits() const;

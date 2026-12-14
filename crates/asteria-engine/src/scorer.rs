@@ -30,6 +30,8 @@ pub struct ScorerOptions<'a> {
     pub runtime_dir: &'a Path,
     pub tier: LmQuality,
     pub gpu: bool,
+    /// 専用 GPU がないとき内蔵 GPU を使ってよいか(docs/adr/0078。Mozc 版で内蔵 GPU を選んだとき)。
+    pub integrated: bool,
     /// 読みの確認に使う辞書。
     pub dict: Option<Arc<Dictionary>>,
     /// 文脈の学習(同梱の手がかり、利用者の学習)。並べ替えの後に [`HistoryScorer`] で重ねる。
@@ -62,7 +64,7 @@ pub fn open_scorer(opts: ScorerOptions<'_>) -> Result<(Box<dyn Scorer>, ScoreWei
             opts.runtime_dir,
             opts.tier,
             opts.gpu,
-            false,
+            opts.integrated,
             Arc::clone(&tel),
         )
         .context("MultiModelScorer 初期化失敗")?;
@@ -95,7 +97,7 @@ pub fn open_scorer(opts: ScorerOptions<'_>) -> Result<(Box<dyn Scorer>, ScoreWei
     }
 
     let target = opts.lm_file.context("--lm または --bundle が必要です")?;
-    let info = asteria_lm::init_runtime(Some(opts.runtime_dir), opts.gpu, false);
+    let info = asteria_lm::init_runtime(Some(opts.runtime_dir), opts.gpu, opts.integrated);
     let scorer = ZenzScorer::open_compatible(target, THREADS)
         .with_context(|| format!("{} を LM として読めない", target.display()))?;
     let weights = ScoreWeights::from_model(scorer.model()).unwrap_or_default();
