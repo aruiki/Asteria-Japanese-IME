@@ -104,7 +104,7 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 - **MSI の版**: リリースごとに `version.bzl` の BUILD を上げている(カード 22、35)。同じ版の MSI を上書きしても
   ファイルは入れ替わらない。Mozc の `mozc_version.py` は `BUILD = <数>` の数しか読まない(足し算は無視される)。
   CI のログで書き換えが成功していても、**出来上がった MSI の ProductVersion で確かめる**(beta.5 で見落とした)。
-- **内蔵 GPU は既定では AI に使わない**: 専用 GPU(VRAM 3 GiB 以上)だけを使う(docs/adr/0024)。設定「内蔵 GPU で AI を動かす(試験的)」がオンで専用 GPU がないときだけ、内蔵 GPU に zenz を載せ、品質や時間の上限は GPU のない PC と同じにする(docs/adr/0078)。
+- **内蔵 GPU は既定で AI に使う(2026-12-14 から)**: 専用 GPU(VRAM 3 GiB 以上)があればそれを、なければ共有メモリ 3 GiB 以上の内蔵 GPU を使い、品質・LLM・時間の上限は専用 GPU と同じにする(docs/adr/0078)。設定は `asteria_use_integrated_gpu`(既定オン。前の `kotori_use_integrated_gpu` は保存済みのオフが残るので使わない)。Low(CPU)はどちらの GPU もない PC だけ。
 - **v5.5.0 で Mozc 版が古い状態に戻っていた(2026-11-30 に発見)**: Rust 版への置き換えのコミットで、`mozc/patches/` が
   v5.1〜5.2 ごろの中身に、`mozc/tools/`・`training/`・`eval/imebench/` の一部が消えていた。新しいコードは 1 行もない
   (docs/verification/patch-0002-audit-20261130.md)。v5.4.0 に戻した(#263)。大きな置き換えの後は、**最後に公開した版との

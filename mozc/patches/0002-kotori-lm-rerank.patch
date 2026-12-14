@@ -24279,7 +24279,7 @@ index ec0faf7e7..a75b28272 100644
  
    std::unique_ptr<config::Config> default_config;
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index abbf55d68..b5ba4ac29 100644
+index abbf55d68..608728857 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -30,12 +30,63 @@
@@ -24607,12 +24607,12 @@ index abbf55d68..b5ba4ac29 100644
 +      english_note->setWordWrap(true);
 +      english_note->setProperty("kotoriNote", true);
 +      l->addWidget(english_note);
-+      // Asteria: 内蔵 GPU(docs/adr/0078)。既定はオフ。
-+      kotoriIntegratedGpuCheckBox_ = new QCheckBox(QString::fromUtf8("内蔵 GPU で AI を動かす(試験的)"), page);
++      // Asteria: 内蔵 GPU(docs/adr/0078)。既定はオン。
++      kotoriIntegratedGpuCheckBox_ = new QCheckBox(QString::fromUtf8("内蔵 GPU で AI を動かす"), page);
 +      kotoriIntegratedGpuCheckBox_->setObjectName("kotoriIntegratedGpu");
 +      kotoriIntegratedGpuCheckBox_->setStyleSheet("font-weight: 600;");
 +      l->addWidget(kotoriIntegratedGpuCheckBox_);
-+      auto *igpu_note = new QLabel(QString::fromUtf8("専用の GPU がない PC で、CPU の代わりに内蔵 GPU を使います。品質は「軽い」で動きます。専用の GPU がある PC では変わりません。反映には PC の再起動が必要です。"), page);
++      auto *igpu_note = new QLabel(QString::fromUtf8("専用の GPU がない PC で、CPU の代わりに内蔵 GPU を使い、専用の GPU と同じ品質で動かします。専用の GPU がある PC では変わりません。反映には PC の再起動が必要です。"), page);
 +      igpu_note->setWordWrap(true);
 +      igpu_note->setProperty("kotoriNote", true);
 +      l->addWidget(igpu_note);
@@ -25440,7 +25440,7 @@ index abbf55d68..b5ba4ac29 100644
 +  kotoriLmCorrectionCheckBox_->setChecked(config.kotori_lm_correction());
 +  kotoriAiTypoCorrectionCheckBox_->setChecked(config.kotori_ai_typo_correction());
 +  kotoriLiveConversionCheckBox_->setChecked(config.kotori_live_conversion());
-+  kotoriIntegratedGpuCheckBox_->setChecked(config.kotori_use_integrated_gpu());
++  kotoriIntegratedGpuCheckBox_->setChecked(config.asteria_use_integrated_gpu());
 +  kotoriHomophoneHintsCheckBox_->setChecked(config.kotori_homophone_hints());
 +  kotoriRomajiEnglishCheckBox_->setChecked(config.kotori_romaji_english());
 +  kotoriLmQualityComboBox_->setEnabled(config.kotori_lm_enabled());
@@ -25476,7 +25476,7 @@ index abbf55d68..b5ba4ac29 100644
 +  config->set_kotori_lm_correction(kotoriLmCorrectionCheckBox_->isChecked());
 +  config->set_kotori_ai_typo_correction(kotoriAiTypoCorrectionCheckBox_->isChecked());
 +  config->set_kotori_live_conversion(kotoriLiveConversionCheckBox_->isChecked());
-+  config->set_kotori_use_integrated_gpu(kotoriIntegratedGpuCheckBox_->isChecked());
++  config->set_asteria_use_integrated_gpu(kotoriIntegratedGpuCheckBox_->isChecked());
 +  config->set_kotori_homophone_hints(kotoriHomophoneHintsCheckBox_->isChecked());
 +  config->set_kotori_romaji_english(kotoriRomajiEnglishCheckBox_->isChecked());
 +  config->set_kotori_lm_model_path(
@@ -26342,7 +26342,7 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..507cbb7a8
+index 000000000..6885045e6
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
 @@ -0,0 +1,736 @@
@@ -26440,7 +26440,7 @@ index 000000000..507cbb7a8
 +    {"kotori_live_conversion", 0, 0},
 +    {"kotori_homophone_hints", 0, 0},
 +    {"kotori_romaji_english", 0, 0},
-+    {"kotori_use_integrated_gpu", 0, 0},
++    {"asteria_use_integrated_gpu", 0, 0},
 +    {"kotori_recent_conversions", 0, 0},
 +    {"kotori_lm_model_path", 0, 1024},  // 文字列の長さの上限
 +};
@@ -26737,7 +26737,7 @@ index 000000000..507cbb7a8
 +  if (config.use_mode_indicator() != base_.use_mode_indicator()) {
 +    notices.append(QString::fromUtf8("入力モードの表示は、新しく開いたアプリから有効になります。"));
 +  }
-+  if (config.kotori_use_integrated_gpu() != base_.kotori_use_integrated_gpu()) {
++  if (config.asteria_use_integrated_gpu() != base_.asteria_use_integrated_gpu()) {
 +    notices.append(QString::fromUtf8("内蔵 GPU の設定は、PC を再起動すると有効になります。"));
 +  }
 +  QString message;
@@ -27186,7 +27186,7 @@ index 000000000..9d7b04e03
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..2cdcc29b1
+index 000000000..19aca1617
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 @@ -0,0 +1,432 @@
@@ -27419,7 +27419,7 @@ index 000000000..2cdcc29b1
 +  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
 +  QJsonObject config = Load(bridge).value("config").toObject();
 +  config["preedit_method"] = 1;
-+  config["kotori_use_integrated_gpu"] = true;
++  config["asteria_use_integrated_gpu"] = false;  // 既定はオン
 +  EXPECT_CALL(client_, SetConfig(_)).WillOnce(Return(true));
 +  const QJsonArray notices =
 +      bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
@@ -27624,7 +27624,7 @@ index 000000000..2cdcc29b1
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..6ea5615c2
+index 000000000..538683c1c
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
 @@ -0,0 +1,430 @@
@@ -27731,15 +27731,15 @@ index 000000000..6ea5615c2
 +      const QString name = QString::fromWCharArray(best_name.c_str());
 +      QString text;
 +      // AI を載せるのは専用 GPU で VRAM が 3 GB 以上のときだけ(rewriter/llama_runtime.h)。
-+      // 内蔵 GPU(専用の VRAM が少ない)では、どの品質を選んでも Low で動く。
++      // 内蔵 GPU(専用の VRAM が少ない)は、設定「内蔵 GPU で AI を動かす」(既定オン)で使う(docs/adr/0078)。
 +      if (gb >= 3.0) {
 +        text = QString::fromUtf8("このPCのGPU: %1（VRAM %2 GB）。Standard以上を使えます。")
 +                   .arg(name)
 +                   .arg(gb, 0, 'f', 0);
 +      } else {
 +        text = QString::fromUtf8(
-+                   "このPCのGPU: %1（VRAM %2 GB）。どの品質を選んでもLowで動きます。"
-+                   "下の「内蔵 GPU で AI を動かす」をオンにすると、CPU の代わりにこの GPU を使います。")
++                   "このPCのGPU: %1（VRAM %2 GB）。内蔵 GPU なら、「内蔵 GPU で AI を動かす」がオンのとき"
++                   "専用の GPU と同じ品質で動きます。")
 +                   .arg(name)
 +                   .arg(gb, 0, 'f', 1);
 +      }
@@ -29739,7 +29739,7 @@ index 000000000..33001e56d
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..ccd23181a
+index 000000000..551024690
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1417 @@
@@ -29920,8 +29920,8 @@ index 000000000..ccd23181a
 +        {
 +          title: 'GPU', items: [
 +            {
-+              type: 'switch', key: 'kotori_use_integrated_gpu', label: '内蔵 GPU で AI を動かす', tags: [['試験的', 'lab']],
-+              desc: '専用の GPU がない PC 向け。再起動で反映します。',
++              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
++              desc: '専用の GPU がない PC で、専用の GPU と同じ品質で動かします。再起動で反映します。',
 +            },
 +          ],
 +        },
@@ -31095,7 +31095,7 @@ index 000000000..ccd23181a
 +      use_history_suggest: true, use_dictionary_suggest: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, kotori_use_integrated_gpu: false,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 1, 2], ['0', 1, 2], ['(){}[]', 1, 2], ['.,', 1, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -31681,7 +31681,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..7b3f36eef 100644
+index 7d735374e..e1e8a0d16 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -31693,7 +31693,7 @@ index 7d735374e..7b3f36eef 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,66 @@ message Config {
+@@ -360,6 +360,70 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -31731,7 +31731,7 @@ index 7d735374e..7b3f36eef 100644
 +  // Kotori: ライブ変換。入力中、AI の変換結果を未確定の文字として表示する(docs/adr/0077)。
 +  // Enter で表示どおりに確定し、Space で候補を出す。既定はオフ。
 +  optional bool kotori_live_conversion = 208 [default = false];
-+  // Kotori: 専用 GPU がない PC で、内蔵 GPU に AI を載せる(docs/adr/0078)。既定はオフ(試験的)。
++  // Kotori: 使わない(既定オフだったころの内蔵 GPU の設定)。既定をオンにしたので 218 に移した。
 +  optional bool kotori_use_integrated_gpu = 209 [default = false];
 +  // Asteria: 同音語のヒント。同じ読みの別の語が候補に並ぶとき、見分ける手がかりの語を説明に出す
 +  // (docs/adr/0079)。既定はオフ。
@@ -31756,6 +31756,10 @@ index 7d735374e..7b3f36eef 100644
 +  // Asteria: 思考時間(同じモデルのまま、考える量を変える)。0 = 速い(打ち間違いの直しを絞る)、1 = 標準、
 +  // 2 = じっくり(打ち間違いの読みを増やし、選んだ文を文節・カタカナで見直す)。
 +  optional uint32 asteria_think_level = 217 [default = 1];
++  // Asteria: 専用 GPU がない PC で、内蔵 GPU に AI を載せ、専用 GPU と同じ品質で動かす(docs/adr/0078)。
++  // 既定はオン(2026-12-14 の利用者の指示「最初からオンに。Low は精度が低すぎる」)。前の 209 は保存済みの
++  // オフが残るので、新しい番号にした。
++  optional bool asteria_use_integrated_gpu = 218 [default = true];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -38470,10 +38474,10 @@ index 000000000..a2f153529
 +}  // namespace mozc
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..cdda8ad9c
+index 000000000..c4d4d0348
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,445 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
@@ -38498,8 +38502,9 @@ index 000000000..cdda8ad9c
 +void QuietLog(ggml_log_level, const char*, void*) {}
 +
 +constexpr size_t kMinGpuMemory = size_t{3} << 30;  // 3 GiB
-+// 内蔵 GPU はメインメモリを共有する。zenz(最大 333 MB)と作業域が載れば足りる。
-+constexpr size_t kMinIntegratedMemory = size_t{2} << 30;  // 2 GiB
++// 内蔵 GPU はメインメモリを共有する。Asteria: 専用 GPU と同じ品質(zenz と LLM)で動かすので、
++// 専用 GPU と同じ 3 GiB 以上にする(docs/adr/0078)。
++constexpr size_t kMinIntegratedMemory = size_t{3} << 30;  // 3 GiB
 +
 +// 内蔵 GPU を使ってよいか(設定の kotori_use_integrated_gpu。docs/adr/0078)。
 +std::atomic<bool> g_allow_integrated{false};
@@ -38920,10 +38925,10 @@ index 000000000..cdda8ad9c
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..bf4fa3cc4
+index 000000000..5b97b4364
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,51 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -38946,9 +38951,8 @@ index 000000000..bf4fa3cc4
 +bool EnsureLlamaRuntime(const std::string& dir);
 +
 +// AI を載せる GPU。専用の GPU(内蔵 GPU は除く)のうち VRAM が最も大きいもので、VRAM が
-+// 3 GiB 以上のものだけを使う(docs/adr/0024)。内蔵 GPU はメインメモリを共有し、LLM を載せると
-+// 変換で固まることがあるため、既定では使わない。専用 GPU がなく LlamaAllowIntegratedGpu(true)
-+// なら、共有メモリ 2 GiB 以上の内蔵 GPU を使う(docs/adr/0078)。なければ nullptr(CPU で動かす)。
++// 3 GiB 以上のものだけを使う(docs/adr/0024)。専用 GPU がなく LlamaAllowIntegratedGpu(true)
++// (設定の既定)なら、共有メモリ 3 GiB 以上の内蔵 GPU を使う(docs/adr/0078)。なければ nullptr(CPU で動かす)。
 +// 環境変数 KOTORI_LM_DEVICE=cpu で GPU を使わない(評価用。ノート PC の再現)。
 +// EnsureLlamaRuntime の後に呼ぶ。
 +ggml_backend_dev_t LlamaGpuDevice();
@@ -38957,7 +38961,7 @@ index 000000000..bf4fa3cc4
 +bool LlamaHasGpu();
 +
 +// LlamaGpuDevice() が内蔵 GPU か(専用 GPU がなく、内蔵 GPU を許したとき。docs/adr/0078)。
-+// 内蔵 GPU では、品質・時間の上限などは GPU のない PC と同じにして、計算だけを GPU で行う。
++// Asteria: 内蔵 GPU でも、品質・時間の上限などは専用 GPU と同じにする(2026-12-14)。
 +bool LlamaGpuIsIntegrated();
 +
 +// 専用 GPU がないとき内蔵 GPU を使ってよいか。LlamaGpuDevice() を初めて呼ぶ前に決める
@@ -39293,7 +39297,7 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..2f7f6251e
+index 000000000..eae83df2b
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
 @@ -0,0 +1,5990 @@
@@ -39608,7 +39612,7 @@ index 000000000..2f7f6251e
 +  }
 +}
 +
-+// GPU のない PC(内蔵 GPU だけの PC を含む)。品質の設定に関係なく、LLM を使わず genmai を CPU で動かす
++// GPU のない PC(内蔵 GPU も使えない PC)。品質の設定に関係なく、LLM を使わず genmai を CPU で動かす
 +// (docs/adr/0024)。打っている間に裏で生成を済ませておくので、Space では採点だけになる。
 +Quality CpuQuality() { return {4, kMainModelName, 2, 0}; }
 +
@@ -41534,8 +41538,8 @@ index 000000000..2f7f6251e
 +  *llm = nullptr;
 +  missing_models_.clear();
 +  if (!config.kotori_lm_enabled()) return nullptr;
-+  LlamaAllowIntegratedGpu(config.kotori_use_integrated_gpu());
-+  // GPU のない PC(内蔵 GPU だけの PC を含む)では、品質の設定に関係なく Low にする。LLM は
++  LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
++  // GPU のない PC(内蔵 GPU も使えない PC)では、品質の設定に関係なく Low にする。LLM は
 +  // CPU では遅すぎ、Standard 以上の中身では変換が固まるため(docs/adr/0024)。
 +  const bool gpu = HasGpu();
 +  const Quality quality = gpu ? QualityOf(config.kotori_lm_quality()) : CpuQuality();
@@ -41869,8 +41873,9 @@ index 000000000..2f7f6251e
 +  // Kotori: 起動直後も打鍵でDLL/backendの初期化を待たない。
 +  // 評価専用の同期ロードだけは、従来どおり要求内で機器を調べる。
 +  if (!sync_load_) return gpu_available_.load();
-+  // 内蔵 GPU は計算を載せるだけで、品質や時間の上限は GPU のない PC と同じにする(docs/adr/0078)。
-+  return EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu() && !LlamaGpuIsIntegrated();
++  // Asteria: 内蔵 GPU も、品質・LLM・時間の上限を専用 GPU と同じにする(docs/adr/0078。2026-12-14 の
++  // 利用者の指示「Low は精度が低すぎる」。ノートで stemstudio が s手ms辻お になっていた)。
++  return EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu();
 +}
 +
 +bool LmRewriter::EngineFits() const {
@@ -44324,9 +44329,8 @@ index 000000000..2f7f6251e
 +          // Kotori: PrepareForが品質/モデルを選ぶ前に非同期側でGPUを判定する。
 +          // 判定中の入力は未準備の結果を使い、モデルロードやDLL初期化を待たない。
 +          if (config.kotori_lm_enabled()) {
-+            LlamaAllowIntegratedGpu(config.kotori_use_integrated_gpu());
-+            gpu_available_.store(EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu() &&
-+                                 !LlamaGpuIsIntegrated());
++            LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
++            gpu_available_.store(EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu());
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
 +            // 辞書とモデルは自分のスレッドで読む。

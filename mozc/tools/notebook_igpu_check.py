@@ -1,6 +1,6 @@
 """内蔵 GPU だけのノート PC で、AI を CPU で動かすときと内蔵 GPU で動かすときを比べる(docs/adr/0078、2026-12-11)。
 
-内蔵 GPU の設定(kotori_use_integrated_gpu)は実機で一度も確かめていないので既定はオフにしている。このスクリプトを
+内蔵 GPU の設定(asteria_use_integrated_gpu)はは 2026-12-14 に既定をオンにした(実機は未検証)。このスクリプトを
 ノートで流し、速さ(Space から候補が出るまで)と正解数、実際に使った機器を 1 つの JSON にまとめる。
 
 製品と同じ変換の処理(session_handler_main)を一時的なプロファイルで動かすので、利用者の設定と学習には触らない。
@@ -96,7 +96,7 @@ def main() -> None:
     print("この PC の画面の機器:", ", ".join(g.get("Name", "?") for g in report["gpus"]) or "(読めない)", flush=True)
     # 1. 今の既定(CPU の Low)。2. 内蔵 GPU をオン(製品の設定と同じ項目を一時的なプロファイルにだけ入れる)。
     report["runs"].append(run("cpu", args, ["KOTORI_LM_DEVICE=cpu"]))
-    report["runs"].append(run("igpu", args, ["--config", "kotori_use_integrated_gpu=true"]))
+    report["runs"].append(run("igpu", args, ["--config", "asteria_use_integrated_gpu=true"]))
     cpu, igpu = report["runs"]
     used_igpu = bool(igpu.get("device")) and not re.search(r"\bcpu\b", igpu.get("device", ""), re.I)
     report["igpu_used"] = used_igpu
