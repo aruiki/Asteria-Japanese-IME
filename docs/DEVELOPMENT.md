@@ -107,6 +107,23 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 
 ### 1.6 手元の置き場(リポジトリの外)
 
+開発用の PC では、Asteria のものを `D:\Asteria` にまとめる(2026-12-14。D ドライブを消した後に作り直した)。
+ほかのプロジェクトは置かない。`mozc/tools/setup_mozc_tree.ps1` の既定もこの置き場。
+
+| フォルダ | 中身 |
+| --- | --- |
+| `D:\Asteria\repo` | このリポジトリ(main)。作業は直接しない |
+| `D:\Asteria\work\<名前>` | 作業ごとの枝(`git -C D:\Asteria\repo worktree add ...`) |
+| `D:\Asteria\mozc\base` | Mozc の元(固定コミット + パッチ、LLVM・MSYS2・Qt、`src/data/kotori` のモデルと語彙)。`make_patches.sh` の基点 |
+| `D:\Asteria\mozc\trees\<名前>` | Mozc の作業ツリー |
+| `D:\Asteria\builds` | テスト版の MSI、評価用のバイナリ(`bins\<名前>`) |
+| `D:\Asteria\cache` | Bazel(`bazel`)と Cargo の一時保存 |
+| `D:\Asteria\backup` | 利用者の学習データ・設定のバックアップ(消さない) |
+| `D:\Asteria\logs` | ビルドとテストのログ |
+
+モデル(zenz・genmai・TinySwallow)は導入済みの Asteria(`C:\Program Files (x86)\Asteria`)から写せる。
+連語・短文語彙・固有名詞は 1.2・1.3 の道具で作る。
+
 - `~/mz`: Mozc の作業ツリー(ビルドの出力を含めて数 GB)。
 - `~/asteria-dev/`: 評価用のモデル(`models/`)、llama.cpp の公式ビルド(`tools/`)、変換用の Python 環境。
   中身は同じフォルダの README。
