@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.9.1/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.10.0/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,13 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.10.0 で変わったこと
+
+- **Tab で、AI が続きや言葉を当てにいくようになりました。** 入力中の窓に予測が出ていないときに Tab を押すと、AI が読みから考えた候補を出します。辞書にない新しい名前や言葉にも届きやすくなりました。Space の変換は今までどおりです。
+- **ローマ字で打った英語を、Tab で英語に戻せるようにしました。** 日本語のまま develop と打つと「でゔぇぉp」になりますが、Tab を押すと develop にできます。窓に「ＧｉｔＨｕｂ」のような全角の英字が出ているときは、Tab で半角の GitHub を選びます。
+- **Tab で何も起きないことがあったのを直しました。** 前に確定して覚えた「でゔぇぉp」が窓に出ているとき、Tab がそれを選んで何も変わりませんでした。
+- **ノート PC などの内蔵 GPU でも、AI が専用 GPU と同じ品質で動くようになりました。** これまで内蔵 GPU だけの PC では、CPU 向けの軽い設定で動いていて、英語の名前(stemstudio など)に変換できませんでした。今は最初から内蔵 GPU を使います(設定画面の「内蔵 GPU で AI を動かす」でオフにできます)。PC のメモリを多く使うので、メモリ 16 GB 以上をおすすめします。
 
 ## v5.9.1 で変わったこと
 
@@ -160,6 +167,6 @@ AsteriaのAIモデル・辞書・日本語変換はPCの中で動き、
 ## 動作環境
 
 - Windows 10 1809 以降 / Windows 11（64bit）、メモリ 8 GB 以上（16 GB 推奨）、ディスク約 1.7 GB（NVIDIA の GPU では約 2.2 GB）
-- AI は専用 GPU（ビデオメモリ 3 GB 以上）で動きます。GPU のない PC は CPU 向けの軽い設定で動きます。
+- AI は専用 GPU（ビデオメモリ 3 GB 以上）か、ノート PC などの内蔵 GPU で動きます。どちらもない PC は CPU 向けの軽い設定で動きます。
 
 [使い方と紹介（README）](https://github.com/aruiki/Asteria-Japanese-IME#readme) ／ [不具合・誤変換を報告](https://github.com/aruiki/Asteria-Japanese-IME/issues/new/choose)
