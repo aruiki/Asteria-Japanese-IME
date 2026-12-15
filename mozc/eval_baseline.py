@@ -30,6 +30,17 @@ from pathlib import Path
 from tools.conversion_quality import score_case, scoring_trace, split_scoring_requests, validate_items
 
 
+def _decode_candidate_line(raw_line: bytes) -> str:
+    """候補の行を UTF-8 で厳密に読む。内側の区切りの診断の行(segbdd)だけは壊れた文字を置き換える。
+    半角の数字を全角にした候補で、区切りの長さが半角のままのことがあり、全角の文字の途中で切れて
+    評価が止まった(2026-12-15、250 文字の読み。表示される候補の文字は壊れていない)。"""
+    try:
+        return raw_line.decode("utf-8", "strict")
+    except UnicodeDecodeError:
+        if raw_line.lstrip().startswith(b"segbdd:"):
+            return raw_line.decode("utf-8", "replace")
+        raise
+
 def kata_to_hira(s: str) -> str:
     return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
 
@@ -204,7 +215,7 @@ def run_conversions(args, exe, cwd, items, env):
                     in_segment = True
                     current.append(raw_line.decode("utf-8", "strict"))
                 elif in_segment:
-                    current.append(raw_line.decode("utf-8", "strict"))
+                    current.append(_decode_candidate_line(raw_line))
             if len(batch_blocks) != len(batch):
                 raise ValueError(f"出力件数 {len(batch_blocks)} != 問題数 {len(batch)}")
             blocks.extend(batch_blocks)

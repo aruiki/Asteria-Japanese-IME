@@ -24,6 +24,30 @@ use crate::{LmError, Model};
 
 const DEFAULT_THREADS: i32 = 4;
 const MAX_CANDS: usize = 32;
+/// LLM の採点に回す候補の、1 番目の候補と違う部分の文字数の合計の上限(2026-12-15、カード 100)。
+/// 候補は 1 番目と共通の頭をまとめて採点する(木)ので、量は違う部分の長さで決まる。長い読みで候補が
+/// 早くから分かれると(記号や絵文字まじりの 250 文字超)、ここが 2〜3 秒になっていた。ふつうの文は
+/// 違いが数文字なので、上限に当たらない。`ASTERIA_ENGINE_JUDGE_DIFF_CHARS` で変えられる(0 で上限なし)。
+const JUDGE_DIFF_CHAR_BUDGET: usize = 600;
+
+/// 読みの長さに応じた生成のビームの上限。`ASTERIA_ENGINE_LONG_BEAMS=0` で絞らない。
+fn beams_for_length(chars: usize) -> usize {
+    if std::env::var("ASTERIA_ENGINE_LONG_BEAMS").as_deref() == Ok("0") {
+        return usize::MAX;
+    }
+    match chars {
+        0..=80 => usize::MAX,
+        81..=160 => 4,
+        _ => 2,
+    }
+}
+
+fn judge_diff_char_budget() -> usize {
+    std::env::var("ASTERIA_ENGINE_JUDGE_DIFF_CHARS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(JUDGE_DIFF_CHAR_BUDGET)
+}
 const MAX_GENERATE_CHARS: usize = 120;
 const LAMBDA_LM: f32 = 1.0;
 const LAMBDA_LLM: f32 = 1.2;
@@ -736,6 +760,9 @@ impl MultiModelScorer {
             } else {
                 params.beams.min(4)
             };
+            // 生成は 1 文字ずつ、読みの長さ × ビームの数だけ計算する。長い読みでは並べる文を減らす
+            // (250 文字超で生成が 1〜2.5 秒かかっていた。2026-12-15、カード 100)。
+            let gen_beams = gen_beams.min(beams_for_length(request.reading.chars().count()));
             let draft_surfs: Vec<String> = request.candidates.iter().take(4).cloned().collect();
             let generated = self.primary.generate_with_drafts(
                 &request.left_context,
@@ -896,6 +923,29 @@ impl MultiModelScorer {
                 }
             }
 
+            // 違う部分の長さの合計に上限を置く。上の並び(zenz の上位・元の 1 番目・表記の置き換え・近い候補・
+            // 漢字の入れ替え)の順に入れ、2 件は必ず採点する。先に採点済みの候補は数えない。
+            let budget = judge_diff_char_budget();
+            if budget > 0 {
+                let top: Vec<char> = candidates[order[0]].chars().collect();
+                let mut used = 0usize;
+                let mut kept = 0usize;
+                eval_indices.retain(|&idx| {
+                    let cost = if cached_llm.contains_key(&candidates[idx]) {
+                        0
+                    } else {
+                        let chars: Vec<char> = candidates[idx].chars().collect();
+                        let common = chars.iter().zip(&top).take_while(|(a, b)| a == b).count();
+                        chars.len() - common
+                    };
+                    if kept >= 2 && used + cost > budget {
+                        return false;
+                    }
+                    used += cost;
+                    kept += 1;
+                    true
+                });
+            }
             let missing: Vec<String> = eval_indices
                 .iter()
                 .map(|&idx| candidates[idx].clone())
@@ -1134,6 +1184,15 @@ impl MultiModelScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_readings_use_fewer_generation_beams() {
+        // ふつうの長さは絞らない。長い読みほど減らす(カード 100)。
+        assert_eq!(beams_for_length(20), usize::MAX);
+        assert_eq!(beams_for_length(80), usize::MAX);
+        assert_eq!(beams_for_length(120), 4);
+        assert_eq!(beams_for_length(300), 2);
+    }
 
     #[test]
     fn missing_bundle_returns_load_error_and_does_not_panic() {
