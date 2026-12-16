@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.10.0/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.10.1/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,13 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.10.1 で変わったこと
+
+動きを安定させるための版です。新しい機能はありません。
+
+- **選び直した変換を、次の変換に生かすようにしました。** GPU で AI を使う PC では、候補を選び直しても、同じ言葉を次に変換したときに選び直す前の候補に戻っていました。今は、選び直した候補を覚えて、次から最初に出します。
+- **長い文章をまとめて変換するときの待ちを短くしました。** ふつうの文章を 250 文字ほど一度に変換すると、最大 2 秒ほど待つことがありました。今は 1 秒ほどで出ます。ふつうの長さの文の変換結果と速さは変わりません。
 
 ## v5.10.0 で変わったこと
 
