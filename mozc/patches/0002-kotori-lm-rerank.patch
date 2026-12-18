@@ -39480,10 +39480,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..8d8eeefd0
+index 000000000..b8b07163b
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6200 @@
+@@ -0,0 +1,6215 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42063,7 +42063,9 @@ index 000000000..8d8eeefd0
 +}
 +
 +bool LmRewriter::EngineFits() const {
-+  if (!HasGpu()) return false;
++  // Asteria: GPU のない PC は、同梱の mitsume があればエンジンで変換する(採点器は読まず、mitsume の
++  // 1 番目を答えにする。docs/adr/0096)。なければ今までどおり C++ の経路の軽い設定。
++  if (!HasGpu()) return MitsumeBundled();
 +  // Asteria: 内蔵 GPU(共有メモリ 3 GiB 以上で選ばれたもの)でも使う。英語の名前(stemstudio → stemstudio)や
 +  // 文の選び直しはエンジンが出すので、使わないとノートで stemstudio が「s手msつぢお」になった(2026-12-14)。
 +  if (LlamaGpuIsIntegrated()) return true;
@@ -42077,7 +42079,20 @@ index 000000000..8d8eeefd0
 +  return LlamaGpuMemoryMb() >= min_mb;
 +}
 +
++bool LmRewriter::MitsumeBundled() const {
++  static const bool bundled = [this] {
++    if (Env("ASTERIA_MITSUME_DLL") != nullptr) return true;
++    // ASTERIA_MITSUME_OFF で使わない(比べるため)。
++    if (Env("ASTERIA_MITSUME_OFF") != nullptr) return false;
++    const std::string runtime = runtime_dir_.empty() ? model_dir_ : runtime_dir_;
++    return FileUtil::FileExists(FileUtil::JoinPath(runtime, "mitsume_ggml.dll")).ok() &&
++           FileUtil::FileExists(FileUtil::JoinPath({model_dir_, "mitsume", "lexicon.dict"})).ok();
++  }();
++  return bundled;
++}
++
 +int LmRewriter::EngineGpu() const {
++  if (!HasGpu()) return 0;  // mitsume だけで選ぶ(docs/adr/0096)
 +  // Asteria: エンジンにも同じ GPU を使わせる(内蔵 GPU なら 2。docs/adr/0078)。
 +  return LlamaGpuIsIntegrated() ? 2 : 1;
 +}
@@ -45686,10 +45701,10 @@ index 000000000..8d8eeefd0
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..810b533b9
+index 000000000..62811936f
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,768 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -46132,6 +46147,8 @@ index 000000000..810b533b9
 +  // Asteria: AI で文を選び直すエンジンも載せられる GPU か(エンジンは自分のモデルを読むので、GPU のメモリを
 +  // C++ の分と合わせて 4 GB ほど使う。足りない GPU では C++ の経路だけにする。2026-12-02)。
 +  bool EngineFits() const;
++  // Asteria: mitsume(GPU のない PC の変換。docs/adr/0096)が同梱されているか。
++  bool MitsumeBundled() const;
 +  // この設定で LLM を使うか(GPU があり、AI モデルが zenz のみでない)。
 +  bool UsesLlm(const config::Config& config) const;
 +  // Asteria: Tab を押したときに AI を使うか。続きの予測(predict_、既定は廃止)か、当てにいく Tab

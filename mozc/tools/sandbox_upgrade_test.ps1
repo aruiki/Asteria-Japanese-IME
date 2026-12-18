@@ -11,7 +11,8 @@
 
   -Old・-New には、順に入れるものを並べられる(例: 本体の MSI と高速化の MSI)。.msi は msiexec /qn、
   .exe(Asteria-Setup.exe)は /quiet で動かす。.exe には同じフォルダーの *.msi も渡す(Burn は exe の隣の
-  同じ名前の MSI を、受け取らずに使う)。Sandbox には NVIDIA のドライバーがないので、Setup.exe は高速化を入れない。
+  同じ名前の MSI を、受け取らずに使う)。Sandbox は手元の GPU のドライバーを引き継ぐ(2026-12-18 に確認。nvcuda.dll が見える)ので、NVIDIA の PC では
+  Setup.exe は高速化を入れ、mitsume(GPU のない PC 向け)は入れない。mitsume を試すときは MSI を -New に並べる。
 
   結果: <Out>\0-clean.txt・1-old.txt・2-new.txt(状態)、old-<n>.log・new-<n>.log(詳しいログ)、exit.txt。
   Windows の機能「Windows サンドボックス」が要る。同時に 1 つしか動かない。

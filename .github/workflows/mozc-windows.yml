@@ -455,6 +455,54 @@ jobs:
           path: AsteriaCuda64.msi
           if-no-files-found: error
 
+  # GPU のない PC の変換の追加パッケージ(docs/adr/0096)。mitsume のモデル(版と SHA-256 を固定)と DLL(コミットを
+  # 固定)から AsteriaMitsume64.msi を作る。本体の MSI は上限(1.8 GiB、0086)に近いので分ける。
+  mitsume-addon:
+    name: AsteriaMitsume64.msi (x64)
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: mitsume
+        uses: actions/cache@v4
+        with:
+          path: target/mitsume
+          key: mitsume-${{ hashFiles('training/mitsume/*') }}
+      - name: mitsume のモデルと DLL を用意する
+        if: steps.mitsume.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          mkdir -p target/mitsume
+          bash training/mitsume/fetch.sh target/mitsume/mitsume
+          bash training/mitsume/build_dll.sh "$RUNNER_TEMP/mitsume-engine" target/mitsume/mitsume_ggml.dll
+      - name: WiX を入れる
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: 追加パッケージを作る
+        shell: pwsh
+        run: pwsh mozc/mitsume-addon/build_addon.ps1 -ModelDir target/mitsume/mitsume -Dll target/mitsume/mitsume_ggml.dll -Out AsteriaMitsume64.msi
+      - name: 中身を確かめる
+        shell: pwsh
+        run: |
+          $x = Join-Path $env:RUNNER_TEMP 'mitsume-addon-x'
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$(Resolve-Path AsteriaMitsume64.msi)`" /qn TARGETDIR=`"$x`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a が $($p.ExitCode) で失敗した" }
+          $d = Join-Path $x 'PFiles\Asteria'
+          foreach ($f in 'mitsume_ggml.dll','mitsume\lexicon.dict','mitsume\model.safetensors','mitsume\LICENSE','mitsume\NOTICE-mitsume.txt') {
+            if (-not (Test-Path (Join-Path $d $f))) { throw "$f が入っていない" }
+          }
+          Get-ChildItem -Recurse $d | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AsteriaMitsume64.msi
+          path: AsteriaMitsume64.msi
+          if-no-files-found: error
+
   # 公開する(手で実行したときだけ。docs/adr/0091・0092)。Setup.exe を作り、2 つの MSI を配布用のリポジトリ
   # aruiki/asteria-downloads の v<版> に置いてから、本体のリリースに Asteria-Setup.exe と checksums.txt だけを付けて出す。
   # リリースを最後に作るので、Setup.exe のない Latest が出ることはない(v5.8.0 では MSI だけが付いて、
@@ -463,7 +511,7 @@ jobs:
   publish:
     name: Asteria-Setup.exe と公開
     if: github.event_name == 'workflow_dispatch'
-    needs: [build, cuda-addon]
+    needs: [build, cuda-addon, mitsume-addon]
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -488,13 +536,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: AsteriaCuda64.msi
+      - uses: actions/download-artifact@v4
+        with:
+          name: AsteriaMitsume64.msi
       - name: WiX を入れる
         shell: pwsh
         run: dotnet tool install --global wix --version 5.0.2
       - name: Setup.exe を作る
         shell: pwsh
         run: |
-          pwsh mozc/bundle/build_bundle.ps1 -MainMsi Asteria64.msi -CudaMsi AsteriaCuda64.msi -Version $env:TAG.TrimStart('v') -Out Asteria-Setup.exe
+          pwsh mozc/bundle/build_bundle.ps1 -MainMsi Asteria64.msi -CudaMsi AsteriaCuda64.msi -MitsumeMsi AsteriaMitsume64.msi -Version $env:TAG.TrimStart('v') -Out Asteria-Setup.exe
           if ($LASTEXITCODE -ne 0) { throw 'Setup.exe を作れない' }
           $hash = (Get-FileHash Asteria-Setup.exe -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path (Get-Location) 'checksums.txt'), "$hash *Asteria-Setup.exe`n", [Text.Encoding]::ASCII)
@@ -518,11 +569,11 @@ jobs:
               --notes "Installer payloads for Asteria $env:TAG. Asteria-Setup.exe downloads these automatically."
             if ($LASTEXITCODE -ne 0) { throw '配布用のリリースを作れない' }
           }
-          gh release upload $env:TAG Asteria64.msi AsteriaCuda64.msi --repo $env:DOWNLOADS_REPO --clobber
+          gh release upload $env:TAG Asteria64.msi AsteriaCuda64.msi AsteriaMitsume64.msi --repo $env:DOWNLOADS_REPO --clobber
           if ($LASTEXITCODE -ne 0) { throw 'MSI を置けない' }
           # 置いたものが手元の MSI と同じかを、GitHub の出す SHA-256 で確かめる。
           $assets = gh api "repos/$env:DOWNLOADS_REPO/releases/tags/$env:TAG" | ConvertFrom-Json
-          foreach ($f in 'Asteria64.msi', 'AsteriaCuda64.msi') {
+          foreach ($f in 'Asteria64.msi', 'AsteriaCuda64.msi', 'AsteriaMitsume64.msi') {
             $want = 'sha256:' + (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
             $got = ($assets.assets | Where-Object name -eq $f).digest
             if ($got -ne $want) { throw "$f の SHA-256 が違う: $got" }
