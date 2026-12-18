@@ -24387,7 +24387,7 @@ index ec0faf7e7..a75b28272 100644
  
    std::unique_ptr<config::Config> default_config;
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index abbf55d68..0b8f1c0f1 100644
+index abbf55d68..97c9e46d1 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -30,12 +30,63 @@
@@ -24635,7 +24635,7 @@ index abbf55d68..0b8f1c0f1 100644
 +      // (docs/verification/release-v2.1.0-20261023.md)。
 +      auto describe = [quality_note](int q) {
 +        static const char *const kText[] = {
-+            "GPU のメモリと電気を節約します。小さい AI だけで動きます。",
++            "GPU を使わず、CPU で動く小さい AI で変換します。GPU のメモリを使わず、Space の待ちも短くなります。正確さは少し下がります。",
 +            "おすすめ。いちばん正確な設定です。",
 +            "追加の AI(新しい設定画面からダウンロード)で採点します。入っていなければ Standard と同じです。",
 +            "いちばん大きい追加の AI で採点します。入っていなければ Standard と同じです。",
@@ -29846,7 +29846,7 @@ index 000000000..33001e56d
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..3e014844d
+index 000000000..d2563ab88
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1422 @@
@@ -29939,7 +29939,7 @@ index 000000000..3e014844d
 +  const cfg = () => state.config;
 +
 +  const QUALITY_NOTES = [
-+    'GPU のメモリと電気を節約します。小さい AI だけで動きます。',
++    'GPU を使わず、CPU で動く小さい AI で変換します。GPU のメモリを使わず、Space の待ちも短くなります。正確さは少し下がります。',
 +    'おすすめ。いちばん正確な設定です。',
 +    '追加の AI で、さらに正確に採点します。',
 +    'いちばん大きい追加の AI で採点します。',
@@ -33137,10 +33137,10 @@ index 000000000..127bd355f
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..7cfe37d59
+index 000000000..de7c73706
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,236 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33166,6 +33166,7 @@ index 000000000..7cfe37d59
 +#include <mutex>
 +#include <optional>
 +#include <string>
++#include <thread>
 +#include <type_traits>
 +#include <vector>
 +
@@ -33189,6 +33190,10 @@ index 000000000..7cfe37d59
 +
 +bool Debug() { return std::getenv("KOTORI_LM_DEBUG") != nullptr; }
 +
++std::mutex g_mu;
++AsteriaEngineClient* g_clients[2] = {nullptr, nullptr};
++bool g_tried[2] = {false, false};
++
 +}  // namespace
 +
 +struct AsteriaEngineClient::Api {
@@ -33204,6 +33209,7 @@ index 000000000..7cfe37d59
 +  decltype(&asteria_engine_result_segment_reading_chars) result_segment_reading_chars = nullptr;
 +  decltype(&asteria_engine_result_segment_surface) result_segment_surface = nullptr;
 +  decltype(&asteria_engine_result_free) result_free = nullptr;
++  decltype(&asteria_engine_close) close = nullptr;
 +  // 後から足した関数(無くても動く)。
 +  decltype(&asteria_engine_set_effort) set_effort = nullptr;
 +  decltype(&asteria_engine_cancel) cancel = nullptr;
@@ -33211,9 +33217,14 @@ index 000000000..7cfe37d59
 +
 +AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
 +                                              const std::string& runtime_dir, int gpu) {
-+  static AsteriaEngineClient* client = nullptr;
-+  static std::once_flag once;
-+  std::call_once(once, [&] {
++  // Asteria: 機器ごとに 1 つ(0 = mitsume の形、1 = GPU。docs/adr/0096)。Eco に切り替えると GPU の方を
++  // Close で閉じ、Standard に戻すと次の Get で開き直す。
++  const int slot = gpu > 0 ? 1 : 0;
++  std::lock_guard<std::mutex> lock(g_mu);
++  AsteriaEngineClient*& client = g_clients[slot];
++  if (g_tried[slot]) return client;
++  g_tried[slot] = true;
++  [&] {
 +    // Asteria: 既定で使う(DLL が同梱されているとき。無ければ下で読めずに Mozc の文だけになる)。
 +    // ASTERIA_RUST_ENGINE=0 で使わない(比べるため)。
 +    const char* on = std::getenv("ASTERIA_RUST_ENGINE");
@@ -33229,7 +33240,7 @@ index 000000000..7cfe37d59
 +                   ::GetLastError());
 +      return;
 +    }
-+    static Api api;
++    static Api api;  // 関数の表は 2 つのエンジンで同じ(同じ DLL)。
 +    bool ok = true;
 +    auto load = [&](auto& fn, const char* name) {
 +      fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(::GetProcAddress(module, name));
@@ -33247,6 +33258,7 @@ index 000000000..7cfe37d59
 +    load(api.result_segment_reading_chars, "asteria_engine_result_segment_reading_chars");
 +    load(api.result_segment_surface, "asteria_engine_result_segment_surface");
 +    load(api.result_free, "asteria_engine_result_free");
++    load(api.close, "asteria_engine_close");
 +    api.set_effort = reinterpret_cast<decltype(api.set_effort)>(
 +        ::GetProcAddress(module, "asteria_engine_set_effort"));
 +    api.cancel = reinterpret_cast<decltype(api.cancel)>(
@@ -33272,8 +33284,28 @@ index 000000000..7cfe37d59
 +    }
 +    client = new AsteriaEngineClient(&api, engine);
 +#endif  // _WIN32
-+  });
++  }();
 +  return client;
++}
++
++void AsteriaEngineClient::Close(int gpu) {
++  const int slot = gpu > 0 ? 1 : 0;
++  AsteriaEngineClient* client = nullptr;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    client = g_clients[slot];
++    g_clients[slot] = nullptr;
++    g_tried[slot] = false;
++  }
++  if (client == nullptr) return;
++  // 閉じるのは別のスレッドで(読み込みの途中なら、読み終わるまで待つので、打鍵を止めない)。呼んだ側は
++  // もうこのエンジンを使わない(LmRewriter はエンジンをモデルのロックの中でだけ使い、閉じるのもその中)。
++  std::thread([client] {
++    if (client->api_->close != nullptr) {
++      client->api_->close(static_cast<AsteriaEngine*>(client->engine_));
++    }
++    delete client;
++  }).detach();
 +}
 +
 +AsteriaEngineClient::State AsteriaEngineClient::state() const {
@@ -33347,10 +33379,10 @@ index 000000000..7cfe37d59
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..7b9399dcd
+index 000000000..8020e588a
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,85 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33404,6 +33436,9 @@ index 000000000..7b9399dcd
 +  // gpu は asteria_engine_open と同じ(0 = CPU、1 = 専用 GPU、2 = 内蔵 GPU も使う)。
 +  static AsteriaEngineClient* Get(const std::string& model_dir, const std::string& runtime_dir,
 +                                  int gpu);
++  // Get(gpu) で開いたエンジンを閉じる(GPU のメモリを空ける。Eco に切り替えたとき)。閉じた後は、それまでに
++  // 受け取ったポインタを使わない。次の Get で開き直す。
++  static void Close(int gpu);
 +
 +  State state() const;
 +
@@ -38657,10 +38692,10 @@ index 000000000..a2f153529
 +}  // namespace mozc
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..c4d4d0348
+index 000000000..a56dcc2d8
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,451 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
@@ -38691,6 +38726,8 @@ index 000000000..c4d4d0348
 +
 +// 内蔵 GPU を使ってよいか(設定の kotori_use_integrated_gpu。docs/adr/0078)。
 +std::atomic<bool> g_allow_integrated{false};
++// Asteria: GPU があっても使わない(LlamaForceCpu)。
++std::atomic<bool> g_force_cpu{false};
 +
 +// Kotori: CUDA の機器か(ggml-cuda の機器の名前は CUDA0、CUDA1 …。docs/adr/0088)。
 +bool IsCudaName(const char* name) {
@@ -38733,6 +38770,8 @@ index 000000000..c4d4d0348
 +          typename Name>
 +ggml_backend_dev_t PickGpu(Count count, Get get, Type type, Memory memory,
 +                           Name name, bool* integrated) {
++  *integrated = false;
++  if (g_force_cpu.load()) return nullptr;
 +  static ggml_backend_dev_t discrete =
 +      SelectGpu(count, get, type, memory, name, false);
 +  *integrated = false;
@@ -38746,6 +38785,8 @@ index 000000000..c4d4d0348
 +}  // namespace
 +
 +void LlamaAllowIntegratedGpu(bool allow) { g_allow_integrated.store(allow); }
++
++void LlamaForceCpu(bool force) { g_force_cpu.store(force); }
 +
 +#ifndef _WIN32
 +
@@ -39108,10 +39149,10 @@ index 000000000..c4d4d0348
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..5b97b4364
+index 000000000..c5f2d238b
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -39150,6 +39191,9 @@ index 000000000..5b97b4364
 +// 専用 GPU がないとき内蔵 GPU を使ってよいか。LlamaGpuDevice() を初めて呼ぶ前に決める
 +// (選んだ機器は変えない。設定の変更は再起動で反映する)。
 +void LlamaAllowIntegratedGpu(bool allow);
++// Asteria: GPU があっても使わない(設定の Eco で mitsume の形にするとき。docs/adr/0096)。
++// 次の読み込みから効く(読み込み済みのモデルはそのまま)。
++void LlamaForceCpu(bool force);
 +
 +// LlamaGpuDevice() が CUDA の機器か(追加パッケージを入れた NVIDIA の GPU。docs/adr/0088)。
 +// 同じ GPU が CUDA と Vulkan の両方に出るときは CUDA を選ぶ。
@@ -39480,10 +39524,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..b8b07163b
+index 000000000..131c757ea
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6215 @@
+@@ -0,0 +1,6242 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41624,23 +41668,8 @@ index 000000000..b8b07163b
 +  }
 +  // 要求の最中なら外さない(次の確かめで外す)。
 +  if (!mutex_.TryLock()) return;
-+  const bool any = scorer_ != nullptr || llm_ != nullptr || extra_ != nullptr ||
-+                   long_scorer_ != nullptr || judge_ != nullptr;
++  const bool any = ResetModels();
 +  if (any) {
-+    ++model_epoch_;
-+    scorer_.reset();
-+    llm_.reset();
-+    judge_.reset();
-+    judge_path_.clear();
-+    extra_.reset();
-+    long_scorer_.reset();
-+    loaded_ = llm_loaded_ = extra_loaded_ = long_loaded_ = false;
-+    long_path_.clear();
-+    loaded_path_.clear();
-+    llm_path_.clear();
-+    extra_path_.clear();
-+    missing_models_.clear();
-+    gen_cache_.reset();
 +    sleeping_ = true;
 +    WriteStatus(config, "sleep");
 +  }
@@ -41650,6 +41679,46 @@ index 000000000..b8b07163b
 +  ClearPredictions();
 +  std::lock_guard<std::mutex> lock(job_mu_);
 +  last_converted_key_.clear();
++}
++
++bool LmRewriter::ResetModels() const {
++  const bool any = scorer_ != nullptr || llm_ != nullptr || extra_ != nullptr ||
++                   long_scorer_ != nullptr || judge_ != nullptr;
++  if (!any) return false;
++  ++model_epoch_;
++  scorer_.reset();
++  llm_.reset();
++  judge_.reset();
++  judge_path_.clear();
++  extra_.reset();
++  long_scorer_.reset();
++  loaded_ = llm_loaded_ = extra_loaded_ = long_loaded_ = false;
++  long_path_.clear();
++  loaded_path_.clear();
++  llm_path_.clear();
++  extra_path_.clear();
++  missing_models_.clear();
++  gen_cache_.reset();
++  return true;
++}
++
++bool LmRewriter::EcoMitsume(const config::Config& config) const {
++  return config.kotori_lm_enabled() &&
++         config.kotori_lm_quality() == config::Config::KOTORI_LM_LOW && MitsumeBundled();
++}
++
++void LmRewriter::ApplyDeviceMode(const config::Config& config) const {
++  // Asteria: Eco は GPU を使わず、GPU のない PC と同じ mitsume の形で動かす(2026-12-18 の利用者の方針
++  // 「軽量に動く限界を突き詰める」。docs/verification/light-limits-20261218.md)。GPU のメモリを使わず、
++  // Space の待ちも GPU の形より短い(中央値 125 → 62 ms)。切り替えたら、GPU に載せたモデルを外して読み直させる。
++  const bool eco = EcoMitsume(config);
++  LlamaForceCpu(eco);
++  if (eco_cpu_.exchange(eco) == eco) return;
++  ResetModels();
++  // エンジンも GPU の方を閉じる(GPU のメモリの大半はエンジンのモデル)。
++  if (eco) AsteriaEngineClient::Close(1);
++  // GPU があるかの判定もすぐ直す(裏の読み込みを待つと、その間の変換が GPU 向けの品質でモデルを選ぶ)。
++  gpu_available_.store(!eco && EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu());
 +}
 +
 +bool LmRewriter::TryLockForRequest(int wait_ms) const {
@@ -41723,6 +41792,7 @@ index 000000000..b8b07163b
 +  missing_models_.clear();
 +  if (!config.kotori_lm_enabled()) return nullptr;
 +  LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
++  ApplyDeviceMode(config);
 +  // GPU のない PC(内蔵 GPU も使えない PC)では、品質の設定に関係なく Low にする。LLM は
 +  // CPU では遅すぎ、Standard 以上の中身では変換が固まるため(docs/adr/0024)。
 +  const bool gpu = HasGpu();
@@ -44738,6 +44808,7 @@ index 000000000..b8b07163b
 +          // 判定中の入力は未準備の結果を使い、モデルロードやDLL初期化を待たない。
 +          if (config.kotori_lm_enabled()) {
 +            LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
++            ApplyDeviceMode(config);
 +            gpu_available_.store(EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu());
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
@@ -45701,10 +45772,10 @@ index 000000000..b8b07163b
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..62811936f
+index 000000000..9227636ab
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,776 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -46149,6 +46220,12 @@ index 000000000..62811936f
 +  bool EngineFits() const;
 +  // Asteria: mitsume(GPU のない PC の変換。docs/adr/0096)が同梱されているか。
 +  bool MitsumeBundled() const;
++  // Asteria: 設定の Eco で、同梱の mitsume があれば GPU を使わずに mitsume の形で動かす(docs/adr/0096)。
++  bool EcoMitsume(const config::Config& config) const;
++  // Eco の切り替えを当てる。GPU を使うかどうかが変わったら、読み込んだモデルを外して読み直させる。
++  void ApplyDeviceMode(const config::Config& config) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
++  // 読み込んだモデルを全部外す(UnloadIfIdle と ApplyDeviceMode)。外したら true。
++  bool ResetModels() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 +  // この設定で LLM を使うか(GPU があり、AI モデルが zenz のみでない)。
 +  bool UsesLlm(const config::Config& config) const;
 +  // Asteria: Tab を押したときに AI を使うか。続きの予測(predict_、既定は廃止)か、当てにいく Tab
@@ -46331,6 +46408,8 @@ index 000000000..62811936f
 +  // Kotori: DLL/backend初期化はワーカーで行う。未判定はAIなしで返し、
 +  // 打鍵側から初回のstatic初期化を待たない。GPU/CPUの選択結果は復帰時も再確認する。
 +  mutable std::atomic<bool> gpu_available_{false};
++  // Asteria: Eco で GPU を使っていない(ApplyDeviceMode)。
++  mutable std::atomic<bool> eco_cpu_{false};
 +  bool identify_correction_models_ = false;
 +  // 変換で AI に使う時間の上限(ms、KOTORI_LM_BUDGET。0 なら上限なし、負なら GPU の有無で決める)。
 +  int budget_ms_ = -1;

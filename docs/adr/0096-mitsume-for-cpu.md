@@ -55,3 +55,25 @@ mitsume(github.com/sizumita/mitsume-engine、モデル sizumita/mitsume-v1-*、A
 - mitsume small: medium より 27 問少ない。速さは medium で足りている。
 - 入力中に mitsume だけを先に回す仕組み: 変換サーバーは打っている間に先回りの変換(docs/adr/0071)をしていて、
   その中で mitsume も回るので、Space の待ちは上のとおり減った。別の仕組みは今は要らない。
+
+## 追記(2026-12-19): GPU のある PC でも Eco で使う
+
+利用者の方針(2026-12-18「むしろ軽量に動く限界を突き詰めた方が良い」)。GPU のメモリを大きく減らすには
+TinySwallow を外すしかなく、そうすると正解が mitsume の形とほぼ同じになる(docs/verification/light-limits-20261218.md)。
+そこで、設定の品質 **Eco** を「GPU を使わず mitsume の形で動かす」に変えた。
+
+- Eco を選び、mitsume が入っていれば、変換サーバーは GPU を使わない(`LlamaForceCpu`)。C++ の側のモデルを外して
+  CPU で読み直し、エンジンは GPU の方を閉じて mitsume の方を開く(閉じる処理は別のスレッドで、打鍵を止めない)。
+  Standard に戻すと、GPU で読み直す。mitsume がなければ、前の Eco(小さい zenz を GPU で)のまま。
+- 配り方: `AsteriaMitsume64.msi` を NVIDIA のドライバーがある PC にも入れる(5 の条件を外した)。
+- 実測(RTX 3060、session の経路で打ってすぐ Space、日常・短文・ローマ字・文章の 682 問):
+
+| 設定 | 正解 | Space の待ち 中央値 / p95 | GPU のメモリ |
+| --- | ---: | --- | ---: |
+| Standard | 648 | 141 / 375 ms | 約 3.9 GB |
+| 前の Eco(GPU の判定が遅れて混ざった形。参考) | 609 | 133 / 438 ms | — |
+| **新しい Eco(最初から)** | **636** | **78 / 281 ms** | **0 GB(増えない)** |
+| 新しい Eco(Standard から途中で切り替え) | 636 | 78 / 281 ms | 切り替え後は約 0.3 GB |
+
+converter の経路(開発用 1127 問)では、GPU を使わない mitsume の形が 1004 問、前の Eco に近い設定
+(小さい zenz、候補 4、LLM なし)が 955 問・GPU のメモリ 0.36 GB。

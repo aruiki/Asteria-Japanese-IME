@@ -61,3 +61,10 @@ TinySwallow は待ちにはほとんど効いていない。
 - 待ちを減らす本命は genmai の生成。mitsume に替える形は計算では 4 割減るが、session の経路の取り合いを直してから。
 
 結果のファイル: `D:\Asteria\builds\gpu-models\`(`light`・`lat`・`lat2`・`lat3`・`knob1`・`knob2`)。
+
+## その後(2026-12-19): Eco を mitsume の形に
+
+上の結論の 1 つ目を入れた(docs/adr/0096 の追記)。設定の Eco で、GPU のある PC でも GPU を使わない。
+新しい Eco は 682 問で 636(Standard 648)、Space の待ち中央値 78 ms(Standard 141 ms)、GPU のメモリは増えない。
+結果のファイル: `D:\Asteria\builds\gpu-models\eco\`(`std`・`ecoseed2`・`ecoswitch`)、
+`D:\Asteria\builds\gpu-models\light\`(`smallgpu`・`ecolike`)。
