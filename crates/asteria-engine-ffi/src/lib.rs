@@ -138,7 +138,19 @@ pub fn load_engine(
         h.load_bundled_defaults();
         histories.push(Arc::new(h));
     }
+    // GPU のない PC は、同梱の mitsume があれば採点器(LLM)を読まずに mitsume で選ぶ(docs/adr/0096)。
+    // CPU で LLM を回すより速く、開発用のセットでの正解も多い(973 → 1007/1127)。
+    let cpu_mitsume = if gpu {
+        None
+    } else {
+        model_dir.and_then(|dir| {
+            asteria_engine::mitsume::Mitsume::from_dirs(runtime_dir.unwrap_or(dir), dir)
+        })
+    };
     let mut engine = match model_dir {
+        Some(_) if cpu_mitsume.is_some() => {
+            Engine::new(dict, None, ScoreWeights::default(), DEFAULT_K).with_mitsume(cpu_mitsume)
+        }
         Some(dir) => {
             let (scorer, weights, _desc) = open_scorer(ScorerOptions {
                 bundle_dir: Some(dir),

@@ -14,6 +14,7 @@
 
 pub mod effort;
 mod english;
+pub mod mitsume;
 pub(crate) mod review;
 mod scorer;
 mod typo;
@@ -497,6 +498,8 @@ pub struct Engine {
     english: Option<EnglishFixer>,
     /// カタカナ → 英語の表(カタカナの見直しに使う)。
     katakana_english: Option<std::sync::Arc<asteria_dict::EnglishLexicon>>,
+    /// mitsume の変換(候補の出どころを足す。試作、環境変数があるときだけ)。
+    mitsume: Option<mitsume::Mitsume>,
 }
 
 impl Engine {
@@ -520,7 +523,22 @@ impl Engine {
             english: (std::env::var("ASTERIA_ENGINE_ENGLISH").as_deref() != Ok("0"))
                 .then(EnglishFixer::default),
             katakana_english: None,
+            mitsume: mitsume::Mitsume::from_env(),
         }
+    }
+
+    /// mitsume の変換を使う(GPU のない PC では、採点器の代わりに mitsume の 1 番目を答えにする)。
+    #[must_use]
+    pub fn with_mitsume(mut self, mitsume: Option<mitsume::Mitsume>) -> Self {
+        if mitsume.is_some() {
+            self.mitsume = mitsume;
+        }
+        self
+    }
+
+    /// mitsume を使っているか。
+    pub fn has_mitsume(&self) -> bool {
+        self.mitsume.is_some()
     }
 
     /// 英単語の一覧(KotoriEnglish.tsv)を英語の名前の判定に足す。
@@ -549,6 +567,15 @@ impl Engine {
         let t0 = std::time::Instant::now();
         let reading = hira_to_kata(&req.reading);
         let reading_len = reading.chars().count();
+        // mitsume の変換は CPU で 10〜100 ms かかるので、ラティスを作る間に別のスレッドで回す。
+        let mitsume_hira = asteria_common::kana::kata_to_hira(&reading);
+        let mitsume_job = self.mitsume.take().map(|mut m| {
+            let ctx = req.left_context.clone();
+            std::thread::spawn(move || {
+                let got = m.convert(&ctx, &mitsume_hira);
+                (m, got)
+            })
+        });
         let mut lattice = Lattice::new(Config::default());
         lattice.set_reading(&self.dict, &reading);
         // AI なしは上位 10 件だけ(評価の `evaluate_item` と同じ件数。件数で境界の違う文の混ざり方が変わる)。
@@ -585,6 +612,34 @@ impl Engine {
             known.push((surface.clone(), e.segments.clone(), Source::Extra));
             extras.push((surface, base_cost));
         }
+        let mut mitsume_top: Option<String> = None;
+        if let Some(job) = mitsume_job {
+            let (m, got) = match job.join() {
+                Ok((m, got)) => (Some(m), got),
+                Err(_) => (None, Vec::new()),
+            };
+            self.mitsume = m;
+            mitsume_top = got.first().cloned().filter(|s| !s.is_empty());
+            // mitsume の 1 番目が辞書の文の下の方(AI が採点しない所)にあるときは、採点する所へ足す。
+            if let Some(top) = &mitsume_top {
+                let in_head = lattice_cands[..head_len].iter().any(|(s, _)| s == top)
+                    || extras.iter().any(|(s, _)| s == top);
+                if !in_head && known.iter().any(|(s, _, _)| s == top) {
+                    extras.push((top.clone(), base_cost));
+                }
+            }
+            for surface in got {
+                if surface.is_empty() || known.iter().any(|(s, _, _)| *s == surface) {
+                    continue;
+                }
+                known.push((
+                    surface.clone(),
+                    vec![(reading_len, surface.clone())],
+                    Source::Generated,
+                ));
+                extras.push((surface, base_cost));
+            }
+        }
         let window = self
             .scorer
             .as_ref()
@@ -610,7 +665,18 @@ impl Engine {
         let (ranked, ai, plan) = std::thread::scope(|scope| {
             let planning = fixer.map(|f| scope.spawn(|| f.prepare(dict, &typed, &reading, cancel)));
             let (ranked, ai) = match self.scorer.as_mut() {
-                None => (head, AiOutcome::NoScorer),
+                // GPU のない PC(docs/adr/0096): 採点器の代わりに mitsume の 1 番目を答えにする。
+                None => match &mitsume_top {
+                    Some(top) => {
+                        let mut r = head;
+                        if let Some(pos) = r.iter().position(|(s, _)| s == top) {
+                            let item = r.remove(pos);
+                            r.insert(0, item);
+                        }
+                        (r, AiOutcome::Ranked)
+                    }
+                    None => (head, AiOutcome::NoScorer),
+                },
                 Some(_) if head.is_empty() => (head, AiOutcome::Failed),
                 Some(scorer) => match rank_surfaces_scored(
                     scorer.as_mut(),

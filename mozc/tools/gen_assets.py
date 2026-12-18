@@ -94,6 +94,7 @@ Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.�
 ・zenz-v2.5-small: CC BY-SA 4.0(© Keita Miwa。元は ku-nlp/gpt2-small-japanese-char)。8 bit に量子化して同梱
 ・genmai-310M: CC BY-SA 4.0(subdiox。zenz-v2.5-medium © Keita Miwa を変換用に追加学習したもの。元は ku-nlp/gpt2-medium-japanese-char)。8 bit に量子化して同梱
 ・TinySwallow-1.5B: Apache-2.0(Sakana AI)。5 bit に量子化して同梱
+・mitsume-v1-medium と mitsume-engine: Apache-2.0(sizumita)。辞書(mitsume フォルダの lexicon.dict)は Mozc(BSD-3-Clause)と SudachiDict(Apache-2.0)から作られたもの。GPU のない PC の変換に使う。全文は mitsume フォルダの LICENSE と NOTICE-third-party.txt
 ・カタカナ英語辞書: CC BY-SA 3.0(カタカナ語英字辞典コミュニティ、KEINOS、EDICT/EDRDG)。加工済みデータと出所は KotoriEnglish.tsv、KotoriEnglish-source.json、NOTICE-katakana-english.txt
 ・初期変換の追加連語: CC BY-SA 4.0(Wikipedia日本語版の執筆者、Keita Miwa)。短い連語へ加工。元のMozc40件はBSD-3-Clause。出典と変更内容は NOTICE-fast-collocations.txt
 ・用例由来の追加連語: Japanese Usage Dictionary、BSD-2-Clause(Hiroyuki Komatsu、Shoji Ogura、Tsuyoshi Horo)。引用例の抽出・末尾の活用展開。帰属と全文は NOTICE-fast-collocations.txt
@@ -136,6 +137,14 @@ rtf = ("{\\rtf1\\ansi\\ansicpg932\\deff0{\\fonttbl{\\f0\\fnil\\fcharset128 Yu Go
     "  Asteria は Mozc を改変したもので、Google が提供・推奨するものではありません。\n"
     "  Mozc が使う Abseil、Protocol Buffers、Windows Implementation Library、IPAdic などの表示は\n"
     "  documents\\credits_en.html にあります。\n\n"
+    "■ mitsume(mitsume_ggml.dll、mitsume フォルダ)\n"
+    "  mitsume-engine(https://github.com/sizumita/mitsume-engine)と mitsume-v1-medium\n"
+    "  (https://huggingface.co/sizumita/mitsume-v1-medium)。Apache License 2.0、Copyright sizumita。\n"
+    "  全文は mitsume\\LICENSE。GPU のない PC の変換に使う。mitsume_ggml.dll は ggml(MIT、Copyright The ggml\n"
+    "  authors)を含む。Windows 用にリンクするライブラリを 1 つ足す修正を加えて作った(変更点は Asteria の\n"
+    "  リポジトリの training/mitsume にある)。\n"
+    "  mitsume\\lexicon.dict は Mozc(BSD-3-Clause、Copyright Google Inc.)と SudachiDict(Apache-2.0、\n"
+    "  Copyright Works Applications Co., Ltd.)から作られたもの。\n\n"
     "■ Qt 6.9.1(Qt6Core.dll、Qt6Gui.dll、Qt6Widgets.dll、platforms\\qwindows.dll)\n"
     "  GNU Lesser General Public License v3.0(LGPL-3.0)。全文は documents\\credits_en.html の「Qt Base」、\n"
     "  LGPL-3.0 が取り込んでいる GNU GPL v3.0 の全文は LICENSE-GPL-3.0.txt。\n"
