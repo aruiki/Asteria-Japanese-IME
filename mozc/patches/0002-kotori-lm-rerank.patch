@@ -39524,10 +39524,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..131c757ea
+index 000000000..0b3c32736
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6242 @@
+@@ -0,0 +1,6334 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -40096,6 +40096,8 @@ index 000000000..131c757ea
 +
 +// 裏の仕事で変換しているときの、打ったローマ字(その仕事の間だけ入れる)。
 +thread_local std::string g_job_raw_keys;
++// Asteria: 裏の変換の仕事の覚えた結果の鍵(利用者が Space で待っているかを見る。BridgeEngine)。
++thread_local std::string g_job_memo_key;
 +// 手が止まった間の裏の仕事で変換しているか(その仕事の間だけ真にする)。
 +thread_local bool g_background_job = false;
 +// Space を押してから始めた変換の補正か(軽い補正だけにする。docs/adr/0074)。
@@ -41487,6 +41489,10 @@ index 000000000..131c757ea
 +  if (const char* v = Env("KOTORI_AI_WAIT_POLL")) {
 +    kotori::g_ai_wait_poll_ms = std::max(1, std::atoi(v));
 +  }
++  // ASTERIA_BRIDGE_MS=<ms>: Space で GPU の答えを待つ上限。過ぎたら mitsume の答えを出す(0 で mitsume を使わない)。
++  if (const char* v = Env("ASTERIA_BRIDGE_MS")) bridge_ms_ = std::max(0, std::atoi(v));
++  // ASTERIA_BRIDGE_COLD_MS=<ms>: GPU がこれだけ計算していなければ、休んでいたとみなす。
++  if (const char* v = Env("ASTERIA_BRIDGE_COLD_MS")) bridge_cold_ms_ = std::max(0, std::atoi(v));
 +  if (const char* v = Env("KOTORI_LM_IDLE_UNLOAD")) {
 +    idle_unload_ms_ = std::max(0, std::atoi(v)) * 1000;
 +  }
@@ -41586,7 +41592,9 @@ index 000000000..131c757ea
 +    line("state", "error");
 +    line("message", base(loaded_path_));
 +  } else {
-+    line("state", llm_ != nullptr ? "llm" : "zenz");
++    // Asteria: エンジンが GPU で受け持つときは、エンジンが LLM を持つ(C++ の LLM は読まない)。
++    const bool engine_llm = !gpu.empty() && EngineServes() && EngineGpu() > 0;
++    line("state", llm_ != nullptr || engine_llm ? "llm" : "zenz");
 +  }
 +  line("device", gpu.empty() ? "CPU" : gpu);
 +  if (scorer_ != nullptr) line("zenz", base(loaded_path_));
@@ -41597,6 +41605,8 @@ index 000000000..131c757ea
 +  if (!missing_models_.empty()) line("missing", absl::StrJoin(missing_models_, ","));
 +  // Kotori: 状態と計算量のみ。入力文・読み・文脈は記録しない。
 +  line("stats", ZenzScorer::Stats());
++  // Asteria: Space で GPU が間に合わず mitsume の答えを出した回数(BridgeEngine)。
++  line("bridge", std::to_string(bridge_used_count_.load()));
 +#ifdef _WIN32
 +  line("pid", std::to_string(::GetCurrentProcessId()));
 +  FILETIME created, exited, kernel, user;
@@ -41700,6 +41710,21 @@ index 000000000..131c757ea
 +  missing_models_.clear();
 +  gen_cache_.reset();
 +  return true;
++}
++
++AsteriaEngineClient* LmRewriter::BridgeEngine() const {
++  // GPU のエンジンを使っていて、同梱の mitsume が読み終わっているときだけ。
++  if (bridge_ms_ <= 0 || EngineGpu() == 0 || !MitsumeBundled()) return nullptr;
++  AsteriaEngineClient* bridge = AsteriaEngineClient::Get(model_dir_, runtime_dir_, 0);
++  if (bridge == nullptr || bridge->state() != AsteriaEngineClient::State::kReady) return nullptr;
++  return bridge;
++}
++
++bool LmRewriter::EngineServes() const {
++  // エンジンが変換を受け持っている(読み込み中を含む。開けなかった・失敗したときは C++ の経路に戻る)。
++  if (!EngineFits()) return false;
++  const AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
++  return engine != nullptr && engine->state() != AsteriaEngineClient::State::kFailed;
 +}
 +
 +bool LmRewriter::EcoMitsume(const config::Config& config) const {
@@ -41943,6 +41968,13 @@ index 000000000..131c757ea
 +    if (llm_path.empty()) llm_path = FileUtil::JoinPath(model_dir_, kLlmModelName);
 +    if (!llm_path.empty() && !FileUtil::FileExists(llm_path).ok()) {
 +      missing_models_.push_back(FileUtil::Basename(llm_path));
++    }
++    // Asteria: エンジンが変換を受け持つ間は、変換のためには C++ の LLM を読まない(エンジンが同じ LLM を
++    // 自分で持っている。2 組を GPU に載せると、GPU のメモリが倍になり、2 か所から GPU に計算を送って取り合う。
++    // 2026-12-19、利用者の PC が入力中に固まる件)。Tab で続きを当てるとき(for_predict)だけ読む。
++    if (!for_predict && EngineServes()) {
++      *llm = (llm_loaded_ && llm_path_ == llm_path) ? llm_.get() : nullptr;
++      return main_scorer;
 +    }
 +    if (!may_load && !(llm_loaded_ && llm_path_ == llm_path)) {
 +      RequestLoad(config);
@@ -43397,33 +43429,84 @@ index 000000000..131c757ea
 +  // g_job_raw_keys にあり、下の別のスレッドからは空に見える。空だと、エンジンは英語の名前
 +  // (cloudflare → Cloudflare)も打ち間違いも直さない(カード 99、2026-12-09 の手元の MSI で見つかった)。
 +  const std::string typed_keys = TypingKeys(request);
-+  if (background) {
-+    // Asteria: 先回りの変換(裏)は、新しい打鍵・Space・停止が来たら、エンジンの計算を途中で打ち切る(カード 99)。
-+    // 打ち切らないと、古い読みの計算(結果は StoreMemo で捨てる)が終わるまでモデルのロックを持ち続け、
-+    // Space の変換がその後ろで待っていた。人の速さで打つと、ほぼ 1 キーごとにこの計算が走っている。
-+    // 裏の計算はモデルのロック(mutex_)を持っているので、この間にほかの Choose は走らず、打ち切りは
-+    // この計算にだけ効く。
-+    std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
-+        std::async(std::launch::async, [&] {
-+          return engine->Choose(typed_keys, reading, llm_context, extras,
-+                                static_cast<uint32_t>(BudgetMs()), &ai);
-+        });
-+    bool stopped = false;
-+    while (pending.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
-+      if (!stopped && cancelled()) {
++  // Asteria: GPU で選ぶ間、利用者が待っている(Space を押した)なら、mitsume(CPU)にも同時に選ばせ、
++  // GPU が bridge_ms_ までに答えなければ mitsume の答えを出す(2026-12-19 の利用者の指示「GPU が
++  // 立ち上がるまでの遅延を軽い mitsume で対応する」)。打っている間の先回りの変換では mitsume を回さない
++  // (CPU と mitsume を取り合わないように)。出した答えは後から差し替えない。
++  // 先回りの変換(裏)は、新しい打鍵・Space・停止が来たら、エンジンの計算を途中で打ち切る(カード 99)。
++  // 打ち切らないと、古い読みの計算が終わるまでモデルのロックを持ち続け、Space の変換がその後ろで待っていた。
++  // 裏の計算はモデルのロック(mutex_)を持っているので、この間にほかの Choose は走らず、打ち切りは
++  // この計算にだけ効く。
++  // GPU がしばらく計算していなかった(休んでいた)後だけ mitsume を使う。打ち続けている間は GPU だけ
++  // (同時に回すと CPU を取り合い、ふだんの待ちが延びた。2026-12-19 の測定)。
++  // 休んだ後の最初の計算(打ち始めの先回りの変換)から 3 秒の間を「GPU が起きる途中」とみなす(その間の
++  // Space が対象)。
++  const int64_t now_us = SteadyNowUs();
++  if (now_us - last_engine_us_.load() > static_cast<int64_t>(bridge_cold_ms_) * 1000) {
++    cold_until_us_.store(now_us + 3000000);
++  }
++  last_engine_us_.store(now_us);
++  const bool gpu_cold = now_us < cold_until_us_.load();
++  AsteriaEngineClient* bridge = gpu_cold ? BridgeEngine() : nullptr;
++  const std::string waiting_key = background ? g_job_memo_key : std::string();
++  auto user_waiting = [&] { return !background || (!waiting_key.empty() && UserWaitingFor(waiting_key)); };
++  std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
++      std::async(std::launch::async, [&] {
++        return engine->Choose(typed_keys, reading, llm_context, extras,
++                              static_cast<uint32_t>(BudgetMs()), &ai);
++      });
++  std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> cpu;
++  int bridge_ai = -1;
++  std::chrono::steady_clock::time_point wait_start;
++  bool stopped = false, used_bridge = false;
++  while (pending.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
++    if (background && !stopped && cancelled()) {
++      engine->Cancel();
++      stopped = true;
++    }
++    if (stopped || bridge == nullptr) continue;
++    if (!cpu.valid()) {
++      // 利用者が待ち始めたらすぐ mitsume も回す(待ち始めてから回すと、mitsume の分だけ遅れた)。
++      if (!user_waiting()) continue;
++      wait_start = std::chrono::steady_clock::now();
++      cpu = std::async(std::launch::async, [&] {
++        return bridge->Choose(typed_keys, reading, llm_context, extras,
++                              static_cast<uint32_t>(BudgetMs()), &bridge_ai);
++      });
++      continue;
++    }
++    if (std::chrono::steady_clock::now() - wait_start >= std::chrono::milliseconds(bridge_ms_) &&
++        cpu.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
++      auto c = cpu.get();
++      if (c && !c->empty()) {
 +        engine->Cancel();
-+        stopped = true;
++        pending.get();
++        choices = std::move(c);
++        ai = bridge_ai;
++        used_bridge = true;
++        break;
 +      }
 +    }
++  }
++  if (!used_bridge) {
 +    choices = pending.get();
-+    if (debug && stopped) {
-+      std::fprintf(stderr, "[asteria-engine] 打ち切った reading=%s %.1fms\n", reading.c_str(),
-+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-+                       .count());
++    // GPU が失敗して利用者が待っているなら、mitsume の答えを使う。
++    if ((!choices || choices->empty()) && cpu.valid()) {
++      choices = cpu.get();
++      ai = bridge_ai;
++      used_bridge = choices && !choices->empty();
 +    }
-+  } else {
-+    choices = engine->Choose(typed_keys, reading, llm_context, extras,
-+                             static_cast<uint32_t>(BudgetMs()), &ai);
++  }
++  if (cpu.valid()) {
++    bridge->Cancel();
++    cpu.get();
++  }
++  if (used_bridge) bridge_used_count_.fetch_add(1);
++  if (debug && (stopped || used_bridge)) {
++    std::fprintf(stderr, "[asteria-engine] %s reading=%s %.1fms\n",
++                 used_bridge ? "mitsume で答えた" : "打ち切った", reading.c_str(),
++                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
++                     .count());
 +  }
 +  if (debug) {
 +    std::fprintf(stderr, "[asteria-engine] reading=%s extras=%zu choices=%zu ai=%d %.1fms top=%s\n",
@@ -44703,6 +44786,9 @@ index 000000000..131c757ea
 +}
 +
 +void LmRewriter::RunPreconvert(const Job& job) {
++  // Asteria: エンジンが変換を受け持つ間は、C++ の先回りの生成をしない(結果を使わず、エンジンの先回りの
++  // 変換と GPU を取り合うだけ。2026-12-19)。
++  if (EngineServes()) return;
 +  // 続けて打っている間は計算しない(CPU では 1 回の生成が打鍵の間隔より長い)。
 +  {
 +    std::unique_lock<std::mutex> lock(job_mu_);
@@ -44814,6 +44900,10 @@ index 000000000..131c757ea
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
 +            // 辞書とモデルは自分のスレッドで読む。
 +            if (EngineFits()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
++            // Asteria: GPU のある PC でも mitsume を開いておく(GPU が間に合わないときの答え。BridgeEngine)。
++            if (bridge_ms_ > 0 && EngineFits() && EngineGpu() > 0 && MitsumeBundled()) {
++              AsteriaEngineClient::Get(model_dir_, runtime_dir_, 0);
++            }
 +          }
 +          // Asteria: 取り直しの時間は、変換の要求(Touch)を待たずにここでも決める(起動して最初の入力から
 +          // 先回りの変換を始めるため。打鍵ごとの要求に頼ると、要求が来ない経路で最初の Space が
@@ -44955,11 +45045,13 @@ index 000000000..131c757ea
 +      bool retry = false;
 +      g_timeline_queued_us = job.queued_us;
 +      g_job_raw_keys = job.raw_keys;
++      g_job_memo_key = MemoKey(job.config, job.reading, job.context);
 +      g_background_job = true;
 +      SelectSentence(request, *job.preview, job.reading,
 +                     job.llm_context.empty() ? job.context : job.llm_context,
 +                     job.reading + "\t" + job.context, true, &retry);
 +      g_job_raw_keys.clear();
++      g_job_memo_key.clear();
 +      g_background_job = false;
 +      g_timeline_queued_us = 0;
 +      const std::string key = MemoKey(job.config, job.reading, job.context);
@@ -45772,10 +45864,10 @@ index 000000000..131c757ea
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..9227636ab
+index 000000000..c7b7ef4cd
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,776 @@
+@@ -0,0 +1,790 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -45811,6 +45903,8 @@ index 000000000..9227636ab
 +#include "rewriter/zenz_scorer.h"
 +
 +namespace mozc {
++
++class AsteriaEngineClient;
 +
 +namespace kotori_internal {
 +
@@ -46222,6 +46316,10 @@ index 000000000..9227636ab
 +  bool MitsumeBundled() const;
 +  // Asteria: 設定の Eco で、同梱の mitsume があれば GPU を使わずに mitsume の形で動かす(docs/adr/0096)。
 +  bool EcoMitsume(const config::Config& config) const;
++  // Asteria: エンジンが変換を受け持っている(C++ の LLM と先回りの生成を使わない)。
++  bool EngineServes() const;
++  // Asteria: Space で GPU が間に合わないときに答える mitsume(CPU)のエンジン。使えなければ nullptr。
++  AsteriaEngineClient* BridgeEngine() const;
 +  // Eco の切り替えを当てる。GPU を使うかどうかが変わったら、読み込んだモデルを外して読み直させる。
 +  void ApplyDeviceMode(const config::Config& config) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 +  // 読み込んだモデルを全部外す(UnloadIfIdle と ApplyDeviceMode)。外したら true。
@@ -46435,6 +46533,14 @@ index 000000000..9227636ab
 +  // 0 なら外さない)。次の入力で裏で読み込み直す(docs/adr/0034)。既定はログイン時に読み込んだまま
 +  // 常駐し、外さない(GOAL 2026-10-22。外すと次の変換が読み込み直しを待つため。docs/adr/0069)。
 +  int idle_unload_ms_ = 0;
++  // Asteria: Space で GPU の答えを待つ上限(ms)。過ぎたら mitsume の答えを出す(BridgeEngine)。
++  int bridge_ms_ = 200;
++  // mitsume の答えを出した回数(状態ファイルに書く)。
++  mutable std::atomic<uint64_t> bridge_used_count_{0};
++  // GPU が最後に計算を始めた時刻(SteadyNowUs)と、休んでいたとみなすまでの時間(ms)。
++  mutable std::atomic<int64_t> last_engine_us_{0};
++  mutable std::atomic<int64_t> cold_until_us_{0};
++  int bridge_cold_ms_ = 10000;
 +  // 最後に要求(打鍵・変換・Tab)が来た時刻(steady_clock、マイクロ秒)。
 +  mutable std::atomic<int64_t> last_activity_us_{0};
 +  // 入力がないのでモデルを外している間 true。
