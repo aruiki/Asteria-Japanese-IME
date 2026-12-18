@@ -44,8 +44,10 @@ mitsume(github.com/sizumita/mitsume-engine、モデル sizumita/mitsume-v1-*、A
    ggml を中に持つので llama.cpp の ggml と別の DLL にしておく)と `mitsume` フォルダ(mitsume-v1-medium の版 45bda2ec)。
    取得と SHA-256 は `training/mitsume/`、作り方は `mozc/mitsume-addon/`。使用許諾は docs/licenses.md、
    NOTICE-third-party.txt、mitsume フォルダの NOTICE-mitsume.txt。
-6. Windows で mitsume-engine のリンクが通らない(ggml-cpu がレジストリを読むのに advapi32 をつながない)ので、
-   1 行の修正を当てて作る(`training/mitsume/mitsume-engine-windows-advapi32.patch`)。上流に報告する。
+6. mitsume-engine は Windows でそのままでは作れないので、2 か所の修正を当てて作る
+   (`training/mitsume/mitsume-engine-windows.patch`、上流に報告する)。ggml-cpu がレジストリを読むのに advapi32 を
+   つながない。Ninja があると PATH の先頭のコンパイラを使い、CI の Windows では MinGW の g++ になって落ちた
+   (2026-12-18、main の最初の CI)ので、Windows では Visual Studio の生成器(MSVC)にする。
 
 ## 採らなかったこと
 
