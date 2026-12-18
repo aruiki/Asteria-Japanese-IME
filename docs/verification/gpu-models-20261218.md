@@ -81,3 +81,37 @@ genmai・TinySwallow・nagamochi の 3 つで点を付けて、製品の 1 番�
 - 伸ばすなら、選ぶ側に意味の分かる強い AI を使うか、Asteria の間違え方で選ぶ AI を追加学習する方が先。
 
 結果のファイル: `D:\Asteria\builds\gpu-models\vote\`(候補 `cands.jsonl`、点 `genmai`・`tiny`・`naga2`・`naga3.jsonl`)。
+
+## 選ぶ役の AI を新しくしたら取り返せるか(開発用 1127 問、同じ候補)
+
+上と同じ候補(`cands.jsonl`)に、日本語の LLM で点を付けた(文脈つきの対数確率、実験用の道具の `llm` の型)。
+どれも Q4_K_M。
+
+| モデル | 取得元(版) | SHA-256 | 公開 |
+| --- | --- | --- | --- |
+| Qwen3-Swallow-8B-CPT-v0.2 | tatsuyaaaaaaa/Qwen3-Swallow-8B-CPT-v0.2-gguf@b7783aa6(Apache-2.0) | 9fc84340… | 2026-02 |
+| llm-jp-4.1-8b-thinking | llm-jp/llm-jp-4.1-8b-thinking-gguf@7e48aef0(Apache-2.0) | 9ff25cfc… | 2026-09 |
+| Llama-3.1-Swallow-8B-v0.5(High・Unreal の判定役と同じモデル) | aruiki/Llama-3.1-Swallow-8B-v0.5-GGUF@a96b0217 | 292a4e26… | — |
+
+| 点の合わせ方 | TinySwallow(今) | Qwen3-Swallow-8B | llm-jp-4.1-8b | Llama-3.1-Swallow-8B |
+| --- | ---: | ---: | ---: | ---: |
+| その AI だけで候補から選ぶ | 941 | 948 | 955 | 975 |
+| 同(取り返せる 73 問のうち) | 8 | 16 | 20 | 22 |
+| 製品の 1 番目を覆す(重みと閾値を半分で決めて残りで数える) | 1037(+1/-0) | 1036(+1/-1) | 1035(+0/-1) | 1036(+2/-2) |
+| genmai と合わせて覆す(同) | 1030(+2/-8) | 1032(+1/-5) | 1030(+2/-8) | 1039(+12/-9) |
+| genmai とその AI の両方が別の候補を推すときだけ替える(調整なし) | — | — | — | **1044(+8/-0)** |
+
+製品の 1 番目は 1036。SwaFlow(tokyotech-llm、2026-11)は独自の形で llama.cpp で動かず、Qwen4-35B-A3B は
+この PC の GPU に載らないので試していない。
+
+### 結論(選ぶ役)
+
+- 新しい 2 つ(Qwen3-Swallow-8B・llm-jp-4.1-8b)は、すでに High・Unreal で判定役にしている Llama-3.1-Swallow-8B に
+  届かない。取り替える理由がない。
+- 一番よいのは今の判定役の Llama-3.1-Swallow-8B で、genmai と両方が推すときだけ替える形で +8・壊れ 0。製品の
+  High・Unreal はすでにこのモデルを判定役にしているので、Standard との差を測り直すのが次(判定用のセットで 225 → 228・229/297
+  だった。docs/adr/0086)。
+- 今の候補の外れの大半は、どの AI でも文の確率だけでは選び分けられない。伸ばすには、選ぶ AI を Asteria の間違え方で
+  追加学習する方が見込みがある。
+
+結果のファイル: `D:\Asteria\builds\gpu-models\vote\`(`qwen3sw`・`llmjp4`・`llama31sw.jsonl`)。
