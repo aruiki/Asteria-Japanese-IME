@@ -68,3 +68,21 @@ TinySwallow は待ちにはほとんど効いていない。
 新しい Eco は 682 問で 636(Standard 648)、Space の待ち中央値 78 ms(Standard 141 ms)、GPU のメモリは増えない。
 結果のファイル: `D:\Asteria\builds\gpu-models\eco\`(`std`・`ecoseed2`・`ecoswitch`)、
 `D:\Asteria\builds\gpu-models\light\`(`smallgpu`・`ecolike`)。
+
+## AI を 1 組にし、GPU が起きる間を mitsume でつなぐ(2026-12-19)
+
+GPU のある PC では、変換の AI が 2 組(エンジンの組と、Mozc 側の組)GPU に載っていた。Space の変換はエンジンの組だけで足りるので、Mozc 側の組は Tab の予測で使うときだけ読む。
+
+また、しばらく GPU が計算していなかった後の打ち始め(GPU が休みから起きる途中)だけ、Space で GPU と mitsume に同時に選ばせ、GPU が 0.2 秒以内に答えなければ mitsume の答えを出す。打ち続けている間は GPU だけで選ぶ(いつも同時に回すと CPU を取り合い、ふだんの待ちが延びた)。
+
+RTX 3060、4 つの組 682 文(daily・short-dev・romaji-clean-dev・passage-dev):
+
+| 版 | 正解 | Space の待ち(中央値 / 95%) | GPU のメモリ(増えた分) |
+| --- | --- | --- | --- |
+| 前(2 組) | 648 | 141 / 359 ms | 4.1 GB |
+| 1 組 | 648 | 141 / 359 ms | 2.6 GB |
+| 1 組 + mitsume でつなぐ | 648 | 141 / 375 ms | 2.6 GB |
+| (参考)いつも同時に回す | 648 | 156 / 375 ms | 2.6 GB |
+| (参考)待ち始めてから mitsume を回す(0.1 秒) | 647 | 157 / 437 ms | 2.6 GB |
+
+60 秒放置してから打ち始めたとき、GPU の最初の答えは 0.25〜0.30 秒かかった(続けて打っているときは 0.13〜0.22 秒)。同じとき mitsume も 0.26〜0.32 秒かかり、この PC では GPU より大きく速くはならなかった。mitsume の答えを出した回数は状態ファイルの `bridge=` に出る。止めるときは `ASTERIA_BRIDGE_MS=0`。
