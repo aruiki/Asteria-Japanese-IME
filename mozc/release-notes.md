@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.0/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.1/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,10 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.12.1 で変わったこと
+
+- **入力が止まることがあったのを直しました。** v5.12.0 では、多くの PC で、CPU で動く軽い AI が CPU の持たない命令を使い、変換サーバーが起動のたびに落ちて入力が止まりました。今はほとんどの CPU(2013 年ごろ以降)で動くように作り直しました。それより古い CPU では軽い AI を使わず、落ちないようにしました。GPU のない PC で v5.11.0 から起きていた同じ問題も直ります。
 
 ## v5.12.0 で変わったこと
 
