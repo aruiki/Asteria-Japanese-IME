@@ -86,6 +86,12 @@ impl Mitsume {
         if !dll.is_file() || !model.join("lexicon.dict").is_file() {
             return None;
         }
+        // 同梱の mitsume_ggml.dll は AVX2・FMA・F16C を使う(training/mitsume/build_dll.sh)。持たない CPU で
+        // 読むと、計算の最初で不正な命令になり、変換サーバーごと落ちる(2026-12-19、v5.12.0)。
+        if !cpu_supports_mitsume() {
+            eprintln!("mitsume: この CPU は AVX2 を持たないので使わない");
+            return None;
+        }
         let model = model.to_string_lossy().into_owned();
         match Self::open(&dll, &model, 3, false) {
             Ok(m) => {
@@ -163,5 +169,19 @@ impl Drop for Mitsume {
     fn drop(&mut self) {
         // SAFETY: rt は open が返したもので、ここで 1 回だけ閉じる。
         unsafe { (self.close)(self.rt) };
+    }
+}
+
+/// 同梱の mitsume_ggml.dll が動く CPU か(AVX2・FMA・F16C)。
+pub fn cpu_supports_mitsume() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("f16c")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
     }
 }
