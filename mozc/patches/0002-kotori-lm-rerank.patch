@@ -39524,10 +39524,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..0b3c32736
+index 000000000..52b1ce03d
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6334 @@
+@@ -0,0 +1,6339 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -43447,7 +43447,12 @@ index 000000000..0b3c32736
 +  }
 +  last_engine_us_.store(now_us);
 +  const bool gpu_cold = now_us < cold_until_us_.load();
-+  AsteriaEngineClient* bridge = gpu_cold ? BridgeEngine() : nullptr;
++  // 読みに英字が残る入力(ローマ字で打った英語の名前)は mitsume が英語にできないので、GPU を待つ
++  // (2026-12-19、判定用で Slack・Windows が英字のまま残った)。
++  const bool has_ascii = std::any_of(reading.begin(), reading.end(), [](char c) {
++    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
++  });
++  AsteriaEngineClient* bridge = gpu_cold && !has_ascii ? BridgeEngine() : nullptr;
 +  const std::string waiting_key = background ? g_job_memo_key : std::string();
 +  auto user_waiting = [&] { return !background || (!waiting_key.empty() && UserWaitingFor(waiting_key)); };
 +  std::future<std::optional<std::vector<AsteriaEngineClient::Choice>>> pending =
@@ -45864,10 +45869,10 @@ index 000000000..0b3c32736
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..c7b7ef4cd
+index 000000000..7d4b6a483
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,790 @@
+@@ -0,0 +1,792 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -46534,7 +46539,9 @@ index 000000000..c7b7ef4cd
 +  // 常駐し、外さない(GOAL 2026-10-22。外すと次の変換が読み込み直しを待つため。docs/adr/0069)。
 +  int idle_unload_ms_ = 0;
 +  // Asteria: Space で GPU の答えを待つ上限(ms)。過ぎたら mitsume の答えを出す(BridgeEngine)。
-+  int bridge_ms_ = 200;
++  // 休みから起きた GPU の最初の答えは 0.25〜0.30 秒かかる(2026-12-19)。その遅れでは GPU を待ち、
++  // それより大きく遅れたときだけ mitsume の答えを出す(mitsume は正確さが少し下がる)。
++  int bridge_ms_ = 400;
 +  // mitsume の答えを出した回数(状態ファイルに書く)。
 +  mutable std::atomic<uint64_t> bridge_used_count_{0};
 +  // GPU が最後に計算を始めた時刻(SteadyNowUs)と、休んでいたとみなすまでの時間(ms)。
