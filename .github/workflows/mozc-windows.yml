@@ -497,6 +497,15 @@ jobs:
             if (-not (Test-Path (Join-Path $d $f))) { throw "$f が入っていない" }
           }
           Get-ChildItem -Recurse $d | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+          # 配る DLL が CI の実行機の CPU 向け(AVX-512)になっていないこと。v5.12.0 は GGML_NATIVE で作られ、
+          # AVX-512 のない CPU(Ryzen 7 5700X など)で変換サーバーが落ち続けた(docs/verification/release-v5121-20261219.md)。
+          # 実行機は AVX-512 を持つので、テストでは見つからない。命令を数えて確かめる(zmm は AVX-512 だけが使う)。
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe が見つからない" }
+          $zmm = (& $dumpbin.FullName /disasm /nologo (Join-Path $d 'mitsume_ggml.dll') | Select-String -SimpleMatch 'zmm').Count
+          Write-Host "mitsume_ggml.dll の AVX-512 の命令: $zmm"
+          if ($zmm -ne 0) { throw "mitsume_ggml.dll が AVX-512 を使う($zmm か所)。AVX2 向けに作る(training/mitsume/mitsume-engine-windows.patch)" }
       - uses: actions/upload-artifact@v4
         with:
           name: AsteriaMitsume64.msi
