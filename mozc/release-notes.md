@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.11.0/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.0/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,12 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.12.0 で変わったこと
+
+- **GPU のメモリの使い方を減らしました。** NVIDIA の GPU のある PC で、変換の AI が GPU に 2 つ重なって載っていたのを 1 つにしました。GPU のメモリが約 4.1 GB から約 2.6 GB に減り、ほかのアプリやゲームに回せます。変換の結果と速さは変わりません。
+- **しばらく手を止めた後の打ち始めを助けます。** しばらく入力しなかった後は、GPU が休んでいて最初の変換が少し遅れることがあります。その間は、CPU で動く軽い AI の答えを先に出します。
+- **設定の「Eco」で、GPU を使わずに変換できるようになりました。** GPU のある PC でも、Eco を選ぶと CPU で動く軽い AI で変換し、GPU のメモリを使いません。Space の待ちも短くなりますが、正確さは少し下がります。そのため、CPU で動く軽い AI は、すべての PC に入るようにしました。
 
 ## v5.11.0 で変わったこと
 
