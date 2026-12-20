@@ -113,6 +113,13 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 - **PR の MSI のビルドは、Bazel の保存がないと 1 時間半かかる**: PR ごとの Rust のキャッシュが 10 GB の上限を埋めて、
   Bazel の保存(2.7 GB)を押し出していた。Rust の保存は main だけ、Bazel は PR でも保存する(#264)。CI を待つ間は
   別の作業を進める。
+- **配る DLL を CI の実行機の CPU 向けに作らない(v5.12.0)**: mitsume-engine の CMake が `GGML_NATIVE ON` を固定していて、
+  `mitsume_ggml.dll` が CI の実行機(AVX-512 あり)向けに作られた。AVX-512 のない CPU(Ryzen 7 5700X など)で変換サーバーが
+  起動のたびに不正な命令(0xC000001D)で落ち、入力が止まった。CI のテストは実行機で走るので通り、手元の確認は手元で作った
+  DLL を使っていたので見逃した。今は AVX2 向けに作り(`training/mitsume/mitsume-engine-windows.patch`)、CI が AVX-512 の
+  命令(zmm)を数えて止める。上流のパッチを作り直すときは、きれいな clone に当ててから作る(手元の clone に当たっていない
+  部分が落ち、v5.12.1 の最初のビルドが失敗した)。出す前の確認は、**CI で作った部品**をこの PC に入れて行う。
+  インストール先に壊れた DLL があると手元の `session_test` も落ちる(`--test_env=KOTORI_MODEL_DIR=…` で別の場所を指す)。
 - **次のリリースの版**: v5.5.0〜5.5.2 のタグ(Rust 版)があるので、Mozc 版を出すときは `mozc/VERSION` を 5.6.0 以上にする。
 - **この PC の Rust**: 既定のツールチェーン(gnu)は `dlltool` がなく llama.cpp でリンクが落ちる。
   `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` を使い、CMake は VS Build Tools のもの(`Common7/IDE/CommonExtensions/
