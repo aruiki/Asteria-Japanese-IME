@@ -26448,10 +26448,10 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..58a2785dd
+index 000000000..574c391e6
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,738 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -26548,6 +26548,7 @@ index 000000000..58a2785dd
 +    {"kotori_homophone_hints", 0, 0},
 +    {"kotori_romaji_english", 0, 0},
 +    {"asteria_use_integrated_gpu", 0, 0},
++    {"asteria_candidate_theme", 0, 2},
 +    {"kotori_recent_conversions", 0, 0},
 +    {"kotori_lm_model_path", 0, 1024},  // 文字列の長さの上限
 +};
@@ -27293,10 +27294,10 @@ index 000000000..9d7b04e03
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..19aca1617
+index 000000000..c753703e4
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,452 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -27446,6 +27447,26 @@ index 000000000..19aca1617
 +  EXPECT_TRUE(stored.kotori_recent_conversions());
 +  EXPECT_EQ(stored.punctuation_method(), config::Config::COMMA_PERIOD);
 +  EXPECT_EQ(stored.custom_keymap_table(), "keep this keymap");
++}
++
++TEST_F(KotoriSettingsBridgeTest, CandidateThemeIsSavedAndLimitedToThreeChoices) {
++  // issue #353: 候補の窓の配色。0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_EQ(config.value("asteria_candidate_theme").toInt(-1), 0);
++  config["asteria_candidate_theme"] = 3;
++  EXPECT_CALL(client_, SetConfig(_)).Times(0);
++  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                   .value("ok")
++                   .toBool());
++  ::testing::Mock::VerifyAndClearExpectations(&client_);
++  config["asteria_candidate_theme"] = 1;
++  config::Config stored;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&stored), Return(true)));
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_EQ(stored.asteria_candidate_theme(), 1);
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, SaveWithoutChangesDoesNotWrite) {
@@ -29846,10 +29867,10 @@ index 000000000..33001e56d
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..d2563ab88
+index 000000000..723389784
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1422 @@
+@@ -0,0 +1,1434 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -30173,6 +30194,18 @@ index 000000000..d2563ab88
 +            },
 +            {
 +              type: 'switch', key: 'kotori_share_input_mode', label: '入力モードをすべてのアプリで共有する',
++            },
++          ],
++        },
++        {
++          title: '見た目', items: [
++            {
++              // issue #353: 明るい表示の Windows でも読みやすいように、候補の窓の配色を選べるようにする。
++              type: 'segmented', key: 'asteria_candidate_theme', label: '候補の窓の配色',
++              options: [[0, '暗い'], [1, '明るい'], [2, 'Windows に合わせる']],
++              desc: '「Windows に合わせる」は、Windows の設定の「アプリ モード」に合わせます。次に候補の窓を出すときから変わります。',
++              search: 'ライト ダーク テーマ 色 明るい 暗い 配色',
++              recommended: 0, fallback: 0,
 +            },
 +          ],
 +        },
@@ -31207,7 +31240,7 @@ index 000000000..d2563ab88
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 1, 2], ['0', 1, 2], ['(){}[]', 1, 2], ['.,', 1, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -31793,7 +31826,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..e1e8a0d16 100644
+index 7d735374e..07fddd6b0 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -31805,7 +31838,7 @@ index 7d735374e..e1e8a0d16 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,70 @@ message Config {
+@@ -360,6 +360,73 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -31872,6 +31905,9 @@ index 7d735374e..e1e8a0d16 100644
 +  // 既定はオン(2026-12-14 の利用者の指示「最初からオンに。Low は精度が低すぎる」)。前の 209 は保存済みの
 +  // オフが残るので、新しい番号にした。
 +  optional bool asteria_use_integrated_gpu = 218 [default = true];
++  // Asteria: 候補の窓の配色(issue #353)。0 = 暗い(既定、v5.8 からの夜の配色)、1 = 明るい、
++  // 2 = Windows のアプリの明るさに合わせる。
++  optional uint32 asteria_candidate_theme = 219 [default = 0];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -31893,7 +31929,7 @@ index 2827ae60e..95e46fb45 100644
    font_size: 14
    foreground_color { r: 76 g: 76 b: 76 }
 diff --git a/src/renderer/win32/BUILD.bazel b/src/renderer/win32/BUILD.bazel
-index 17723c3b7..4f68213de 100644
+index 17723c3b7..b587aaba6 100644
 --- a/src/renderer/win32/BUILD.bazel
 +++ b/src/renderer/win32/BUILD.bazel
 @@ -45,6 +45,20 @@ package(
@@ -31917,7 +31953,7 @@ index 17723c3b7..4f68213de 100644
  mozc_win32_cc_prod_binary(
      name = "win32_renderer_main",
      srcs = ["win32_renderer_main.cc"],
-@@ -106,6 +120,7 @@ mozc_cc_library(
+@@ -106,9 +120,12 @@ mozc_cc_library(
      hdrs = ["win32_dpi_util.h"],
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
@@ -31925,7 +31961,12 @@ index 17723c3b7..4f68213de 100644
      deps = [
          "//bazel/win32:shcore",
          "//bazel/win32:user32",
-@@ -346,3 +361,12 @@ mozc_cc_test(
++        "//config:config_handler",
++        "//protocol:config_cc_proto",
+         "//protocol:renderer_cc_proto",
+         "//renderer:renderer_style_handler",
+     ],
+@@ -346,3 +363,12 @@ mozc_cc_test(
          "@com_microsoft_wil//:wil",
      ],
  )
@@ -31939,7 +31980,7 @@ index 17723c3b7..4f68213de 100644
 +    deps = [":win32_dpi_util", "//protocol:renderer_cc_proto", "//renderer:renderer_style_handler", "//bazel/win32:user32", "//testing:gunit_main"],
 +)
 diff --git a/src/renderer/win32/candidate_window.cc b/src/renderer/win32/candidate_window.cc
-index d50162f2b..7e5b11c4a 100644
+index d50162f2b..1c32cc9b1 100644
 --- a/src/renderer/win32/candidate_window.cc
 +++ b/src/renderer/win32/candidate_window.cc
 @@ -35,6 +35,9 @@
@@ -31952,7 +31993,15 @@ index d50162f2b..7e5b11c4a 100644
  #include <cstdint>
  #include <memory>
  #include <sstream>
-@@ -270,6 +273,18 @@ void CandidateWindow::UpdateDpiDependentResources() {
+@@ -234,6 +237,7 @@ CandidateWindow::CandidateWindow()
+ CandidateWindow::~CandidateWindow() = default;
+ 
+ void CandidateWindow::UpdateDpiDependentResources() {
++  palette_dark_ = CandidatePaletteIsDark();
+   GetScaledRendererStyle(&style_, dpi_);
+   const double scale_factor = GetDPIScalingFactor(dpi_);
+   double image_scale_factor = 1.0;
+@@ -270,6 +274,18 @@ void CandidateWindow::UpdateDpiDependentResources() {
  
  LRESULT CandidateWindow::OnCreate(LPCREATESTRUCT create_struct) {
    EnableOrDisableWindowForWorkaround();
@@ -31971,7 +32020,7 @@ index d50162f2b..7e5b11c4a 100644
    return 0;
  }
  
-@@ -381,14 +396,22 @@ void CandidateWindow::OnPaint(HDC dc) {
+@@ -381,14 +397,22 @@ void CandidateWindow::OnPaint(HDC dc) {
    HDC target_dc = paint_dc.is_valid() ? paint_dc.get() : dc;
  
    // Render to offline bitmap first to avoid tearing.
@@ -32002,7 +32051,20 @@ index d50162f2b..7e5b11c4a 100644
  }
  
  void CandidateWindow::OnPrintClient(HDC dc, UINT uFlags) { OnPaint(dc); }
-@@ -549,6 +572,11 @@ void CandidateWindow::UpdateLayout(
+@@ -454,6 +478,12 @@ void CandidateWindow::UpdateLayout(
+     text_renderer_->OnThemeChanged();
+     metrics_changed_ = false;
+   }
++  // Asteria: 設定画面で配色を変えた・Windows の明るさが変わったら、次に出すときに色を作り直す
++  // (issue #353。変換サーバーを立ち上げ直さなくても変わる)。
++  if (CandidatePaletteIsDark() != palette_dark_) {
++    UpdateDpiDependentResources();
++    text_renderer_->OnThemeChanged();
++  }
+ 
+   switch (candidate_window_->category()) {
+     case commands::CONVERSION:
+@@ -549,6 +579,11 @@ void CandidateWindow::UpdateLayout(
    }
  
    table_layout_->SetRowRectPadding(style_.row_rect_padding());
@@ -32014,7 +32076,7 @@ index d50162f2b..7e5b11c4a 100644
  
    // put a padding in COLUMN_GAP1.
    // the width is determined to be equal to the width of " ".
-@@ -569,15 +597,9 @@ void CandidateWindow::UpdateLayout(
+@@ -569,15 +604,9 @@ void CandidateWindow::UpdateLayout(
      const std::wstring candidate_string =
          GetDisplayStringByColumn(candidate, COLUMN_CANDIDATE);
  
@@ -32033,7 +32095,7 @@ index d50162f2b..7e5b11c4a 100644
  
      if (!candidate_string.empty()) {
        std::wstring text;
-@@ -650,10 +672,9 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
+@@ -650,10 +679,9 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
  }
  
  void CandidateWindow::DrawCells(HDC dc) {
@@ -32047,7 +32109,7 @@ index d50162f2b..7e5b11c4a 100644
                                            TextRenderer::FONTSET_DESCRIPTION};
  
    DCHECK_EQ(std::size(kColumnTypes), std::size(kFontTypes));
-@@ -699,6 +720,8 @@ void CandidateWindow::DrawVScrollBar(HDC dc) {
+@@ -699,6 +727,8 @@ void CandidateWindow::DrawVScrollBar(HDC dc) {
  }
  
  void CandidateWindow::DrawShortcutBackground(HDC dc) {
@@ -32056,7 +32118,7 @@ index d50162f2b..7e5b11c4a 100644
    if (table_layout_->number_of_columns() > 0) {
      Rect shortcut_colmun_rect = table_layout_->GetColumnRect(0);
      if (!shortcut_colmun_rect.IsRectEmpty()) {
-@@ -835,14 +858,53 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
+@@ -835,14 +865,53 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
        focused_array_index < candidate_window_->candidate_size()) {
      (void)candidate_window_->candidate(focused_array_index);
  
@@ -32118,7 +32180,7 @@ index d50162f2b..7e5b11c4a 100644
  }
  
 diff --git a/src/renderer/win32/candidate_window.h b/src/renderer/win32/candidate_window.h
-index 9b41931a8..d39b986f6 100644
+index 9b41931a8..f998fa56f 100644
 --- a/src/renderer/win32/candidate_window.h
 +++ b/src/renderer/win32/candidate_window.h
 @@ -198,6 +198,12 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
@@ -32134,6 +32196,15 @@ index 9b41931a8..d39b986f6 100644
    Size footer_logo_display_size_;
    client::SendCommandInterface* send_command_interface_;
    std::unique_ptr<TableLayout> table_layout_;
+@@ -206,6 +212,8 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+   int indicator_width_;
+   bool metrics_changed_;
+   bool mouse_moving_;
++  // Asteria: 今の色を作ったときの配色(暗いか)。設定が変わったら色を作り直す(issue #353)。
++  bool palette_dark_ = true;
+   RendererStyle style_;
+ };
+ 
 diff --git a/src/renderer/win32/kotori_candidate_snapshot.cc b/src/renderer/win32/kotori_candidate_snapshot.cc
 new file mode 100644
 index 000000000..833710ac9
@@ -32241,10 +32312,10 @@ index 000000000..833710ac9
 +}
 diff --git a/src/renderer/win32/kotori_palette_test.cc b/src/renderer/win32/kotori_palette_test.cc
 new file mode 100644
-index 000000000..bdefc8356
+index 000000000..ecc721572
 --- /dev/null
 +++ b/src/renderer/win32/kotori_palette_test.cc
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,62 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include <windows.h>
 +#include "renderer/win32/win32_dpi_util.h"
@@ -32280,6 +32351,24 @@ index 000000000..bdefc8356
 +  EXPECT_GT(style.candidate_style().foreground_color().r(), 200);
 +  EXPECT_NE(style.focused_background_color().r(), style.candidate_style().background_color().r());
 +}
++TEST(KotoriPaletteTest, ThemeSettingChoosesDarkOrLight) {
++  // issue #353: 0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。範囲の外は暗い。
++  EXPECT_TRUE(ResolveCandidateDark(0, true));
++  EXPECT_TRUE(ResolveCandidateDark(0, false));
++  EXPECT_FALSE(ResolveCandidateDark(1, true));
++  EXPECT_FALSE(ResolveCandidateDark(1, false));
++  EXPECT_FALSE(ResolveCandidateDark(2, true));
++  EXPECT_TRUE(ResolveCandidateDark(2, false));
++  EXPECT_TRUE(ResolveCandidateDark(7, true));
++}
++TEST(KotoriPaletteTest, LightPaletteHasDarkTextOnLightBackground) {
++  RendererStyle style;
++  RendererStyleHandler::GetRendererStyle(&style);
++  ApplyKotoriPalette(&style, false, false);
++  const auto& bg = style.candidate_style().background_color();
++  EXPECT_GT(bg.r() + bg.g() + bg.b(), 600);
++  EXPECT_LT(style.candidate_style().foreground_color().r(), 100);
++}
 +TEST(KotoriPaletteTest, ScalesSpacingAt100150200Percent) {
 +  for (const auto dpi : {96, 144, 192}) {
 +    RendererStyle style;
@@ -32305,23 +32394,74 @@ index 650832ef0..febbd864c 100644
      }
      case TextRenderer::FONTSET_CANDIDATE: {
 diff --git a/src/renderer/win32/win32_dpi_util.cc b/src/renderer/win32/win32_dpi_util.cc
-index 92000261e..77eba2bfb 100644
+index 92000261e..810fd3dc2 100644
 --- a/src/renderer/win32/win32_dpi_util.cc
 +++ b/src/renderer/win32/win32_dpi_util.cc
-@@ -32,6 +32,9 @@
+@@ -32,8 +32,15 @@
  #include <shellscalingapi.h>
  #include <windows.h>
  
++#include <atomic>
++#include <chrono>
 +#include <cstdlib>
 +#include <string_view>
 +
  #include <cstdint>
  
++#include "config/config_handler.h"
++#include "protocol/config.pb.h"
  #include "protocol/renderer_style.pb.h"
-@@ -65,12 +68,69 @@ uint32_t GetDpiForPoint(int x, int y) {
+ #include "renderer/renderer_style_handler.h"
+ 
+@@ -65,12 +72,114 @@ uint32_t GetDpiForPoint(int x, int y) {
    return dpi_x;
  }
  
++bool ResolveCandidateDark(uint32_t theme, bool windows_light) {
++  switch (theme) {
++    case 1:
++      return false;
++    case 2:
++      return !windows_light;
++    default:
++      return true;  // Asteria 5.8 からの夜の配色
++  }
++}
++
++namespace {
++
++// Windows の「アプリ モード」が明るいか(読めなければ明るいとみなす)。
++bool WindowsAppsUseLightTheme() {
++  DWORD value = 1;
++  DWORD size = sizeof(value);
++  if (::RegGetValueW(HKEY_CURRENT_USER,
++                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value,
++                     &size) != ERROR_SUCCESS) {
++    return true;
++  }
++  return value != 0;
++}
++
++}  // namespace
++
++bool CandidatePaletteIsDark() {
++  // 確認用のツール(kotori_candidate_snapshot の light|dark)が、設定を読まずに配色を決める。
++  if (const char* snapshot = std::getenv("ASTERIA_SNAPSHOT_THEME")) {
++    return std::string_view(snapshot) != "light";
++  }
++  static std::atomic<int64_t> last_reload_ms{0};
++  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                             std::chrono::steady_clock::now().time_since_epoch())
++                             .count();
++  int64_t last = last_reload_ms.load();
++  if (now_ms - last >= 2000 && last_reload_ms.compare_exchange_strong(last, now_ms)) {
++    config::ConfigHandler::Reload();
++  }
++  const uint32_t theme = config::ConfigHandler::GetSharedConfig()->asteria_candidate_theme();
++  return ResolveCandidateDark(theme, theme == 2 ? WindowsAppsUseLightTheme() : true);
++}
++
 +void ApplyKotoriPalette(RendererStyle* style, bool high_contrast, bool dark) {
 +  auto set = [](RendererStyle::RGBAColor* c, COLORREF v) { c->set_r(GetRValue(v)); c->set_g(GetGValue(v)); c->set_b(GetBValue(v)); };
 +  if (!high_contrast && !dark) return;
@@ -32381,23 +32521,31 @@ index 92000261e..77eba2bfb 100644
 +
 +  HIGHCONTRAST contrast = {sizeof(contrast)};
 +  const bool high_contrast = ::SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON);
-+  // Asteria 5.8: 候補の窓は Windows の明るい・暗いに関係なく夜の配色(黒と虹色)にする。
-+  // ハイコントラストのときだけ Windows の配色を使う。
-+  ApplyKotoriPalette(style, high_contrast, /*dark=*/true);
++  // Asteria 5.8: 候補の窓は既定で夜の配色(黒と虹色)にする。設定で明るい配色・Windows に合わせるを
++  // 選べる(issue #353)。ハイコントラストのときは Windows の配色を使う。
++  ApplyKotoriPalette(style, high_contrast, CandidatePaletteIsDark());
 +
    // style->window_border is non-scalable.
    style->set_scrollbar_width(style->scrollbar_width() * scale_factor);
    style->set_row_rect_padding(style->row_rect_padding() * scale_factor);
 diff --git a/src/renderer/win32/win32_dpi_util.h b/src/renderer/win32/win32_dpi_util.h
-index ad105b3d3..0dc08db8a 100644
+index ad105b3d3..8e29b7896 100644
 --- a/src/renderer/win32/win32_dpi_util.h
 +++ b/src/renderer/win32/win32_dpi_util.h
-@@ -45,6 +45,9 @@ double GetDPIScalingFactor(uint32_t dpi);
+@@ -45,6 +45,17 @@ double GetDPIScalingFactor(uint32_t dpi);
  // coordinates. Falls back to USER_DEFAULT_SCREEN_DPI on failure.
  uint32_t GetDpiForPoint(int x, int y);
  
 +// Kotori: OS設定を変更せず、候補欄へWindowsのコントラスト/テーマを適用。
 +void ApplyKotoriPalette(RendererStyle* style, bool high_contrast, bool dark);
++
++// Asteria: 設定の配色(config の asteria_candidate_theme)と Windows のアプリの明るさから、
++// 候補の窓を暗い配色にするかを決める(issue #353)。0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。
++bool ResolveCandidateDark(uint32_t theme, bool windows_light);
++
++// Asteria: 今の設定と Windows の明るさで、候補の窓を暗い配色にするか。設定は設定画面(別のプロセス)が
++// 書き換えるので、2 秒に 1 回まで読み直す。
++bool CandidatePaletteIsDark();
 +
  // Populates |style| with the default RendererStyle, scaled for |dpi|.
  void GetScaledRendererStyle(::mozc::renderer::RendererStyle* style,
