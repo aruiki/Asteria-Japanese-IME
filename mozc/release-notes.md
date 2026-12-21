@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.2/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.3/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,12 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.12.3 で変わったこと
+
+- **ひらがなが 1 番目の候補なら、Space で 2 番目に進むようにしました。** 今までは、打った読みと同じひらがなが 1 番目に出ると、Space を押しても文字が変わらず、1 回分むだになっていました。今は 1 回目の Space で 2 番目の候補を選び、候補の一覧を出します。句読点を打ったときの自動の変換では今までどおりです。設定の「変換と辞書」で切り替えられます。
+- **設定画面を白い色にできるようにしました。** 設定の「入力の補助」→「見た目」の「設定画面の配色」で、暗い・明るい・Windows に合わせる、から選べます。最初は今までどおり暗い色です。
+- **「変換の品質」の設定をなくしました。** 変換の仕方はパソコンに合わせて自動で決まります。GPU のないパソコンは軽い変換、GPU のあるパソコンは AI の変換で動きます。待ち時間との兼ね合いは「思考時間」で変えてください。High・Unreal 用に受け取った追加の AI は使わなくなりました。設定の「追加の AI」から消して場所を空けられます。
 
 ## v5.12.2 で変わったこと
 
