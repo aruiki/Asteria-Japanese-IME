@@ -28354,10 +28354,10 @@ index 000000000..15b999a85
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..f0e304fb8
+index 000000000..01be05d67
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,555 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -28753,8 +28753,9 @@ index 000000000..f0e304fb8
 +
 +bool KotoriWebSettingsWindow::InitialLight() {
 +  const uint32_t theme = config::ConfigHandler::GetCopiedConfig().asteria_settings_theme();
++  // 0(既定) = Windows に合わせる、1 = 明るい、2 = 暗い(config.proto)。
 +  if (theme == 1) return true;
-+  if (theme != 2) return false;
++  if (theme == 2) return false;
 +#ifdef _WIN32
 +  DWORD value = 0;
 +  DWORD size = sizeof(value);
@@ -29089,10 +29090,10 @@ index 000000000..410f0b127
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..d2c702b54
+index 000000000..af30c139a
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,948 @@
+@@ -0,0 +1,970 @@
 +/* Asteria の設定画面(docs/adr/0084)。濃紺と金のブランドの色、Windows 11 の部品の形。
 +   明るい・暗いは Windows の設定に従い、ハイコントラストでは Windows の配色だけを使う。 */
 +
@@ -29523,12 +29524,15 @@ index 000000000..d2c702b54
 +}
 +
 +/* 思考時間のつまみ(1〜8) */
-+.think { display: grid; gap: 4px; width: 260px; }
++.think { display: grid; gap: 4px; width: 260px; position: relative; }
 +.think-head { display: flex; justify-content: flex-end; }
 +.think-name { font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
 +.think-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-3); }
 +.think-range {
 +  --fill: 71%;
++  --k: .71;
++  position: relative;
++  z-index: 1;
 +  -webkit-appearance: none;
 +  appearance: none;
 +  width: 100%;
@@ -29540,7 +29544,9 @@ index 000000000..d2c702b54
 +.think-range::-webkit-slider-runnable-track {
 +  height: 4px;
 +  border-radius: 2px;
-+  background: linear-gradient(to right, var(--accent) var(--fill), var(--border-strong) var(--fill));
++  /* 強いほど虹色の帯が伸びる(光がたまる) */
++  background: var(--spec) no-repeat, var(--border-strong);
++  background-size: var(--fill) 100%, 100% 100%;
 +}
 +.think-range::-webkit-slider-thumb {
 +  -webkit-appearance: none;
@@ -29550,8 +29556,25 @@ index 000000000..d2c702b54
 +  border-radius: 50%;
 +  background: var(--accent);
 +  border: 3px solid var(--surface);
-+  box-shadow: 0 0 0 1px var(--border-strong);
++  box-shadow: 0 0 0 1px var(--border-strong),
++    0 0 calc(var(--k) * 18px) calc(var(--k) * 4px) rgba(191, 90, 242, calc(.1 + var(--k) * .6));
++  transition: box-shadow .25s var(--ease);
 +}
++/* 最大(8)は光が脈打つ */
++.think.max .think-range::-webkit-slider-thumb { animation: think-pulse 1.4s ease-in-out infinite; }
++@keyframes think-pulse {
++  50% { box-shadow: 0 0 0 1px var(--border-strong), 0 0 26px 8px rgba(255, 55, 95, .7); }
++}
++.think-name {
++  background: var(--spec);
++  -webkit-background-clip: text;
++  background-clip: text;
++  color: transparent;
++  filter: saturate(calc(.25 + var(--k)));
++}
++/* つまみから出る火花(段が上がるほど多く・速く)。settings.js の startSparks */
++.think-sparks { position: absolute; inset: -24px -16px; pointer-events: none; z-index: 0; }
++.think-range:disabled::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--border-strong); animation: none; }
 +.think-range:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 +.think-range:disabled { opacity: .4; cursor: default; }
 +
@@ -30043,10 +30066,10 @@ index 000000000..d2c702b54
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..46ed20a1d
+index 000000000..b1cf1365a
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1474 @@
+@@ -0,0 +1,1550 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -30363,14 +30386,14 @@ index 000000000..46ed20a1d
 +          title: '見た目', items: [
 +            {
 +              type: 'segmented', key: 'asteria_settings_theme', label: '設定画面の配色',
-+              options: [[0, '暗い'], [1, '明るい'], [2, 'Windows に合わせる']],
++              options: [[0, 'Windows に合わせる'], [1, '明るい'], [2, '暗い']],
 +              search: 'ライト ダーク テーマ 色 明るい 暗い 配色 白 黒',
 +              recommended: 0, fallback: 0,
 +            },
 +            {
 +              // issue #353: 明るい表示の Windows でも読みやすいように、候補の窓の配色を選べるようにする。
 +              type: 'segmented', key: 'asteria_candidate_theme', label: '候補の窓の配色',
-+              options: [[0, '暗い'], [1, '明るい'], [2, 'Windows に合わせる']],
++              options: [[0, 'Windows に合わせる'], [1, '明るい'], [2, '暗い']],
 +              desc: '「Windows に合わせる」は、Windows の設定の「アプリ モード」に合わせます。次に候補の窓を出すときから変わります。',
 +              search: 'ライト ダーク テーマ 色 明るい 暗い 配色',
 +              recommended: 0, fallback: 0,
@@ -30504,12 +30527,12 @@ index 000000000..46ed20a1d
 +    saveTimer = setTimeout(save, 260);
 +  }
 +
-+  // 設定画面の配色(0 = 暗い、1 = 明るい、2 = Windows に合わせる)。題名の帯は窓の側(C++)が塗るので知らせる。
++  // 設定画面の配色(0 = Windows に合わせる(既定)、1 = 明るい、2 = 暗い)。題名の帯は窓の側(C++)が塗るので知らせる。
 +  const systemLight = matchMedia('(prefers-color-scheme: light)');
 +  let appliedLight = null;
 +  function applyTheme() {
 +    const theme = (state.config && state.config.asteria_settings_theme) || 0;
-+    const light = theme === 1 || (theme === 2 && systemLight.matches);
++    const light = theme === 1 || (theme !== 2 && systemLight.matches);
 +    document.documentElement.dataset.theme = light ? 'light' : 'dark';
 +    if (light !== appliedLight) {
 +      appliedLight = light;
@@ -30517,6 +30540,8 @@ index 000000000..46ed20a1d
 +    }
 +  }
 +  systemLight.addEventListener('change', applyTheme);
++  // 設定を読み終えるまでは既定(Windows に合わせる)で出す(読み込み中に黒く光らないように)。
++  document.documentElement.dataset.theme = systemLight.matches ? 'light' : 'dark';
 +
 +  function save() {
 +    applyTheme();
@@ -30762,14 +30787,22 @@ index 000000000..46ed20a1d
 +    const name = h('output', { class: 'think-name', 'aria-live': 'polite' });
 +    const ends = h('div', { class: 'think-ends', 'aria-hidden': 'true' },
 +      h('span', { text: '速い' }), h('span', { text: '正確' }));
-+    const row = rowShell(item, h('div', { class: 'think' }, h('div', { class: 'think-head' }, name), input, ends));
++    const canvas = h('canvas', { class: 'think-sparks', 'aria-hidden': 'true' });
++    const box = h('div', { class: 'think' }, canvas, h('div', { class: 'think-head' }, name), input, ends);
++    const row = rowShell(item, box);
 +    input.setAttribute('aria-labelledby', row.labelId);
 +    const show = (p) => {
 +      const preset = THINK_PRESETS[p];
++      const k = (p - 1) / 7;
 +      name.textContent = `${p}  ${preset.name}`;
 +      input.setAttribute('aria-valuetext', `${p} ${preset.name}`);
-+      input.style.setProperty('--fill', `${((p - 1) / 7) * 100}%`);
++      input.style.setProperty('--fill', `${k * 100}%`);
++      box.style.setProperty('--k', k);
++      input.style.setProperty('--k', k);
++      box.classList.toggle('max', p === 8);
++      if (kickSparks) kickSparks();
 +    };
++    const kickSparks = startSparks(canvas, input);
 +    input.addEventListener('input', () => show(Number(input.value)));
 +    input.addEventListener('change', () => {
 +      const p = Number(input.value);
@@ -30784,6 +30817,72 @@ index 000000000..46ed20a1d
 +      show(p);
 +    };
 +    return row;
++  }
++
++  // 思考時間のつまみから出る火花。段が上がるほど多く・速く出す。見えている間だけ描き、粒がなくなったら止める
++  // (設定画面を開いたままでも CPU を使い続けない)。動きを減らす設定と、つまみが使えないときは出さない。
++  function startSparks(canvas, input) {
++    const ctx = canvas.getContext('2d');
++    const colors = ['#2997ff', '#8e7bff', '#bf5af2', '#ff375f'];
++    const still = matchMedia('(prefers-reduced-motion: reduce)');
++    const parts = [];
++    let visible = false;
++    let running = false;
++    const rate = () => {
++      if (!visible || still.matches || input.disabled || document.hidden) return 0;
++      const k = (Number(input.value) - 1) / 7;
++      return k * k * 2.6;
++    };
++    const frame = () => {
++      const dpr = devicePixelRatio || 1;
++      const w = canvas.clientWidth, hgt = canvas.clientHeight;
++      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) {
++        canvas.width = Math.round(w * dpr);
++        canvas.height = Math.round(hgt * dpr);
++      }
++      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
++      const cr = canvas.getBoundingClientRect();
++      const ir = input.getBoundingClientRect();
++      const k = (Number(input.value) - 1) / 7;
++      const x = ir.left - cr.left + 9 + k * (ir.width - 18);
++      const y = ir.top - cr.top + ir.height / 2;
++      for (let n = Math.floor(rate() + Math.random()); n > 0; n--) {
++        const a = Math.random() * Math.PI * 2;
++        const s = (0.4 + Math.random()) * (0.5 + k * 1.8);
++        parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 0.3, life: 1,
++          c: colors[(Math.random() * colors.length) | 0] });
++      }
++      ctx.clearRect(0, 0, w, hgt);
++      for (let i = parts.length - 1; i >= 0; i--) {
++        const p = parts[i];
++        p.x += p.vx; p.y += p.vy; p.vy += 0.02; p.life -= 0.025;
++        if (p.life <= 0) { parts.splice(i, 1); continue; }
++        ctx.globalAlpha = p.life;
++        ctx.fillStyle = p.c;
++        ctx.beginPath();
++        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
++        ctx.fill();
++      }
++      ctx.globalAlpha = 1;
++      if (parts.length || rate() > 0) {
++        requestAnimationFrame(frame);
++      } else {
++        running = false;
++      }
++    };
++    const kick = () => {
++      if (running || rate() <= 0) return;
++      running = true;
++      requestAnimationFrame(frame);
++    };
++    new IntersectionObserver((entries) => {
++      visible = entries.some((e) => e.isIntersecting);
++      kick();
++    }).observe(canvas);
++    input.addEventListener('input', kick);
++    document.addEventListener('visibilitychange', kick);
++    still.addEventListener('change', kick);
++    return kick;
 +  }
 +
 +  function buildStepper(item) {
@@ -32042,7 +32141,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..8b35d2ee7 100644
+index 7d735374e..2c2135329 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -32125,11 +32224,11 @@ index 7d735374e..8b35d2ee7 100644
 +  // 既定はオン(2026-12-14 の利用者の指示「最初からオンに。Low は精度が低すぎる」)。前の 209 は保存済みの
 +  // オフが残るので、新しい番号にした。
 +  optional bool asteria_use_integrated_gpu = 218 [default = true];
-+  // Asteria: 候補の窓の配色(issue #353)。0 = 暗い(既定、v5.8 からの夜の配色)、1 = 明るい、
-+  // 2 = Windows のアプリの明るさに合わせる。
++  // Asteria: 候補の窓の配色(issue #353)。0 = Windows のアプリの明るさに合わせる(既定)、1 = 明るい、
++  // 2 = 暗い(v5.8 からの夜の配色)。v5.12.3 までは 0 = 暗い・2 = Windows だった。保存した設定は 0 を書くので、
++  // 既定を Windows に合わせる(2026-12-21 の利用者の指示)ために 0 と 2 の意味を入れ替えた。
 +  optional uint32 asteria_candidate_theme = 219 [default = 0];
-+  // Asteria: 設定画面の配色。0 = 暗い(既定、v5.8 からの夜の配色)、1 = 明るい、
-+  // 2 = Windows のアプリの明るさに合わせる。
++  // Asteria: 設定画面の配色。値の意味は asteria_candidate_theme と同じ。
 +  optional uint32 asteria_settings_theme = 221 [default = 0];
 +  // Asteria: Space で 1 番目の候補が打った読みのまま(ひらがな)なら、そこで止まらずに 2 番目を選ぶ
 +  // (2026-12-21 の利用者の指示。文字が変わらない Space 1 回分の空振りをなくす)。
@@ -32155,7 +32254,7 @@ index 2827ae60e..95e46fb45 100644
    font_size: 14
    foreground_color { r: 76 g: 76 b: 76 }
 diff --git a/src/renderer/win32/BUILD.bazel b/src/renderer/win32/BUILD.bazel
-index 17723c3b7..b587aaba6 100644
+index 17723c3b7..8a8c2bdc8 100644
 --- a/src/renderer/win32/BUILD.bazel
 +++ b/src/renderer/win32/BUILD.bazel
 @@ -45,6 +45,20 @@ package(
@@ -32203,7 +32302,7 @@ index 17723c3b7..b587aaba6 100644
 +    srcs = ["kotori_palette_test.cc"],
 +    tags = MOZC_TAGS.WIN_ONLY,
 +    target_compatible_with = ["@platforms//os:windows"],
-+    deps = [":win32_dpi_util", "//protocol:renderer_cc_proto", "//renderer:renderer_style_handler", "//bazel/win32:user32", "//testing:gunit_main"],
++    deps = [":win32_dpi_util", "//protocol:renderer_cc_proto", "//renderer:renderer_style_handler", "//bazel/win32:user32", "//testing:gunit_main", "@com_google_absl//absl/cleanup"],
 +)
 diff --git a/src/renderer/win32/candidate_window.cc b/src/renderer/win32/candidate_window.cc
 index d50162f2b..1c32cc9b1 100644
@@ -32538,14 +32637,15 @@ index 000000000..833710ac9
 +}
 diff --git a/src/renderer/win32/kotori_palette_test.cc b/src/renderer/win32/kotori_palette_test.cc
 new file mode 100644
-index 000000000..ecc721572
+index 000000000..79a88ccde
 --- /dev/null
 +++ b/src/renderer/win32/kotori_palette_test.cc
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,66 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include <windows.h>
 +#include "renderer/win32/win32_dpi_util.h"
 +#include "renderer/renderer_style_handler.h"
++#include "absl/cleanup/cleanup.h"
 +#include "testing/gunit.h"
 +namespace mozc::renderer::win32 {
 +TEST(KotoriPaletteTest, DarkHasReadableTextAndFlatBackground) {
@@ -32565,8 +32665,11 @@ index 000000000..ecc721572
 +  EXPECT_EQ(style.focused_background_color().r(), style.candidate_style().background_color().r());
 +  EXPECT_EQ(style.focused_border_color().r(), GetRValue(GetSysColor(COLOR_HIGHLIGHT)));
 +}
-+TEST(KotoriPaletteTest, NightPaletteEvenWhenWindowsIsLight) {
-+  // Asteria 5.8: Windows の明るい・暗いに関係なく夜の配色(ハイコントラストのときを除く)。
++TEST(KotoriPaletteTest, NightPaletteWhenThemeIsDark) {
++  // 暗いを選んだら、Windows の明るい・暗いに関係なく夜の配色(ハイコントラストのときを除く)。既定は Windows に
++  // 合わせるので、この PC の設定に左右されないよう、確認用の切り替え(ASTERIA_SNAPSHOT_THEME)で暗いにする。
++  ::_putenv_s("ASTERIA_SNAPSHOT_THEME", "dark");
++  absl::Cleanup restore = [] { ::_putenv_s("ASTERIA_SNAPSHOT_THEME", ""); };
 +  HIGHCONTRAST hc = {sizeof(hc)};
 +  if (::SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
 +    GTEST_SKIP();
@@ -32578,14 +32681,14 @@ index 000000000..ecc721572
 +  EXPECT_NE(style.focused_background_color().r(), style.candidate_style().background_color().r());
 +}
 +TEST(KotoriPaletteTest, ThemeSettingChoosesDarkOrLight) {
-+  // issue #353: 0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。範囲の外は暗い。
-+  EXPECT_TRUE(ResolveCandidateDark(0, true));
++  // issue #353: 0 = Windows に合わせる(既定)、1 = 明るい、2 = 暗い。範囲の外は Windows に合わせる。
++  EXPECT_FALSE(ResolveCandidateDark(0, true));
 +  EXPECT_TRUE(ResolveCandidateDark(0, false));
 +  EXPECT_FALSE(ResolveCandidateDark(1, true));
 +  EXPECT_FALSE(ResolveCandidateDark(1, false));
-+  EXPECT_FALSE(ResolveCandidateDark(2, true));
++  EXPECT_TRUE(ResolveCandidateDark(2, true));
 +  EXPECT_TRUE(ResolveCandidateDark(2, false));
-+  EXPECT_TRUE(ResolveCandidateDark(7, true));
++  EXPECT_FALSE(ResolveCandidateDark(7, true));
 +}
 +TEST(KotoriPaletteTest, LightPaletteHasDarkTextOnLightBackground) {
 +  RendererStyle style;
@@ -32620,7 +32723,7 @@ index 650832ef0..febbd864c 100644
      }
      case TextRenderer::FONTSET_CANDIDATE: {
 diff --git a/src/renderer/win32/win32_dpi_util.cc b/src/renderer/win32/win32_dpi_util.cc
-index 92000261e..810fd3dc2 100644
+index 92000261e..2e634694d 100644
 --- a/src/renderer/win32/win32_dpi_util.cc
 +++ b/src/renderer/win32/win32_dpi_util.cc
 @@ -32,8 +32,15 @@
@@ -32639,7 +32742,7 @@ index 92000261e..810fd3dc2 100644
  #include "protocol/renderer_style.pb.h"
  #include "renderer/renderer_style_handler.h"
  
-@@ -65,12 +72,114 @@ uint32_t GetDpiForPoint(int x, int y) {
+@@ -65,12 +72,115 @@ uint32_t GetDpiForPoint(int x, int y) {
    return dpi_x;
  }
  
@@ -32648,9 +32751,9 @@ index 92000261e..810fd3dc2 100644
 +    case 1:
 +      return false;
 +    case 2:
-+      return !windows_light;
-+    default:
 +      return true;  // Asteria 5.8 からの夜の配色
++    default:
++      return !windows_light;  // 0(既定)と範囲の外は Windows に合わせる
 +  }
 +}
 +
@@ -32685,7 +32788,8 @@ index 92000261e..810fd3dc2 100644
 +    config::ConfigHandler::Reload();
 +  }
 +  const uint32_t theme = config::ConfigHandler::GetSharedConfig()->asteria_candidate_theme();
-+  return ResolveCandidateDark(theme, theme == 2 ? WindowsAppsUseLightTheme() : true);
++  const bool follow_windows = theme != 1 && theme != 2;
++  return ResolveCandidateDark(theme, follow_windows ? WindowsAppsUseLightTheme() : false);
 +}
 +
 +void ApplyKotoriPalette(RendererStyle* style, bool high_contrast, bool dark) {
