@@ -26448,10 +26448,10 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..665e9d833
+index 000000000..2c89fee78
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,740 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -26550,6 +26550,7 @@ index 000000000..665e9d833
 +    {"kotori_romaji_english", 0, 0},
 +    {"asteria_use_integrated_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
++    {"asteria_settings_theme", 0, 2},
 +    {"kotori_recent_conversions", 0, 0},
 +    {"kotori_lm_model_path", 0, 1024},  // 文字列の長さの上限
 +};
@@ -27295,10 +27296,10 @@ index 000000000..9d7b04e03
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..c753703e4
+index 000000000..d10e85c43
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,472 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -27468,6 +27469,26 @@ index 000000000..c753703e4
 +                  .value("ok")
 +                  .toBool());
 +  EXPECT_EQ(stored.asteria_candidate_theme(), 1);
++}
++
++TEST_F(KotoriSettingsBridgeTest, SettingsThemeIsSavedAndLimitedToThreeChoices) {
++  // 設定画面の配色。0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_EQ(config.value("asteria_settings_theme").toInt(-1), 0);
++  config["asteria_settings_theme"] = 3;
++  EXPECT_CALL(client_, SetConfig(_)).Times(0);
++  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                   .value("ok")
++                   .toBool());
++  ::testing::Mock::VerifyAndClearExpectations(&client_);
++  config["asteria_settings_theme"] = 1;
++  config::Config stored;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&stored), Return(true)));
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_EQ(stored.asteria_settings_theme(), 1);
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, SaveWithoutChangesDoesNotWrite) {
@@ -28285,10 +28306,10 @@ index 000000000..15b999a85
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..54c4f67fb
+index 000000000..f0e304fb8
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,554 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -28320,6 +28341,7 @@ index 000000000..54c4f67fb
 +#include "base/file_util.h"
 +#include "base/system_util.h"
 +#include "client/client.h"
++#include "config/config_handler.h"
 +#include "gui/config_dialog/keymap_editor.h"
 +#include "gui/config_dialog/kotori_settings_data.h"
 +#include "gui/config_dialog/roman_table_editor.h"
@@ -28407,7 +28429,8 @@ index 000000000..54c4f67fb
 +KotoriWebSettingsWindow::KotoriWebSettingsWindow(std::function<void()> on_failure)
 +    : on_failure_(std::move(on_failure)),
 +      client_(client::ClientFactory::NewClient()),
-+      web_(std::make_unique<WebView>()) {
++      web_(std::make_unique<WebView>()),
++      light_(InitialLight()) {
 +  bridge_ = std::make_unique<KotoriSettingsBridge>(client_.get(), this,
 +                                                   KotoriSupportReminderPath());
 +  setWindowTitle(QString::fromUtf8("Asteria の設定"));
@@ -28489,8 +28512,10 @@ index 000000000..54c4f67fb
 +                      ComPtr<ICoreWebView2Controller2> controller2;
 +                      if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2)))) {
 +                        // 読み込みまでの一瞬に白く光らないよう、画面の地の色にしておく。
-+                        // Asteria 5.8: 夜の配色(黒)は Windows の明るい・暗いに関係なく使う。
-+                        const COREWEBVIEW2_COLOR color{255, 0, 0, 0};
++                        // 設定画面の配色(明るい・暗い)の地の色(settings.css の --bg)。
++                        const COREWEBVIEW2_COLOR color =
++                            light_ ? COREWEBVIEW2_COLOR{255, 0xf5, 0xf5, 0xf7}
++                                   : COREWEBVIEW2_COLOR{255, 0, 0, 0};
 +                        controller2->put_DefaultBackgroundColor(color);
 +                      }
 +
@@ -28642,6 +28667,12 @@ index 000000000..54c4f67fb
 +    close();
 +    return;
 +  }
++  if (op == "theme") {
++    // 画面の配色が変わった。題名の帯をそろえる(返事は要らない)。
++    light_ = request.value("light").toBool();
++    ApplyTheme();
++    return;
++  }
 +  Reply(id, bridge_->Handle(request));
 +}
 +
@@ -28672,22 +28703,40 @@ index 000000000..54c4f67fb
 +
 +double KotoriWebSettingsWindow::GpuVramGb() { return KotoriGpuVramGb(); }
 +
++bool KotoriWebSettingsWindow::InitialLight() {
++  const uint32_t theme = config::ConfigHandler::GetCopiedConfig().asteria_settings_theme();
++  if (theme == 1) return true;
++  if (theme != 2) return false;
++#ifdef _WIN32
++  DWORD value = 0;
++  DWORD size = sizeof(value);
++  if (::RegGetValueW(HKEY_CURRENT_USER,
++                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value,
++                     &size) == ERROR_SUCCESS) {
++    return value != 0;
++  }
++#endif  // _WIN32
++  return false;
++}
++
 +void KotoriWebSettingsWindow::ApplyTheme() {
 +#ifdef _WIN32
-+  // Asteria 5.8: 題名の帯も画面と同じ夜の配色(暗い)にする。
++  // Asteria 5.8: 題名の帯も画面と同じ配色(既定は夜の配色)にする。
 +  // Qt は窓を出すときに Windows の明るい・暗いの設定で DWMWA_USE_IMMERSIVE_DARK_MODE を書き直すので、
 +  // 出したあと(showEvent)と窓が切り替わるたび(WM_ACTIVATE)にも当て直す。Windows 11 では帯の地と文字の色も
 +  // 直接決めて、画面の黒と段差が出ないようにする(Windows 10 では 35〜36 は無視される)。
 +  const HWND hwnd = reinterpret_cast<HWND>(winId());
-+  const BOOL dark = TRUE;
++  const BOOL dark = light_ ? FALSE : TRUE;
 +  constexpr DWORD kUseImmersiveDarkMode = 20;  // DWMWA_USE_IMMERSIVE_DARK_MODE
 +  ::DwmSetWindowAttribute(hwnd, kUseImmersiveDarkMode, &dark, sizeof(dark));
 +  constexpr DWORD kBorderColor = 34;   // DWMWA_BORDER_COLOR
 +  constexpr DWORD kCaptionColor = 35;  // DWMWA_CAPTION_COLOR
 +  constexpr DWORD kTextColor = 36;     // DWMWA_TEXT_COLOR
-+  const COLORREF border = RGB(0x2c, 0x2c, 0x2e);   // settings.css の --border
-+  const COLORREF caption = RGB(0x00, 0x00, 0x00);  // --bg
-+  const COLORREF text = RGB(0xf5, 0xf5, 0xf7);     // --text
++  // settings.css の --border・--bg・--text(明るい配色は :root[data-theme="light"])。
++  const COLORREF border = light_ ? RGB(0xe0, 0xe0, 0xe5) : RGB(0x2c, 0x2c, 0x2e);
++  const COLORREF caption = light_ ? RGB(0xf5, 0xf5, 0xf7) : RGB(0x00, 0x00, 0x00);
++  const COLORREF text = light_ ? RGB(0x1d, 0x1d, 0x1f) : RGB(0xf5, 0xf5, 0xf7);
 +  ::DwmSetWindowAttribute(hwnd, kBorderColor, &border, sizeof(border));
 +  ::DwmSetWindowAttribute(hwnd, kCaptionColor, &caption, sizeof(caption));
 +  ::DwmSetWindowAttribute(hwnd, kTextColor, &text, sizeof(text));
@@ -28817,10 +28866,10 @@ index 000000000..54c4f67fb
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..60b0ec29b
+index 000000000..aa16ccae8
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,82 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +//
@@ -28887,12 +28936,16 @@ index 000000000..60b0ec29b
 +  void Dispatch(const QString &message);
 +  void Reply(int id, const QJsonObject &result);
 +  void ApplyTheme();
++  // 設定の asteria_settings_theme と Windows の明るさから、明るい配色にするか。
++  static bool InitialLight();
 +
 +  std::function<void()> on_failure_;
 +  std::unique_ptr<client::ClientInterface> client_;
 +  std::unique_ptr<KotoriSettingsBridge> bridge_;
 +  std::unique_ptr<WebView> web_;
 +  bool failed_ = false;
++  // 画面が明るい配色か(題名の帯と読み込み前の地の色に使う)。画面(settings.js)が op "theme" で知らせる。
++  bool light_ = false;
 +};
 +
 +}  // namespace gui
@@ -28988,10 +29041,10 @@ index 000000000..410f0b127
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..2553c60d6
+index 000000000..d2c702b54
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,907 @@
+@@ -0,0 +1,948 @@
 +/* Asteria の設定画面(docs/adr/0084)。濃紺と金のブランドの色、Windows 11 の部品の形。
 +   明るい・暗いは Windows の設定に従い、ハイコントラストでは Windows の配色だけを使う。 */
 +
@@ -29873,6 +29926,47 @@ index 000000000..2553c60d6
 +.tile:hover { box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
 +dialog::backdrop { background: rgba(0, 0, 0, .6); }
 +
++/* ---------- 白の配色(設定の「設定画面の配色」で選ぶ) ----------
++   夜の配色と同じ形・同じ虹色のまま、地と文字の明るさだけを入れ替える。 */
++:root[data-theme="light"] {
++  color-scheme: light;
++  --bg: #f5f5f7;
++  --bg-sidebar: #ececf0;
++  --surface: #ffffff;
++  --surface-2: #e8e8ed;
++  --surface-hover: #f2f2f5;
++  --border: #e0e0e5;
++  --border-strong: #c7c7cc;
++  --text: #1d1d1f;
++  --text-2: #5f5f64;
++  --text-3: #7a7a80;
++  --navy: #ffffff;
++  --accent: #1d1d1f;
++  --accent-hover: #000000;
++  --accent-text: #ffffff;
++  --gold: #9b3fd6;
++  --gold-soft: #f1e6fb;
++  --focus: #6e5ce6;
++  --ok: #1f9e45;
++  --warn: #b26a00;
++  --bad: #d70015;
++  --match: #fff1b8;
++  --shadow-pop: 0 16px 48px rgba(0, 0, 0, .16), 0 0 0 1px #e0e0e5;
++}
++:root[data-theme="light"] .nav button[aria-current="page"] svg { color: #9b3fd6; }
++:root[data-theme="light"] .switch input::after { box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
++:root[data-theme="light"] .segmented .thumb { background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
++:root[data-theme="light"] .segmented button[aria-checked="true"] { color: #1d1d1f; }
++:root[data-theme="light"] .tag.recommended { color: #7a2fb0; }
++:root[data-theme="light"] .hero { background: #ffffff; border-color: var(--border); }
++:root[data-theme="light"] .hero-moon svg { filter: drop-shadow(0 0 24px rgba(142, 123, 255, .28)); }
++:root[data-theme="light"] .hero-meta span { color: var(--text); background: var(--bg); border-color: var(--border); }
++:root[data-theme="light"] .hero .btn { background: var(--surface-2); border-color: var(--border-strong); }
++:root[data-theme="light"] .hero .btn:hover { background: #dcdce2; }
++:root[data-theme="light"] .toast.bad { background: #ffe5e3; }
++:root[data-theme="light"] .tile:hover { box-shadow: 0 6px 18px rgba(0, 0, 0, .08); }
++:root[data-theme="light"] dialog::backdrop { background: rgba(0, 0, 0, .25); }
++
 +/* ハイコントラスト: 色は Windows に任せ、形と線だけを残す */
 +@media (forced-colors: active) {
 +  .hero { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
@@ -29901,7 +29995,7 @@ index 000000000..2553c60d6
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..22f292602
+index 000000000..e5fe76c76
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1470 @@
@@ -29993,12 +30087,6 @@ index 000000000..22f292602
 +  const ON_OFF = (v) => (v ? 'オン' : 'オフ');
 +  const cfg = () => state.config;
 +
-+  const QUALITY_NOTES = [
-+    'GPU を使わず、CPU で動く小さい AI で変換します。GPU のメモリを使わず、Space の待ちも短くなります。正確さは少し下がります。',
-+    'おすすめ。いちばん正確な設定です。',
-+    '追加の AI で、さらに正確に採点します。',
-+    'いちばん大きい追加の AI で採点します。',
-+  ];
 +  // 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を変える。目安は
 +  // docs/verification/space-latency-20261221.md の実測(RTX 3060、Space を押してから候補が出るまで)。
 +  const THINK_PRESETS = [
@@ -30018,9 +30106,6 @@ index 000000000..22f292602
 +    if (p >= 1) return Math.min(p, 8);
 +    return [3, 6, 7][cfg().asteria_think_level] || 6;
 +  };
-+  const TIER_OF = { high: 2, unreal: 3 };
-+  // その段階の追加の AI(入っていなければ選べない)。
-+  const modelForTier = (v) => (state.models || []).find((m) => TIER_OF[m.tier] === v);
 +
 +  const PAGES = [
 +    {
@@ -30034,20 +30119,6 @@ index 000000000..22f292602
 +          title: '変換', items: [
 +            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換を使う', desc: 'オフでは Mozc と同じ変換になります。' },
 +            {
-+              type: 'segmented', key: 'kotori_lm_quality', label: '変換の品質',
-+              options: [[0, 'Eco'], [1, 'Standard'], [2, 'High'], [3, 'Unreal']],
-+              // High・Unreal は、追加の AI があるときだけ出し、入っているときだけ選べる。
-+              filter: ([v]) => v < 2 || modelForTier(v) !== undefined,
-+              optionDisabled: (v) => v >= 2 && !(modelForTier(v) || {}).installed,
-+              note: (v) => {
-+                const m = modelForTier(v);
-+                if (m && !m.installed) return `${QUALITY_NOTES[v]}下の「追加の AI」から ${m.title} を入れると選べます。`;
-+                return QUALITY_NOTES[v] || '';
-+              },
-+              recommended: 1, fallback: 1,
-+              disabledWhen: () => !cfg().kotori_lm_enabled,
-+            },
-+            {
 +              type: 'think', key: 'asteria_think_preset', label: '思考時間',
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
@@ -30055,7 +30126,7 @@ index 000000000..22f292602
 +          ],
 +        },
 +        {
-+          title: '追加の AI', when: () => (state.models || []).length > 0, items: [
++          title: '追加の AI', when: () => (state.models || []).some((m) => m.installed), items: [
 +            { type: 'models', label: '追加の AI', search: 'ダウンロード High Unreal Swallow 判定役 追加 モデル' },
 +          ],
 +        },
@@ -30088,7 +30159,7 @@ index 000000000..22f292602
 +          title: 'GPU', items: [
 +            {
 +              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
-+              desc: '専用の GPU がない PC で、専用の GPU と同じ品質で動かします。再起動で反映します。',
++              desc: '専用の GPU がない PC で、専用の GPU と同じ AI で動かします。再起動で反映します。',
 +            },
 +          ],
 +        },
@@ -30239,6 +30310,12 @@ index 000000000..22f292602
 +        {
 +          title: '見た目', items: [
 +            {
++              type: 'segmented', key: 'asteria_settings_theme', label: '設定画面の配色',
++              options: [[0, '暗い'], [1, '明るい'], [2, 'Windows に合わせる']],
++              search: 'ライト ダーク テーマ 色 明るい 暗い 配色 白 黒',
++              recommended: 0, fallback: 0,
++            },
++            {
 +              // issue #353: 明るい表示の Windows でも読みやすいように、候補の窓の配色を選べるようにする。
 +              type: 'segmented', key: 'asteria_candidate_theme', label: '候補の窓の配色',
 +              options: [[0, '暗い'], [1, '明るい'], [2, 'Windows に合わせる']],
@@ -30375,7 +30452,22 @@ index 000000000..22f292602
 +    saveTimer = setTimeout(save, 260);
 +  }
 +
++  // 設定画面の配色(0 = 暗い、1 = 明るい、2 = Windows に合わせる)。題名の帯は窓の側(C++)が塗るので知らせる。
++  const systemLight = matchMedia('(prefers-color-scheme: light)');
++  let appliedLight = null;
++  function applyTheme() {
++    const theme = (state.config && state.config.asteria_settings_theme) || 0;
++    const light = theme === 1 || (theme === 2 && systemLight.matches);
++    document.documentElement.dataset.theme = light ? 'light' : 'dark';
++    if (light !== appliedLight) {
++      appliedLight = light;
++      if (native) native.postMessage(JSON.stringify({ id: -1, op: 'theme', light }));
++    }
++  }
++  systemLight.addEventListener('change', applyTheme);
++
 +  function save() {
++    applyTheme();
 +    const env = pendingEnv;
 +    pendingEnv = {};
 +    const config = JSON.parse(JSON.stringify(state.config));
@@ -30866,10 +30958,10 @@ index 000000000..22f292602
 +  function buildModels(item) {
 +    const list = h('div', { class: 'models' });
 +    const row = h('div', { class: 'row', 'data-search': searchText(item) }, h('div', { class: 'row-text' },
-+      h('div', { class: 'row-desc', text: 'High・Unreal で使う大きい AI です。押したときだけインターネットから受け取ります(打った文字は送りません)。' }),
++      h('div', { class: 'row-desc', text: '前の版で受け取った大きい AI です。今の版では使わないので、消して場所を空けられます。' }),
 +      list));
 +    row.refresh = () => {
-+      list.replaceChildren(...(state.models || []).map((m) => {
++      list.replaceChildren(...(state.models || []).filter((m) => m.installed).map((m) => {
 +        const tier = m.tier === 'unreal' ? 'Unreal' : 'High';
 +        const info = h('div', { class: 'model-info' },
 +          h('div', { class: 'row-label' }, m.title, h('span', { class: 'tag', text: tier })),
@@ -30985,6 +31077,7 @@ index 000000000..22f292602
 +  }
 +
 +  function refreshRows() {
++    applyTheme();
 +    for (const row of rows) {
 +      if (row.refresh) row.refresh();
 +      const disabled = row.item.disabledWhen ? row.item.disabledWhen() : false;
@@ -31288,6 +31381,7 @@ index 000000000..22f292602
 +    }
 +    state.config = result.config;
 +    state.env = result.env || {};
++    applyTheme();
 +    lastSavedJson = JSON.stringify(state.config);
 +    await loadModels();
 +    $('#foot').textContent = `ビルド ${state.env.version || ''}`;
@@ -31310,7 +31404,7 @@ index 000000000..22f292602
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 1, 2], ['0', 1, 2], ['(){}[]', 1, 2], ['.,', 1, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -31896,7 +31990,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..da79130af 100644
+index 7d735374e..a0968d795 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -31908,7 +32002,7 @@ index 7d735374e..da79130af 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,77 @@ message Config {
+@@ -360,6 +360,80 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -31982,6 +32076,9 @@ index 7d735374e..da79130af 100644
 +  // Asteria: 候補の窓の配色(issue #353)。0 = 暗い(既定、v5.8 からの夜の配色)、1 = 明るい、
 +  // 2 = Windows のアプリの明るさに合わせる。
 +  optional uint32 asteria_candidate_theme = 219 [default = 0];
++  // Asteria: 設定画面の配色。0 = 暗い(既定、v5.8 からの夜の配色)、1 = 明るい、
++  // 2 = Windows のアプリの明るさに合わせる。
++  optional uint32 asteria_settings_theme = 221 [default = 0];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -39777,10 +39874,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..ef93462bd
+index 000000000..56c0afcb4
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6364 @@
+@@ -0,0 +1,6363 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41980,9 +42077,11 @@ index 000000000..ef93462bd
 +  return engine != nullptr && engine->state() != AsteriaEngineClient::State::kFailed;
 +}
 +
-+bool LmRewriter::EcoMitsume(const config::Config& config) const {
-+  return config.kotori_lm_enabled() &&
-+         config.kotori_lm_quality() == config::Config::KOTORI_LM_LOW && MitsumeBundled();
++bool LmRewriter::EcoMitsume(const config::Config& /*config*/) const {
++  // Asteria: 変換の品質(Eco・Standard・High・Unreal)の設定はなくした(2026-12-21 の利用者の指示)。
++  // 形は PC で決まる: GPU のない PC は mitsume、使える内蔵 GPU か専用 GPU があれば LLM(Standard の中身)。
++  // GPU のある PC で GPU を使わない Eco はもうない。前の版で Eco を選んでいた設定も GPU で動く。
++  return false;
 +}
 +
 +void LmRewriter::ApplyDeviceMode(const config::Config& config) const {
@@ -42074,7 +42173,9 @@ index 000000000..ef93462bd
 +  // GPU のない PC(内蔵 GPU も使えない PC)では、品質の設定に関係なく Low にする。LLM は
 +  // CPU では遅すぎ、Standard 以上の中身では変換が固まるため(docs/adr/0024)。
 +  const bool gpu = HasGpu();
-+  const Quality quality = gpu ? QualityOf(config.kotori_lm_quality()) : CpuQuality();
++  // 品質の設定はなくした(EcoMitsume)。GPU があれば Standard の中身で動かす。
++  const Quality quality =
++      gpu ? QualityOf(config::Config::KOTORI_LM_STANDARD) : CpuQuality();
 +  *k = k_override_.value_or(quality.k);
 +  *beams = beams_override_.value_or(quality.beams);
 +  *llm_top = llm_top_override_.value_or(quality.llm_top);
@@ -42196,13 +42297,8 @@ index 000000000..ef93462bd
 +    // High・Unreal: 設定画面からダウンロードした追加の LLM を判定役にする(カード 90。docs/adr/0086 を改めた)。
 +    // Standard の採点はそのままにし、点差の小さい上位の候補だけを採点し直す(採点役を丸ごと替えると、
 +    // どの大きな LLM も Standard を下回った)。大きさが表と違うファイル(受け取りの途中など)は使わない。
++    // 品質の設定をなくしたので、追加の LLM(High・Unreal)は使わない。評価用の KOTORI_JUDGE_MODEL だけ残す。
 +    std::string judge_path = env_judge_path_;
-+    if (judge_path.empty() && gpu && !for_predict) {
-+      if (const kotori::ExtraModel* extra =
-+              kotori::ExtraModelFor(config.kotori_lm_quality())) {
-+        if (kotori::ExtraModelInstalled(*extra)) judge_path = kotori::ExtraModelPath(*extra);
-+      }
-+    }
 +    // 判定役は、ここでは読み込まない(読み込みは裏の仕事で、変換の鍵の外。下ろすのはすぐ)。読み終えるまでは
 +    // 判定役なしで変換する(判定役は点差の小さい候補の相談役なので、なくても Standard の答えは出る)。
 +    if (!for_predict) {
