@@ -1,5 +1,5 @@
 <h2 align="center">
-  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.4/Asteria-Setup.exe">
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.12.5/Asteria-Setup.exe">
     ⬇ Asteria-Setup.exe をダウンロード
   </a>
 </h2>
@@ -40,6 +40,10 @@
 > インストーラーの実行時に Microsoft Defender SmartScreen の<br>
 > **「WindowsによってPCが保護されました」**
 > という画面が表示される場合があります。下の手順で続けられます。
+
+## v5.12.5 で変わったこと
+
+- **ひらがなのまま打った英単語を、英語で出すようにしました。** 「code」と打って変換すると、「こで」ではなく「code」が 1 番目に出ます。「codewokaku」なら「codeを書く」、「mergesitekudasai」なら「mergeしてください」のように、文の頭の英単語も英語になります。「test」「file」「build」「meeting」など、よく使う英単語で効きます。「site」(して)や「made」(まで)のように日本語として打つことの多いつづりは、今までどおり日本語が 1 番目で、英語は少し下に出ます。
 
 ## v5.12.4 で変わったこと
 
