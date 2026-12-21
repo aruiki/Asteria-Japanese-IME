@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// 速い: 打ち間違いの直しを絞り、見直しをしない。
+/// 速い: AI が作る文の本数を絞り(6 → 3)、打ち間違いの直しを絞り、見直しをしない。
 pub const FAST: u8 = 0;
 /// 標準: 今までどおり。
 pub const STANDARD: u8 = 1;
@@ -18,7 +18,26 @@ static LEVEL: AtomicU8 = AtomicU8::new(STANDARD);
 /// 段を変える(範囲の外は端に寄せる)。プロセス全体で 1 つ。
 pub fn set(level: u8) {
     LEVEL.store(level.min(DEEP), Ordering::Relaxed);
+    sync();
 }
+
+/// 今の段(`ASTERIA_ENGINE_EFFORT` を含む)を、段で決まる下の層の値に写す。選ぶ前に呼ぶ。
+pub fn sync() {
+    asteria_lm::multi_model::GEN_BEAMS_CAP.store(gen_beams_cap(level()), Ordering::Relaxed);
+}
+
+/// 段ごとの生成の本数の上限(0 = 上限なし)。生成の本数が Space の待ちの大半を決める
+/// (docs/verification/space-latency-20261221.md: 6 本 172 ms / AJIMEE 190、3 本 140 ms / 186)。
+pub fn gen_beams_cap(level: u8) -> usize {
+    if level == FAST {
+        FAST_GEN_BEAMS
+    } else {
+        0
+    }
+}
+
+/// 「速い」の生成の本数。
+pub const FAST_GEN_BEAMS: usize = 3;
 
 /// 今の段。
 pub fn level() -> u8 {
@@ -43,5 +62,17 @@ pub fn typo_budget() -> (usize, usize) {
         FAST => (4, 1),
         STANDARD => (crate::typo::MAX_AI, crate::typo::NORMAL_SENTENCES),
         _ => (10, 3),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_caps_generation_beams() {
+        assert_eq!(gen_beams_cap(FAST), FAST_GEN_BEAMS);
+        assert_eq!(gen_beams_cap(STANDARD), 0);
+        assert_eq!(gen_beams_cap(DEEP), 0);
     }
 }

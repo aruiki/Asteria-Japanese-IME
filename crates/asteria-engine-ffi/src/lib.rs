@@ -294,6 +294,7 @@ pub unsafe extern "C" fn asteria_engine_choose(
     timeout_ms: u32,
     out: *mut *mut AsteriaEngineResult,
 ) -> c_int {
+    asteria_engine::effort::sync();
     if engine.is_null() || out.is_null() {
         return INVALID;
     }
