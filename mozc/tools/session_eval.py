@@ -55,6 +55,8 @@ def main():
                          "(kotori_live_conversion=true を一緒に渡す)。その後 Space で候補の1番目と比べる")
     ap.add_argument("--timeline", action="store_true",
                     help="KOTORI_LM_TIMELINEでサーバーの各段の時刻を取り、Space→候補の内訳を出す")
+    ap.add_argument("--idle", type=float, default=0,
+                    help="各問の前に何もしない秒数(GPU が休んだ後の打ち始めを再現する。2026-12-20)")
     ap.add_argument("--seed-profile", type=Path,
                     help="利用者の学習を入れた状態で試す。このフォルダ(LocalLow/Asteria の控え)の中身を写してから始める")
     args, extra = ap.parse_known_args()
@@ -132,15 +134,20 @@ def main():
             if romaji is None:
                 rows.append(dict(index=it["index"], skipped=True))
                 continue
+            if args.idle:
+                time.sleep(args.idle)
             started = time.monotonic()
             start_us = time.perf_counter_ns() // 1000
+            key_ms = []
             context = it.get("context_text", "") if args.context else ""
             # 文字列の項目はテキスト形式で引用符が要る(session_handler_toolの規則)。
             option = "context.preceding_text=\"" + context.replace("\\", "\\\\").replace('"', '\\"') + "\""
             if args.key_interval is not None:
                 # 1 キーずつ、間隔をあけて打つ。間に予約の時刻が来たら取り直しを送る(製品の TIP と同じ)。
                 for n, ch in enumerate(romaji):
+                    sent = time.monotonic()
                     text = send("SEND_KEY_WITH_OPTION\t" + ch + "\t" + option if context else "SEND_KEY\t" + ch)
+                    key_ms.append((time.monotonic() - sent) * 1000)
                     if n == len(romaji) - 1:
                         break
                     pressed = time.monotonic()
@@ -204,7 +211,8 @@ def main():
                              top1=top1, expected=it["expected_output"], ok=top1 in it["expected_output"],
                              refreshes_after_space=waited, space_to_candidate_ms=round(space_to_candidate_ms, 1),
                              ms=round((time.monotonic() - started) * 1000, 1), space_us=space_us,
-                             shown_us=shown_us, start_us=start_us))
+                             shown_us=shown_us, start_us=start_us,
+                             key_max_ms=round(max(key_ms), 1) if key_ms else None))
             if live is not None:
                 rows[-1].update(live=live["text"], live_ok=live["text"] in it["expected_output"],
                                 live_ms=live["ms"], live_same_as_space=live["text"] == top1)
@@ -228,6 +236,9 @@ def main():
     p95 = times[max(0, -(-len(times) * 95 // 100) - 1)] if times else 0
     print(f"{args.data}: {sum(r['ok'] for r in scored)}/{len(scored)} (skipped {len(rows) - len(scored)}) "
           f"Space→候補 中央値 {times[len(times) // 2] if times else 0:.0f}ms p95 {p95:.0f}ms 最大 {times[-1] if times else 0:.0f}ms")
+    keys = sorted(r["key_max_ms"] for r in scored if r.get("key_max_ms") is not None)
+    if keys:
+        print(f"打鍵の応答(問ごとの最大): 中央値 {keys[len(keys) // 2]:.0f}ms 最大 {keys[-1]:.0f}ms")
     if args.live:
         lt = sorted(r["live_ms"] for r in scored)
         print(f"ライブ変換: 表示が正解 {sum(r['live_ok'] for r in scored)}/{len(scored)}、"
