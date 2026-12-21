@@ -26448,10 +26448,10 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..574c391e6
+index 000000000..665e9d833
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,739 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -26541,6 +26541,7 @@ index 000000000..574c391e6
 +    {"kotori_lm_enabled", 0, 0},
 +    {"kotori_lm_quality", 0, 3},
 +    {"asteria_think_level", 0, 2},
++    {"asteria_think_preset", 0, 8},
 +    {"kotori_lm_model", 0, 2},
 +    {"kotori_lm_correction", 0, 0},
 +    {"kotori_ai_typo_correction", 0, 0},
@@ -28987,10 +28988,10 @@ index 000000000..410f0b127
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..33001e56d
+index 000000000..2553c60d6
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,907 @@
 +/* Asteria の設定画面(docs/adr/0084)。濃紺と金のブランドの色、Windows 11 の部品の形。
 +   明るい・暗いは Windows の設定に従い、ハイコントラストでは Windows の配色だけを使う。 */
 +
@@ -29419,6 +29420,39 @@ index 000000000..33001e56d
 +  background: var(--accent);
 +  transition: left .3s var(--ease), width .3s var(--ease);
 +}
++
++/* 思考時間のつまみ(1〜8) */
++.think { display: grid; gap: 4px; width: 260px; }
++.think-head { display: flex; justify-content: flex-end; }
++.think-name { font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
++.think-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-3); }
++.think-range {
++  --fill: 71%;
++  -webkit-appearance: none;
++  appearance: none;
++  width: 100%;
++  height: 22px;
++  margin: 0;
++  background: transparent;
++  cursor: pointer;
++}
++.think-range::-webkit-slider-runnable-track {
++  height: 4px;
++  border-radius: 2px;
++  background: linear-gradient(to right, var(--accent) var(--fill), var(--border-strong) var(--fill));
++}
++.think-range::-webkit-slider-thumb {
++  -webkit-appearance: none;
++  width: 18px;
++  height: 18px;
++  margin-top: -7px;
++  border-radius: 50%;
++  background: var(--accent);
++  border: 3px solid var(--surface);
++  box-shadow: 0 0 0 1px var(--border-strong);
++}
++.think-range:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
++.think-range:disabled { opacity: .4; cursor: default; }
 +
 +/* 数 */
 +.stepper {
@@ -29867,10 +29901,10 @@ index 000000000..33001e56d
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..e14bf160f
+index 000000000..22f292602
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1434 @@
+@@ -0,0 +1,1470 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -29965,11 +29999,25 @@ index 000000000..e14bf160f
 +    '追加の AI で、さらに正確に採点します。',
 +    'いちばん大きい追加の AI で採点します。',
 +  ];
-+  const THINK_NOTES = [
-+    'AI が比べる文の数を減らし、Space を押してからの待ちを短くします(目安 0.17 → 0.14 秒)。正確さは少し下がり、打ち間違いの直しも控えめになります。',
-+    'おすすめ。速さと正確さのバランスがよい設定です。',
-+    '変換の後に同じ AI でもう一度見直します。打ち間違いや同音語・カタカナ語の取り違えが減り、待ち時間は少し延びます。',
++  // 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を変える。目安は
++  // docs/verification/space-latency-20261221.md の実測(RTX 3060、Space を押してから候補が出るまで)。
++  const THINK_PRESETS = [
++    null,
++    { name: '最速' },
++    { name: 'とても速い' },
++    { name: '速い' },
++    { name: 'やや速い' },
++    { name: 'やや標準' },
++    { name: '標準' },
++    { name: 'じっくり' },
++    { name: '最大' },
 +  ];
++  // 前の 3 段(速い・標準・じっくり)を目盛りに読み替える。
++  const thinkPreset = () => {
++    const p = cfg().asteria_think_preset;
++    if (p >= 1) return Math.min(p, 8);
++    return [3, 6, 7][cfg().asteria_think_level] || 6;
++  };
 +  const TIER_OF = { high: 2, unreal: 3 };
 +  // その段階の追加の AI(入っていなければ選べない)。
 +  const modelForTier = (v) => (state.models || []).find((m) => TIER_OF[m.tier] === v);
@@ -30000,11 +30048,7 @@ index 000000000..e14bf160f
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            {
-+              type: 'segmented', key: 'asteria_think_level', label: '思考時間',
-+              options: [[0, '速い'], [1, '標準'], [2, 'じっくり']],
-+              // 同じ AI のまま、考える量を変える。目安は docs/verification/think-time-20261203.md の実測。
-+              note: (v) => THINK_NOTES[v] || '',
-+              recommended: 1, fallback: 1,
++              type: 'think', key: 'asteria_think_preset', label: '思考時間',
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            { type: 'live', id: 'ai-status', label: 'この PC', desc: () => gpuChips().join(' ・ ') },
@@ -30024,14 +30068,9 @@ index 000000000..e14bf160f
 +            },
 +            {
 +              type: 'switch', key: 'kotori_lm_correction', label: '打ち間違いを補正する',
-+              desc: '辞書と打ち間違いの起こりやすさで直します。AI を使わないので、変換の速さは変わりません。',
++              desc: '打ち間違えた読みを直して変換します。どれだけ念入りに直すかは思考時間で変わります。',
 +              example: 'ありがとうごさいます → ありがとうございます',
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
-+            },
-+            {
-+              type: 'switch', key: 'kotori_ai_typo_correction', label: 'AI で打ち間違いを補正する',
-+              desc: 'キーの打ち違いが複数あっても直せます。その分、Space を押してから候補が出るまでが長くなります。',
-+              disabledWhen: () => !cfg().kotori_lm_enabled || !cfg().kotori_lm_correction,
 +            },
 +            {
 +              type: 'switch', key: 'kotori_homophone_hints', label: '同音語のヒント',
@@ -30573,6 +30612,36 @@ index 000000000..e14bf160f
 +    return row;
 +  }
 +
++  // 思考時間のつまみ(1〜8)。目盛りの名前と説明を下に出す。前の 3 段の項目も合わせて書く(古い版に戻しても近い動き)。
++  function buildThink(item) {
++    const input = h('input', { type: 'range', min: 1, max: 8, step: 1, class: 'think-range' });
++    const name = h('output', { class: 'think-name', 'aria-live': 'polite' });
++    const ends = h('div', { class: 'think-ends', 'aria-hidden': 'true' },
++      h('span', { text: '速い' }), h('span', { text: '正確' }));
++    const row = rowShell(item, h('div', { class: 'think' }, h('div', { class: 'think-head' }, name), input, ends));
++    input.setAttribute('aria-labelledby', row.labelId);
++    const show = (p) => {
++      const preset = THINK_PRESETS[p];
++      name.textContent = `${p}  ${preset.name}`;
++      input.setAttribute('aria-valuetext', `${p} ${preset.name}`);
++      input.style.setProperty('--fill', `${((p - 1) / 7) * 100}%`);
++    };
++    input.addEventListener('input', () => show(Number(input.value)));
++    input.addEventListener('change', () => {
++      const p = Number(input.value);
++      cfg().asteria_think_preset = p;
++      cfg().asteria_think_level = p <= 3 ? 0 : p <= 6 ? 1 : 2;
++      scheduleSave();
++      show(p);
++    });
++    row.refresh = () => {
++      const p = thinkPreset();
++      input.value = String(p);
++      show(p);
++    };
++    return row;
++  }
++
 +  function buildStepper(item) {
 +    const out = h('output', { 'aria-live': 'polite' });
 +    const minus = h('button', { type: 'button', 'aria-label': `${item.label}を減らす`, text: '−' });
@@ -30900,6 +30969,7 @@ index 000000000..e14bf160f
 +      case 'select': row = buildSelect(item); break;
 +      case 'segmented': row = buildSegmented(item); break;
 +      case 'stepper': row = buildStepper(item); break;
++      case 'think': row = buildThink(item); break;
 +      case 'checks': row = buildChecks(item); break;
 +      case 'text': row = buildText(item); break;
 +      case 'button': row = buildButton(item); break;
@@ -31239,7 +31309,7 @@ index 000000000..e14bf160f
 +      auto_conversion_key: 13, shift_key_mode_switch: 1, use_mode_indicator: true, kotori_share_input_mode: true,
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
-+      kotori_lm_quality: 1, asteria_think_level: 1, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
++      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
 +      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
@@ -31826,7 +31896,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..07fddd6b0 100644
+index 7d735374e..da79130af 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -31838,7 +31908,7 @@ index 7d735374e..07fddd6b0 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,73 @@ message Config {
+@@ -360,6 +360,77 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -31901,6 +31971,10 @@ index 7d735374e..07fddd6b0 100644
 +  // Asteria: 思考時間(同じモデルのまま、考える量を変える)。0 = 速い(打ち間違いの直しを絞る)、1 = 標準、
 +  // 2 = じっくり(打ち間違いの読みを増やし、選んだ文を文節・カタカナで見直す)。
 +  optional uint32 asteria_think_level = 217 [default = 1];
++  // Asteria: 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を決める(2026-12-21 の利用者の指示
++  // 「思考時間と本数のどちらも変えたおすすめを 8 段階」)。0 = 未設定(asteria_think_level から 速い 3・標準 6・
++  // じっくり 7 に読み替える)。
++  optional uint32 asteria_think_preset = 220 [default = 0];
 +  // Asteria: 専用 GPU がない PC で、内蔵 GPU に AI を載せ、専用 GPU と同じ品質で動かす(docs/adr/0078)。
 +  // 既定はオン(2026-12-14 の利用者の指示「最初からオンに。Low は精度が低すぎる」)。前の 209 は保存済みの
 +  // オフが残るので、新しい番号にした。
@@ -33155,10 +33229,10 @@ index 4bbcddeca..40dc6c4b4 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..127bd355f
+index 000000000..63c93ecf7
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,128 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -33274,6 +33348,10 @@ index 000000000..127bd355f
 +/* 思考時間(0 = 速い、1 = 標準、2 = じっくり。範囲の外は端に寄せる)。次の choose から効く。
 + * 後から足した関数なので、呼ぶ側は無くても動くようにする(版は上げない)。 */
 +void asteria_engine_set_effort(AsteriaEngine* engine, int level);
++/* 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を決める。古い DLL にはない。 */
++void asteria_engine_set_think_preset(AsteriaEngine* engine, int preset);
++/* 打ち間違いの直しを入れる(0 以外)・切る(0)。古い DLL にはない。 */
++void asteria_engine_set_typo_correction(AsteriaEngine* engine, int on);
 +
 +/* 閉じる(走っている採点は打ち切る)。NULL は何もしない。 */
 +void asteria_engine_close(AsteriaEngine* engine);
@@ -33285,10 +33363,10 @@ index 000000000..127bd355f
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..de7c73706
+index 000000000..e028419ab
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,256 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33360,6 +33438,8 @@ index 000000000..de7c73706
 +  decltype(&asteria_engine_close) close = nullptr;
 +  // 後から足した関数(無くても動く)。
 +  decltype(&asteria_engine_set_effort) set_effort = nullptr;
++  decltype(&asteria_engine_set_think_preset) set_think_preset = nullptr;
++  decltype(&asteria_engine_set_typo_correction) set_typo_correction = nullptr;
 +  decltype(&asteria_engine_cancel) cancel = nullptr;
 +};
 +
@@ -33409,6 +33489,10 @@ index 000000000..de7c73706
 +    load(api.close, "asteria_engine_close");
 +    api.set_effort = reinterpret_cast<decltype(api.set_effort)>(
 +        ::GetProcAddress(module, "asteria_engine_set_effort"));
++    api.set_think_preset = reinterpret_cast<decltype(api.set_think_preset)>(
++        ::GetProcAddress(module, "asteria_engine_set_think_preset"));
++    api.set_typo_correction = reinterpret_cast<decltype(api.set_typo_correction)>(
++        ::GetProcAddress(module, "asteria_engine_set_typo_correction"));
 +    api.cancel = reinterpret_cast<decltype(api.cancel)>(
 +        ::GetProcAddress(module, "asteria_engine_cancel"));
 +    if (!ok || api.abi_version() != ASTERIA_ENGINE_ABI_VERSION) {
@@ -33477,6 +33561,20 @@ index 000000000..de7c73706
 +  }
 +}
 +
++void AsteriaEngineClient::SetThinkPreset(int preset) const {
++  if (api_->set_think_preset != nullptr) {
++    api_->set_think_preset(static_cast<AsteriaEngine*>(engine_), preset);
++  } else {
++    SetEffort(preset <= 3 ? 0 : preset <= 6 ? 1 : 2);
++  }
++}
++
++void AsteriaEngineClient::SetTypoCorrection(bool on) const {
++  if (api_->set_typo_correction != nullptr) {
++    api_->set_typo_correction(static_cast<AsteriaEngine*>(engine_), on ? 1 : 0);
++  }
++}
++
 +std::optional<std::vector<AsteriaEngineClient::Choice>> AsteriaEngineClient::Choose(
 +    const std::string& keys, const std::string& reading, const std::string& left,
 +    const std::vector<Sentence>& extras, uint32_t timeout_ms, int* ai) const {
@@ -33527,10 +33625,10 @@ index 000000000..de7c73706
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..8020e588a
+index 000000000..9432475a1
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,92 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -33592,6 +33690,13 @@ index 000000000..8020e588a
 +
 +  // 思考時間(0 = 速い、1 = 標準、2 = じっくり)。次の Choose から効く。古い DLL では何もしない。
 +  void SetEffort(int level) const;
++
++  // 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を決める。目盛りを知らない古い DLL には
++  // 段(1〜3 = 速い、4〜6 = 標準、7〜8 = じっくり)だけを渡す。
++  void SetThinkPreset(int preset) const;
++
++  // 打ち間違いの直しを入れる・切る(設定画面の「打ち間違いを補正する」)。古い DLL では何もしない(直す)。
++  void SetTypoCorrection(bool on) const;
 +
 +  // 走っている Choose の計算を打ち切る(その Choose はすぐに AI なしの順で返る)。古い DLL では何もしない。
 +  void Cancel() const;
@@ -39672,10 +39777,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..fd1e79a76
+index 000000000..ef93462bd
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6344 @@
+@@ -0,0 +1,6364 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -42285,6 +42390,24 @@ index 000000000..fd1e79a76
 +  return true;
 +}
 +
++namespace {
++
++// Asteria: 思考時間の目盛り(1〜8)。未設定(0)なら前の 3 段の設定から読み替える(速い 3・標準 6・じっくり 7)。
++int ThinkPreset(const config::Config& config) {
++  const uint32_t preset = config.asteria_think_preset();
++  if (preset >= 1) return static_cast<int>(std::min<uint32_t>(preset, 8));
++  switch (config.asteria_think_level()) {
++    case 0:
++      return 3;
++    case 2:
++      return 7;
++    default:
++      return 6;
++  }
++}
++
++}  // namespace
++
 +std::string LmRewriter::CacheKey(const config::Config& config,
 +                                 const std::string& context) const {
 +  // 予測の結果を変える設定(品質、AI モデル、LLM のファイル)。違う設定で作った予測は使わない
@@ -42293,7 +42416,7 @@ index 000000000..fd1e79a76
 +                      static_cast<int>(config.kotori_lm_model()), ",",
 +                      config.kotori_lm_model_path(), ",",
 +                      config.kotori_lm_correction(), ",", config.kotori_ai_typo_correction(),
-+                      ",", config.asteria_think_level(), "\x1f", context);
++                      ",", ThinkPreset(config), "\x1f", context);
 +}
 +
 +void LmRewriter::ClearPredictions() const {
@@ -43527,8 +43650,10 @@ index 000000000..fd1e79a76
 +    case AsteriaEngineClient::State::kFailed:
 +      return std::nullopt;
 +  }
-+  // 思考時間(設定画面のつまみ)。値を置くだけなので毎回渡す。
-+  engine->SetEffort(static_cast<int>(request.config().asteria_think_level()));
++  // 思考時間(設定画面のつまみ、1〜8)。値を置くだけなので毎回渡す。
++  engine->SetThinkPreset(ThinkPreset(request.config()));
++  // 打ち間違いの補正(設定画面のスイッチ。既定はオン)。エンジンは設定を見ないので毎回渡す。
++  engine->SetTypoCorrection(request.config().kotori_lm_correction());
 +  // Mozc の文全体の候補(区切り付き)を外の候補にする。ユーザー辞書の語と利用者の確定の学習が入るのはこの文。
 +  const std::vector<converter::Candidate>& sentences = segments.kotori_sentences();
 +  std::vector<AsteriaEngineClient::Sentence> extras;

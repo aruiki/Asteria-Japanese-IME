@@ -522,6 +522,21 @@ pub unsafe extern "C" fn asteria_engine_cancel(engine: *mut AsteriaEngine) {
     }));
 }
 
+/// 思考時間の目盛り(1〜8)を選ぶ。考える量と AI が作る文の本数の両方を決める(`effort::set_preset`)。
+/// プロセス全体で 1 つ。
+#[no_mangle]
+pub extern "C" fn asteria_engine_set_think_preset(_engine: *mut AsteriaEngine, preset: c_int) {
+    let _ = catch_unwind(|| {
+        asteria_engine::effort::set_preset(u8::try_from(preset.clamp(1, 8)).unwrap_or(6));
+    });
+}
+
+/// 打ち間違いの直しを入れる(0 以外)・切る(0)。設定画面の「打ち間違いを補正する」。プロセス全体で 1 つ。
+#[no_mangle]
+pub extern "C" fn asteria_engine_set_typo_correction(_engine: *mut AsteriaEngine, on: c_int) {
+    let _ = catch_unwind(|| asteria_engine::effort::set_typo(on != 0));
+}
+
 /// 思考時間の段を変える(0 = 速い、1 = 標準、2 = じっくり)。段はプロセス全体で 1 つ。
 #[no_mangle]
 pub extern "C" fn asteria_engine_set_effort(_engine: *mut AsteriaEngine, level: c_int) {

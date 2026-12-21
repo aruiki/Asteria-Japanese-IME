@@ -662,8 +662,12 @@ impl Engine {
             .typo
             .as_ref()
             .filter(|_| self.scorer.is_some() && !typed.is_empty());
+        // 設定で「打ち間違いを補正する」を切ったときは、直しの候補を作らない(英語の名前は直す)。
+        let typo_on = crate::effort::typo_on();
         let (ranked, ai, plan) = std::thread::scope(|scope| {
-            let planning = fixer.map(|f| scope.spawn(|| f.prepare(dict, &typed, &reading, cancel)));
+            let planning = fixer
+                .filter(|_| typo_on)
+                .map(|f| scope.spawn(|| f.prepare(dict, &typed, &reading, cancel)));
             let (ranked, ai) = match self.scorer.as_mut() {
                 // GPU のない PC(docs/adr/0096): 採点器の代わりに mitsume の 1 番目を答えにする。
                 None => match &mitsume_top {

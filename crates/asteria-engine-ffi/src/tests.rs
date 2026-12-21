@@ -178,7 +178,36 @@ fn open_choose_read_and_free_without_ai() {
         asteria_engine::effort::level(),
         asteria_engine::effort::FAST
     );
+    // 思考時間の目盛り(1〜8): 段と生成の本数をまとめて決める。範囲の外は端に寄せる。
+    asteria_engine_set_think_preset(e, 0);
+    assert_eq!(
+        asteria_engine::effort::level(),
+        asteria_engine::effort::FAST
+    );
+    assert_eq!(
+        asteria_lm::multi_model::GEN_BEAMS_CAP.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    asteria_engine_set_think_preset(e, 99);
+    assert_eq!(
+        asteria_engine::effort::level(),
+        asteria_engine::effort::DEEP
+    );
+    assert_eq!(
+        asteria_lm::multi_model::GEN_BEAMS_FLOOR.load(std::sync::atomic::Ordering::Relaxed),
+        8
+    );
     asteria_engine_set_effort(e, 1);
+    assert_eq!(
+        asteria_lm::multi_model::GEN_BEAMS_FLOOR.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+
+    // 打ち間違いの補正のスイッチ。最後はオン(既定)に戻す。
+    asteria_engine_set_typo_correction(e, 0);
+    assert!(!asteria_engine::effort::typo_on());
+    asteria_engine_set_typo_correction(e, 1);
+    assert!(asteria_engine::effort::typo_on());
 
     // SAFETY: open が返した engine を 1 回だけ閉じる。
     unsafe {
