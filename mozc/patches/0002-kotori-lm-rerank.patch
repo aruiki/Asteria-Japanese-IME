@@ -1565,6 +1565,63 @@ index 2bfeb844c..253cda1ff 100644
  #undef COMPARE_PROPERTY
  
    const size_t common_segments_size =
+diff --git a/src/data/dictionary_oss/reading_correction.tsv b/src/data/dictionary_oss/reading_correction.tsv
+index 6968f6462..2c1bc6403 100644
+--- a/src/data/dictionary_oss/reading_correction.tsv
++++ b/src/data/dictionary_oss/reading_correction.tsv
+@@ -756,3 +756,52 @@
+ 米津玄師	よねずけんし	よねづけんし
+ 米津玄師	よねずげんし	よねづけんし
+ 米津玄師	よねづげんし	よねづけんし
++
++# Asteria: よくある読み違い・書き違いの追加(Google 日本語入力の「もしかして」に近づける)。
++手術	しゅずつ	しゅじゅつ
++云々	でんでん	うんぬん
++こんにちは	こんにちわ	こんにちは
++こんばんは	こんばんわ	こんばんは
++洗濯機	せんたっき	せんたくき
++シミュレーション	しゅみれーしょん	しみゅれーしょん
++コミュニケーション	こみにけーしょん	こみゅにけーしょん
++コミュニティ	こみにてぃ	こみゅにてぃ
++フィギュア	ふぃぎあ	ふぃぎゅあ
++アボカド	あぼがど	あぼかど
++エレベーター	えべれーたー	えれべーたー
++相殺	そうさつ	そうさい
++直筆	ちょくひつ	じきひつ
++御用達	ごようたつ	ごようたし
++出納	しゅつのう	すいとう
++貪欲	ひんよく	どんよく
++発足	はっそく	ほっそく
++一段落	ひとだんらく	いちだんらく
++大舞台	だいぶたい	おおぶたい
++有無	ゆうむ	うむ
++示唆	じさ	しさ
++言質	げんしつ	げんち
++一矢	いちや	いっし
++読経	どくきょう	どきょう
++罹患	らかん	りかん
++逝去	せっきょ	せいきょ
++所以	しょい	ゆえん
++老舗	ろうほ	しにせ
++代替	だいがえ	だいたい
++傘下	かさした	さんか
++一生懸命	いっしょけんめい	いっしょうけんめい
++うろ覚え	うるおぼえ	うろおぼえ
++気付く	きずく	きづく
++続く	つずく	つづく
++縮む	ちじむ	ちぢむ
++王様	おおさま	おうさま
++通り	とうり	とおり
++大きい	おうきい	おおきい
++遠い	とうい	とおい
++通る	とうる	とおる
++多い	おうい	おおい
++妹	いもおと	いもうと
++お姉さん	おねいさん	おねえさん
++コオロギ	こうろぎ	こおろぎ
++頭痛	づつう	ずつう
++三日月	みかずき	みかづき
++小包	こずつみ	こづつみ
 diff --git a/src/data/images/product_icon_32bpp-128.png b/src/data/images/product_icon_32bpp-128.png
 index da464573dfe87f94d84a153875ac700991ed2e62..60cde64dbaf6196080a35927b221d7b3833d73ce 100644
 GIT binary patch
@@ -33067,7 +33124,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..40dc6c4b4 100644
+index 4bbcddeca..90414639a 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -33148,7 +33205,15 @@ index 4bbcddeca..40dc6c4b4 100644
          "//request:conversion_request",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -1536,6 +1563,9 @@ mozc_cc_library(
+@@ -1152,6 +1179,7 @@ mozc_cc_library(
+     hdrs = ["zipcode_rewriter.h"],
+     deps = [
+         ":rewriter_interface",
++        "//base/strings:unicode",
+         "//converter:attribute",
+         "//converter:segments",
+         "//dictionary:pos_matcher",
+@@ -1536,6 +1564,9 @@ mozc_cc_library(
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
          ":language_aware_rewriter",
@@ -33158,7 +33223,7 @@ index 4bbcddeca..40dc6c4b4 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1773,324 @@ mozc_cc_test(
+@@ -1743,3 +1774,324 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -34049,8 +34114,157 @@ index b3bf25072..ff43d8e8f 100644
  TEST_F(CollocationRewriterTest, MagurowoKaitai) {
    // Make the following Segments:
    // "まぐろを" | "かいたい"
+diff --git a/src/rewriter/correction_rewriter.cc b/src/rewriter/correction_rewriter.cc
+index 28b2823d0..76fd91544 100644
+--- a/src/rewriter/correction_rewriter.cc
++++ b/src/rewriter/correction_rewriter.cc
+@@ -252,19 +252,38 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+     // TODO(taku): In order to provide all miss reading corrections
+     // defined in the tsv file, we want to add miss-read entries to
+     // the system dictionary.
+-    const size_t kInsertPosition =
+-        std::min<size_t>(3, segment.candidates_size());
+     const Candidate& top_candidate = segment.candidate(0);
++    // Asteria: 1 番目が語の区切りを読み違えたもの(しゅずつ → 種 + ずつ)だと、1 番目の自立語の読み
++    // (しゅ)では引けない。そのときは文節全体の読みでも引く。
++    bool whole_key = false;
+     if (!LookupCorrection(top_candidate.content_key, "", &results)) {
+-      continue;
++      if (top_candidate.content_key == segment.key() ||
++          !LookupCorrection(segment.key(), "", &results)) {
++        continue;
++      }
++      whole_key = true;
+     }
++    // Asteria: 1 番目が読みのまま(ひらがな・カタカナ)か、文節全体の読みで引けたとき(1 番目が読み違いの
++    // 組み立て)は、1 番目が正しい語でない見込みが高いので、2 番目に出す(Google 日本語入力の「もしかして」
++    // に近い)。それ以外は Mozc と同じく 4 番目。
++    const bool top_is_reading = Util::IsScriptType(top_candidate.value, Util::HIRAGANA) ||
++                                Util::IsScriptType(top_candidate.value, Util::KATAKANA);
++    const size_t kInsertPosition = std::min<size_t>(
++        (whole_key || top_is_reading) ? 1 : 3, segment.candidates_size());
+     for (const ReadingCorrectionItem result : results) {
+       auto new_candidate = std::make_unique<Candidate>(top_candidate);
+       DCHECK(new_candidate);
+-      new_candidate->key =
+-          absl::StrCat(result.error, top_candidate.functional_key());
+-      new_candidate->value =
+-          absl::StrCat(result.value, top_candidate.functional_value());
++      if (whole_key) {
++        new_candidate->key = std::string(segment.key());
++        new_candidate->content_key = std::string(segment.key());
++        new_candidate->value = std::string(result.value);
++        new_candidate->content_value = std::string(result.value);
++      } else {
++        new_candidate->key =
++            absl::StrCat(result.error, top_candidate.functional_key());
++        new_candidate->value =
++            absl::StrCat(result.value, top_candidate.functional_value());
++      }
+       new_candidate->inner_segment_boundary.clear();
+       SetCandidate(result, capability, new_candidate.get());
+ 
+diff --git a/src/rewriter/correction_rewriter_test.cc b/src/rewriter/correction_rewriter_test.cc
+index 0e58a942e..0b49ace82 100644
+--- a/src/rewriter/correction_rewriter_test.cc
++++ b/src/rewriter/correction_rewriter_test.cc
+@@ -164,6 +164,43 @@ TEST_F(CorrectionRewriterTest, RewriteTest) {
+             "<もしかして>");
+ }
+ 
++// Asteria: 1 番目が読み違いの組み立て(しゅずつ → 種 + ずつ)でも、文節全体の読みで引いて 2 番目に出す。
++// 1 番目が読みのまま(こんにちわ)のときも 2 番目に出す。
++TEST_F(CorrectionRewriterTest, AsteriaLooksUpWholeKeyAndRaisesWhenTopIsReading) {
++  std::unique_ptr<engine::Modules> modules =
++      engine::ModulesPresetBuilder()
++          .Build(std::make_unique<testing::MockDataManager>())
++          .value();
++  std::unique_ptr<CorrectionRewriter> rewriter = CreateRewriter(
++      *modules, {"こんにちは", "手術"}, {"こんにちわ", "しゅずつ"}, {"こんにちは", "しゅじゅつ"});
++  config::Config config;
++  config.set_use_spelling_correction(true);
++  {
++    Segments segments;
++    Segment* segment = AddSegment("しゅずつ", &segments);
++    AddCandidate("しゅずつ", "種ずつ", "しゅ", "種", segment);
++    AddCandidate("しゅずつ", "首ずつ", "しゅ", "首", segment);
++    AddCandidate("しゅずつ", "主ずつ", "しゅ", "主", segment);
++    AddCandidate("しゅずつ", "手ずつ", "しゅ", "手", segment);
++    EXPECT_TRUE(rewriter->Rewrite(ConvReq(config), &segments));
++    const Segment& seg = segments.conversion_segment(0);
++    EXPECT_EQ(seg.candidate(0).value, "種ずつ");
++    EXPECT_EQ(seg.candidate(1).value, "手術");
++    EXPECT_EQ(seg.candidate(1).key, "しゅずつ");
++    EXPECT_EQ(seg.candidate(1).content_value, "手術");
++  }
++  {
++    Segments segments;
++    Segment* segment = AddSegment("こんにちわ", &segments);
++    AddCandidate("こんにちわ", "こんにちわ", "こんにちわ", "こんにちわ", segment);
++    AddCandidate("こんにちわ", "コンニチワ", "こんにちわ", "コンニチワ", segment);
++    AddCandidate("こんにちわ", "今ニチワ", "こん", "今", segment);
++    AddCandidate("こんにちわ", "紺ニチワ", "こん", "紺", segment);
++    EXPECT_TRUE(rewriter->Rewrite(ConvReq(config), &segments));
++    EXPECT_EQ(segments.conversion_segment(0).candidate(1).value, "こんにちは");
++  }
++}
++
+ TEST_F(CorrectionRewriterTest,
+        RewriteWithDisplayValueForReadlingCorrectionTest) {
+   auto mock = std::make_unique<engine::MockSupplementalModel>();
+diff --git a/src/rewriter/date_rewriter.cc b/src/rewriter/date_rewriter.cc
+index 9d7b92094..f02ced1e4 100644
+--- a/src/rewriter/date_rewriter.cc
++++ b/src/rewriter/date_rewriter.cc
+@@ -1730,6 +1730,12 @@ bool DateRewriter::Rewrite(const ConversionRequest& request,
+     case commands::Request::TOGGLE_FLICK_TO_NUMBER:
+       insert_pos = 1;
+       break;
++    case commands::Request::DEFAULT_TABLE:
++      // Asteria: PC のキーボードで数字を打ったとき、時刻・日付(1638 → 16:38)を、全角・半角の数字の
++      // すぐ後に出す(Google 日本語入力と同じ。Mozc は一覧の最後に置き、16 進数や 8 進数より後ろで、
++      // 最初の 1 ページに出なかった)。
++      insert_pos = std::min(insert_pos, 2);
++      break;
+     default:
+       break;
+   }
+diff --git a/src/rewriter/date_rewriter_test.cc b/src/rewriter/date_rewriter_test.cc
+index 45562b0a6..978aa14ca 100644
+--- a/src/rewriter/date_rewriter_test.cc
++++ b/src/rewriter/date_rewriter_test.cc
+@@ -1051,6 +1051,29 @@ TEST_F(DateRewriterTest, ConsecutiveDigitsInsertPositionTest) {
+   }
+ }
+ 
++// Asteria: PC のキーボード(既定の表)では、時刻・日付を 3 番目から出す(1638 → 16:38 が最初のページに出る)。
++TEST_F(DateRewriterTest, AsteriaConsecutiveDigitsComeAfterDigitForms) {
++  auto table = std::make_shared<composer::Table>();
++  commands::Request request;
++  request.set_special_romanji_table(commands::Request::DEFAULT_TABLE);
++  const config::Config config;
++  const composer::Composer composer(table, request, config);
++  Segments segments;
++  InitSegment("1638", "1638", &segments);
++  InsertCandidate("1638", "１６３８", 1, segments.mutable_segment(0));
++  InsertCandidate("1638", "千六百三十八", 2, segments.mutable_segment(0));
++  InsertCandidate("1638", "0x666", 3, segments.mutable_segment(0));
++  const ConversionRequest conversion_request =
++      ConversionRequestBuilder().SetComposer(composer).SetRequest(request).Build();
++  DateRewriter rewriter;
++  ASSERT_TRUE(rewriter.Rewrite(conversion_request, &segments));
++  const Segment& segment = segments.segment(0);
++  EXPECT_EQ(segment.candidate(0).value, "1638");
++  EXPECT_EQ(segment.candidate(1).value, "１６３８");
++  EXPECT_EQ(segment.candidate(2).value, "16:38");
++  EXPECT_EQ(segment.candidate(segment.candidates_size() - 1).value, "0x666");
++}
++
+ TEST_F(DateRewriterTest, ConsecutiveDigitsFromMetaCandidates) {
+   auto table = std::make_shared<composer::Table>();
+   const commands::Request request;
 diff --git a/src/rewriter/english_variants_rewriter.cc b/src/rewriter/english_variants_rewriter.cc
-index b75c03feb..20f662402 100644
+index b75c03feb..db620a00a 100644
 --- a/src/rewriter/english_variants_rewriter.cc
 +++ b/src/rewriter/english_variants_rewriter.cc
 @@ -29,16 +29,20 @@
@@ -34074,11 +34288,14 @@ index b75c03feb..20f662402 100644
  #include "base/util.h"
  #include "converter/attribute.h"
  #include "converter/candidate.h"
-@@ -49,6 +53,32 @@
+@@ -49,6 +53,35 @@
  
  namespace mozc {
  
 +namespace {
++
++// Asteria: 1 番目がカタカナ語のときに英語表記を入れる位置(0 始まり)。
++constexpr size_t kKotoriTopKatakanaEnglishPosition = 4;
 +
 +// Kotori: 固定版の大規模辞書を静的配列にする。入力中のI/O・通信・
 +// 大きな連想配列の初期化を避け、同音異綴りも検索結果として保持する。
@@ -34107,7 +34324,7 @@ index b75c03feb..20f662402 100644
  // Add space-prefixed variants to enable Space-joined English words conversion.
  // 'Google Japan' consists of 'ぐーぐる': 'Google', and 'じゃぱん': 'Japan'
  // Therefore, when a user types 'ぐーぐるじゃぱん', it will be 'GoogleJapan'
-@@ -141,28 +171,74 @@ bool EnglishVariantsRewriter::IsEnglishCandidate(
+@@ -141,28 +174,79 @@ bool EnglishVariantsRewriter::IsEnglishCandidate(
  }
  
  bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
@@ -34143,7 +34360,12 @@ index b75c03feb..20f662402 100644
 +    if (!variants.empty()) {
 +      // Asteria: 英語表記は一覧の後ろに置く(Issue #208)。カタカナのすぐ下に入れると、「ないと」で
 +      // night・knight が「ないと」「無いと」より上に来た。同じ読みの優先順を保ち、同じ値を重複挿入しない。
++      // ただし 1 番目がそのカタカナ(ヨット)なら、利用者は外来語を打っているので、英語表記(yacht)を
++      // 最初のページの 5 番目に出す(Google 日本語入力と同じく見つけられるように)。
 +      size_t next_pos = seg->candidates_size();
++      if (i == 0 && Util::IsScriptType(katakana, Util::KATAKANA)) {
++        next_pos = std::min<size_t>(next_pos, kKotoriTopKatakanaEnglishPosition);
++      }
 +      for (const auto& variant : variants) {
 +        const char* english = variant.english;
 +        // 空白を含むのは外来語の綴りではなく訳語(dark gray、talkative person など)なので出さない。
@@ -34189,7 +34411,7 @@ index b75c03feb..20f662402 100644
        continue;
      }
  
-@@ -246,10 +322,7 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
+@@ -246,10 +330,7 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
  
  int EnglishVariantsRewriter::capability(
      const ConversionRequest& request) const {
@@ -34201,7 +34423,7 @@ index b75c03feb..20f662402 100644
  }
  
  bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
-@@ -266,7 +339,12 @@ bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
+@@ -266,7 +347,12 @@ bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
      // need_space_prefix = true
      const bool need_space_prefix =
          enable_space_insersion && is_previous_candidate_english;
@@ -34232,7 +34454,7 @@ index 07e114229..959559d9e 100644
    const dictionary::PosMatcher pos_matcher_;
  };
 diff --git a/src/rewriter/english_variants_rewriter_test.cc b/src/rewriter/english_variants_rewriter_test.cc
-index 9c9f95e8f..10ded400a 100644
+index 9c9f95e8f..a59434129 100644
 --- a/src/rewriter/english_variants_rewriter_test.cc
 +++ b/src/rewriter/english_variants_rewriter_test.cc
 @@ -32,15 +32,18 @@
@@ -34284,7 +34506,7 @@ index 9c9f95e8f..10ded400a 100644
    // T13N
    {
      Segments segments;
-@@ -343,6 +369,177 @@ TEST_F(EnglishVariantsRewriterTest, RewriteTest) {
+@@ -343,6 +369,196 @@ TEST_F(EnglishVariantsRewriterTest, RewriteTest) {
    }
  }
  
@@ -34426,6 +34648,25 @@ index 9c9f95e8f..10ded400a 100644
 +  EXPECT_GT(rank, 2);
 +}
 +
++// Asteria: 1 番目がカタカナ語(ヨット)なら、英語表記(yacht)は一覧の後ろではなく最初のページの 5 番目に出す。
++TEST_F(EnglishVariantsRewriterTest, TopKatakanaShowsEnglishOnTheFirstPage) {
++  Segments segments;
++  auto* seg = segments.push_back_segment();
++  for (const auto* value : {"ヨット", "寄っと", "世っと", "酔っと", "美っと", "良っと", "夜っと", "依っと",
++                            "因っと", "撚っと"}) {
++    auto* candidate = seg->add_candidate();
++    candidate->value = value;
++    candidate->content_value = value;
++  }
++  const auto request = ConversionRequestBuilder()
++                           .SetRequestType(ConversionRequest::CONVERSION)
++                           .Build();
++  ASSERT_TRUE(rewriter_->Rewrite(request, &segments));
++  EXPECT_EQ(seg->candidate(0).value, "ヨット");
++  EXPECT_EQ(seg->candidate(3).value, "酔っと");
++  EXPECT_EQ(seg->candidate(4).value, "yacht");
++}
++
 +// Asteria: 設定「カタカナ語を英語に」(use_t13n_conversion)をオフにすると、英語表記を足さない(Issue #208)。
 +TEST_F(EnglishVariantsRewriterTest, KatakanaEnglishFollowsTheSetting) {
 +  Segments segments;
@@ -34462,7 +34703,7 @@ index 9c9f95e8f..10ded400a 100644
  TEST_F(EnglishVariantsRewriterTest, Regression3242753) {
    Segments segments;
    const ConversionRequest request;
-@@ -604,7 +801,7 @@ TEST_F(EnglishVariantsRewriterTest, MobileEnvironmentTest) {
+@@ -604,7 +820,7 @@ TEST_F(EnglishVariantsRewriterTest, MobileEnvironmentTest) {
      request.set_mixed_conversion(false);
      const ConversionRequest convreq =
          ConversionRequestBuilder().SetRequest(request).Build();
@@ -50566,6 +50807,82 @@ index 000000000..ac9b60591
 +}  // namespace mozc
 +
 +#endif  // MOZC_REWRITER_ZENZ_SCORER_H_
+diff --git a/src/rewriter/zipcode_rewriter.cc b/src/rewriter/zipcode_rewriter.cc
+index 16fa58698..3ecfec9d4 100644
+--- a/src/rewriter/zipcode_rewriter.cc
++++ b/src/rewriter/zipcode_rewriter.cc
+@@ -38,6 +38,7 @@
+ #include "absl/log/log.h"
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
++#include "base/strings/unicode.h"
+ #include "converter/attribute.h"
+ #include "converter/candidate.h"
+ #include "converter/segments.h"
+@@ -46,6 +47,20 @@
+ #include "request/conversion_request.h"
+ 
+ namespace mozc {
++namespace {
++
++// 半角・全角の数字とハイフン(と長音)だけか。
++bool IsDigitsAndHyphens(absl::string_view value) {
++  if (value.empty()) return true;
++  for (const char32_t c : Utf8AsChars32(value)) {
++    const bool digit = (c >= U'0' && c <= U'9') || (c >= U'０' && c <= U'９');
++    const bool hyphen = c == U'-' || c == U'－' || c == U'ー' || c == U'‐' || c == U'−';
++    if (!digit && !hyphen) return false;
++  }
++  return true;
++}
++
++}  // namespace
+ 
+ bool ZipcodeRewriter::GetZipcodeCandidatePositions(const Segment& seg,
+                                                    std::string& zipcode,
+@@ -56,6 +71,11 @@ bool ZipcodeRewriter::GetZipcodeCandidatePositions(const Segment& seg,
+     if (!pos_matcher_.IsZipcode(c.lid) || !pos_matcher_.IsZipcode(c.rid)) {
+       continue;
+     }
++    // Asteria: 郵便番号の品詞のまま全角にしただけの候補(１００－０００１)を住所と取り違え、
++    // 「100-0001　１００－０００１」を出していた。数字とハイフンだけのものは住所ではないので飛ばす。
++    if (IsDigitsAndHyphens(c.content_value)) {
++      continue;
++    }
+     zipcode = c.content_key;
+     address = c.content_value;
+     insert_pos = i + 1;
+diff --git a/src/rewriter/zipcode_rewriter_test.cc b/src/rewriter/zipcode_rewriter_test.cc
+index 6ef98f5ed..7934050d6 100644
+--- a/src/rewriter/zipcode_rewriter_test.cc
++++ b/src/rewriter/zipcode_rewriter_test.cc
+@@ -140,5 +140,26 @@ TEST_F(ZipcodeRewriterTest, BasicTest) {
+   }
+ }
+ 
++
++// Asteria: 郵便番号の品詞を持つ全角の数字だけの候補を住所と取り違えない。
++TEST_F(ZipcodeRewriterTest, AsteriaSkipsDigitOnlyZipcodeCandidate) {
++  const ZipcodeRewriter zipcode_rewriter = CreateZipcodeRewriter();
++  config::Config config;
++  config.set_space_character_form(config::Config::FUNDAMENTAL_HALF_WIDTH);
++  const ConversionRequest request = ConversionRequestBuilder().SetConfig(config).Build();
++  Segments segments;
++  AddSegment("100-0001", "１００－０００１", ZIPCODE, pos_matcher_, &segments);
++  Segment* seg = segments.mutable_segment(0);
++  converter::Candidate* address = seg->add_candidate();
++  address->value = "東京都千代田区千代田";
++  address->content_key = "100-0001";
++  address->content_value = "東京都千代田区千代田";
++  address->lid = pos_matcher_.GetZipcodeId();
++  address->rid = pos_matcher_.GetZipcodeId();
++  ASSERT_TRUE(zipcode_rewriter.Rewrite(request, &segments));
++  EXPECT_TRUE(HasZipcodeAndAddress(segments, "100-0001 東京都千代田区千代田"));
++  EXPECT_FALSE(HasZipcodeAndAddress(segments, "100-0001 １００－０００１"));
++}
++
+ }  // namespace
+ }  // namespace mozc
 diff --git a/src/server/BUILD.bazel b/src/server/BUILD.bazel
 index 8d6a411ec..22f2a433c 100644
 --- a/src/server/BUILD.bazel
