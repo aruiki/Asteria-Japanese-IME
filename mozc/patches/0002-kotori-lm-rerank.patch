@@ -1124,18 +1124,65 @@ index 7893248f4..8959625e4 100644
  }
  
  TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
+diff --git a/src/config/BUILD.bazel b/src/config/BUILD.bazel
+index 2b4c3beba..9aec5d2fa 100644
+--- a/src/config/BUILD.bazel
++++ b/src/config/BUILD.bazel
+@@ -148,6 +148,7 @@ mozc_cc_library(
+     hdrs = ["character_form_manager.h"],
+     visibility = [
+         "//composer:__pkg__",
++        "//engine:__pkg__",
+         "//prediction:__pkg__",
+         "//rewriter:__pkg__",
+         "//session:__pkg__",
 diff --git a/src/config/character_form_manager.cc b/src/config/character_form_manager.cc
-index 7b52286e6..08f7af7ee 100644
+index 7b52286e6..fc79b310d 100644
 --- a/src/config/character_form_manager.cc
 +++ b/src/config/character_form_manager.cc
-@@ -371,14 +371,18 @@ void CharacterFormManagerImpl::SetCharacterForm(const absl::string_view str,
+@@ -65,7 +65,8 @@ using ::mozc::storage::LruStorage;
+ 
+ constexpr uint32_t kLruSize = 128;           // enough?
+ constexpr uint32_t kSeedValue = 0x7fe1fed1;  // random seed value for storage
+-constexpr char kFileName[] = "user://cform.db";
++// Asteria 5.12.4: 前の既定(全角)のまま確定して覚えた形を一度だけ捨てるため、別の名前にした。
++constexpr char kFileName[] = "user://asteria_cform.db";
+ 
+ class CharacterFormManagerImpl {
+  public:
+@@ -88,6 +89,9 @@ class CharacterFormManagerImpl {
+   // clear setting
+   void Clear();
+ 
++  // Asteria: 「前回と同じ」でまだ選んだことがないときの形を、文字の組ごとに決める(全角か半角だけ)。
++  void SetInitialForm(absl::string_view key, Config::CharacterForm form);
++
+   // set default setting
+   virtual void SetDefaultRule() = 0;
+ 
+@@ -128,6 +132,9 @@ class CharacterFormManagerImpl {
+   // store the setting of a character
+   absl::flat_hash_map<char16_t, Config::CharacterForm> conversion_table_;
+ 
++  // Asteria: 「前回と同じ」でまだ選んだことがないときの形(打っている間の形)。
++  absl::flat_hash_map<char16_t, Config::CharacterForm> initial_form_;
++
+   absl::flat_hash_map<char16_t, std::vector<char16_t>> group_table_;
+ 
+   // When this flag is true,
+@@ -371,14 +378,23 @@ void CharacterFormManagerImpl::SetCharacterForm(const absl::string_view str,
  
  Config::CharacterForm CharacterFormManagerImpl::GetCharacterFormFromStorage(
      char16_t ucs2) const {
 +  // Asteria: まだ選んだことがなければ、英字は半角で出す(生成AI、Python など。今の書き方に合わせる)。
-+  // 数字・記号は今までどおり全角。一度選んだ書き方は覚えて次から使う(LAST_FORM)。
-+  const Config::CharacterForm default_form =
-+      ucs2 == 0x0041 ? Config::HALF_WIDTH : Config::FULL_WIDTH;
++  // ほかは、打っている間の形(表の「打っている間」)で出す。Asteria の既定では数字と、それに続けて打つ記号
++  // (. , : ; - + = / * # @ など)も半角(16:38 など)。一度選んだ書き方は覚えて次から使う(LAST_FORM)。
++  Config::CharacterForm default_form = Config::FULL_WIDTH;
++  if (ucs2 == 0x0041) {
++    default_form = Config::HALF_WIDTH;
++  } else if (const auto it = initial_form_.find(ucs2); it != initial_form_.end()) {
++    default_form = it->second;
++  }
    if (storage_ == nullptr) {
 -    return Config::FULL_WIDTH;  // Return default setting
 +    return default_form;  // Return default setting
@@ -1149,6 +1196,35 @@ index 7b52286e6..08f7af7ee 100644
    }
    const uint32_t ivalue = LoadUnaligned<uint32_t>(value);
    return static_cast<Config::CharacterForm>(ivalue);
+@@ -537,6 +553,20 @@ bool CharacterFormManagerImpl::ConvertStringWithAlternative(
+ void CharacterFormManagerImpl::Clear() {
+   conversion_table_.clear();
+   group_table_.clear();
++  initial_form_.clear();
++}
++
++void CharacterFormManagerImpl::SetInitialForm(const absl::string_view key,
++                                              Config::CharacterForm form) {
++  if (form != Config::FULL_WIDTH && form != Config::HALF_WIDTH) {
++    return;
++  }
++  for (const absl::string_view ch : Utf8AsChars(key)) {
++    const char16_t ucs2 = GetNormalizedCharacter(ch);
++    if (ucs2 != 0x0000) {
++      initial_form_[ucs2] = form;
++    }
++  }
+ }
+ 
+ void CharacterFormManagerImpl::AddRule(const absl::string_view key,
+@@ -640,6 +670,7 @@ void CharacterFormManager::ReloadConfig(const Config& config) {
+           config.character_form_rules(i).conversion_character_form();
+       AddPreeditRule(group, preedit_form);
+       AddConversionRule(group, conversion_form);
++      data_->GetConversionManager()->SetInitialForm(group, preedit_form);
+     }
+   } else {
+     SetDefaultRule();
 diff --git a/src/config/character_form_manager_test.cc b/src/config/character_form_manager_test.cc
 index ef97855c1..bd645efc4 100644
 --- a/src/config/character_form_manager_test.cc
@@ -1192,6 +1268,242 @@ index ef97855c1..bd645efc4 100644
  TEST_F(CharacterFormManagerTest, MixedFormTest) {
    CharacterFormManager* manager =
        CharacterFormManager::GetCharacterFormManager();
+diff --git a/src/config/config_handler.cc b/src/config/config_handler.cc
+index a5c2a8d1e..bc4c86fc9 100644
+--- a/src/config/config_handler.cc
++++ b/src/config/config_handler.cc
+@@ -33,6 +33,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <istream>
++#include <iterator>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -90,23 +91,28 @@ Config CreateDefaultConfig() {
+   config.set_session_keymap(ConfigHandler::GetDefaultKeyMap());
+ 
+   constexpr Config::CharacterForm kFullWidth = Config::FULL_WIDTH;
++  constexpr Config::CharacterForm kHalfWidth = Config::HALF_WIDTH;
+   constexpr Config::CharacterForm kLastForm = Config::LAST_FORM;
++  // Asteria: 数字・英字と、それに続けて打つ記号(. , : ; - + = / * # @ など)は、打っている間も変換の後も
++  // 半角を既定にする(今は全角の英数字をほとんど使わない)。カタカナ・かっこ・句読点・？！は全角のまま。
++  // 変換の後は「前回と同じ」で、まだ選んだことがなければ半角(character_form_manager.cc)。
+   // "ア"
+   AddCharacterFormRule("ア", kFullWidth, kFullWidth, &config);
+-  AddCharacterFormRule("A", kFullWidth, kLastForm, &config);
+-  AddCharacterFormRule("0", kFullWidth, kLastForm, &config);
++  AddCharacterFormRule("A", kHalfWidth, kLastForm, &config);
++  AddCharacterFormRule("0", kHalfWidth, kLastForm, &config);
+   AddCharacterFormRule("(){}[]", kFullWidth, kLastForm, &config);
+-  AddCharacterFormRule(".,", kFullWidth, kLastForm, &config);
++  AddCharacterFormRule(".,", kHalfWidth, kLastForm, &config);
+   // "。、",
+   AddCharacterFormRule("。、", kFullWidth, kFullWidth, &config);
+   // "・「」"
+   AddCharacterFormRule("・「」", kFullWidth, kFullWidth, &config);
+   AddCharacterFormRule("\"'", kFullWidth, kLastForm, &config);
+-  AddCharacterFormRule(":;", kFullWidth, kLastForm, &config);
+-  AddCharacterFormRule("#%&@$^_|`\\", kFullWidth, kLastForm, &config);
++  AddCharacterFormRule(":;", kHalfWidth, kLastForm, &config);
++  AddCharacterFormRule("#%&@$^_|`\\", kHalfWidth, kLastForm, &config);
+   AddCharacterFormRule("~", kFullWidth, kLastForm, &config);
+-  AddCharacterFormRule("<>=+-/*", kFullWidth, kLastForm, &config);
++  AddCharacterFormRule("<>=+-/*", kHalfWidth, kLastForm, &config);
+   AddCharacterFormRule("?!", kFullWidth, kLastForm, &config);
++  config.set_asteria_character_form_v2(true);
+ 
+ #if defined(__ANDROID__) && defined(CHANNEL_DEV)
+   config.mutable_general_config().set_upload_usage_stats(true);
+@@ -128,6 +134,42 @@ void SetMetaData(Config* config) {
+   general_config->set_platform(SystemUtil::GetOSVersionString());
+ }
+ 
++// Asteria: 5.12.3 までの既定の全角・半角の表(Mozc と同じ)。
++struct PreviousCharacterFormRule {
++  absl::string_view group;
++  Config::CharacterForm preedit;
++  Config::CharacterForm conversion;
++};
++constexpr Config::CharacterForm kPrevFull = Config::FULL_WIDTH;
++constexpr Config::CharacterForm kPrevLast = Config::LAST_FORM;
++constexpr PreviousCharacterFormRule kPreviousCharacterFormRules[] = {
++    {"ア", kPrevFull, kPrevFull},     {"A", kPrevFull, kPrevLast},
++    {"0", kPrevFull, kPrevLast},      {"(){}[]", kPrevFull, kPrevLast},
++    {".,", kPrevFull, kPrevLast},     {"。、", kPrevFull, kPrevFull},
++    {"・「」", kPrevFull, kPrevFull}, {"\"'", kPrevFull, kPrevLast},
++    {":;", kPrevFull, kPrevLast},     {"#%&@$^_|`\\", kPrevFull, kPrevLast},
++    {"~", kPrevFull, kPrevLast},      {"<>=+-/*", kPrevFull, kPrevLast},
++    {"?!", kPrevFull, kPrevLast},
++};
++
++// Asteria: 5.12.3 までの既定の全角・半角の表のままか。
++bool IsPreviousDefaultCharacterFormRules(const Config& config) {
++  if (config.character_form_rules_size() !=
++      static_cast<int>(std::size(kPreviousCharacterFormRules))) {
++    return false;
++  }
++  for (int i = 0; i < config.character_form_rules_size(); ++i) {
++    const Config::CharacterFormRule& rule = config.character_form_rules(i);
++    const PreviousCharacterFormRule& previous = kPreviousCharacterFormRules[i];
++    if (rule.group() != previous.group ||
++        rule.preedit_character_form() != previous.preedit ||
++        rule.conversion_character_form() != previous.conversion) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ void NormalizeConfig(Config* config) {
+ #ifdef NDEBUG
+   // Delete the optional field from the config.
+@@ -153,6 +195,17 @@ void NormalizeConfig(Config* config) {
+       !config->has_use_emoji_conversion()) {
+     config->set_use_emoji_conversion(true);
+   }
++
++  // Asteria 5.12.4: 全角・半角の表が空か、前の既定(英数字も打っている間は全角)のまま保存されていれば、
++  // 一度だけ新しい既定(英数字は半角)に置き換える。利用者が一つでも変えていれば、そのままにする。
++  if (!config->asteria_character_form_v2()) {
++    if (config->character_form_rules_size() == 0 ||
++        IsPreviousDefaultCharacterFormRules(*config)) {
++      const Config defaults = CreateDefaultConfig();
++      *config->mutable_character_form_rules() = defaults.character_form_rules();
++    }
++    config->set_asteria_character_form_v2(true);
++  }
+ }
+ 
+ class ConfigHandlerImpl final {
+@@ -310,6 +363,17 @@ std::shared_ptr<const Config> ConfigHandler::GetSharedDefaultConfig() {
+ }
+ 
+ // static
++void ConfigHandler::SetMozcCharacterFormRules(Config* config) {
++  config->clear_character_form_rules();
++  for (const PreviousCharacterFormRule& previous : kPreviousCharacterFormRules) {
++    Config::CharacterFormRule* rule = config->add_character_form_rules();
++    rule->set_group(previous.group);
++    rule->set_preedit_character_form(previous.preedit);
++    rule->set_conversion_character_form(previous.conversion);
++  }
++  config->set_asteria_character_form_v2(true);
++}
++
+ const Config& ConfigHandler::DefaultConfig() {
+   return *GetSharedDefaultConfig();  // NOLINT: The referenced object has static
+                                      // lifetime.
+diff --git a/src/config/config_handler.h b/src/config/config_handler.h
+index fe51e6f8c..31d498867 100644
+--- a/src/config/config_handler.h
++++ b/src/config/config_handler.h
+@@ -76,6 +76,10 @@ class ConfigHandler {
+   static void GetDefaultConfig(Config* config);
+ 
+   static const Config& DefaultConfig();
++
++  // Asteria: 全角・半角の表を Mozc の既定(英数字も打っている間は全角)にする。Mozc の動きを確かめる
++  // テストのため。置き換えの印も付けるので、読み込むとき Asteria の既定に戻されない。
++  static void SetMozcCharacterFormRules(Config* config);
+   static std::shared_ptr<const config::Config> GetSharedDefaultConfig();
+ 
+   // Reloads config from storage.
+diff --git a/src/config/config_handler_test.cc b/src/config/config_handler_test.cc
+index 35c083be8..586bf8424 100644
+--- a/src/config/config_handler_test.cc
++++ b/src/config/config_handler_test.cc
+@@ -269,22 +269,23 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
+     Config::CharacterForm conversion_character_form;
+   };
+ 
++  // Asteria: 英数字と、それに続けて打つ記号は、打っている間も半角。
+   constexpr std::array<TestCase, 13> kTestCases = {{
+       // "ア"
+       {"ア", Config::FULL_WIDTH, Config::FULL_WIDTH},
+-      {"A", Config::FULL_WIDTH, Config::LAST_FORM},
+-      {"0", Config::FULL_WIDTH, Config::LAST_FORM},
++      {"A", Config::HALF_WIDTH, Config::LAST_FORM},
++      {"0", Config::HALF_WIDTH, Config::LAST_FORM},
+       {"(){}[]", Config::FULL_WIDTH, Config::LAST_FORM},
+-      {".,", Config::FULL_WIDTH, Config::LAST_FORM},
++      {".,", Config::HALF_WIDTH, Config::LAST_FORM},
+       // "。、",
+       {"。、", Config::FULL_WIDTH, Config::FULL_WIDTH},
+       // "・「」"
+       {"・「」", Config::FULL_WIDTH, Config::FULL_WIDTH},
+       {"\"'", Config::FULL_WIDTH, Config::LAST_FORM},
+-      {":;", Config::FULL_WIDTH, Config::LAST_FORM},
+-      {"#%&@$^_|`\\", Config::FULL_WIDTH, Config::LAST_FORM},
++      {":;", Config::HALF_WIDTH, Config::LAST_FORM},
++      {"#%&@$^_|`\\", Config::HALF_WIDTH, Config::LAST_FORM},
+       {"~", Config::FULL_WIDTH, Config::LAST_FORM},
+-      {"<>=+-/*", Config::FULL_WIDTH, Config::LAST_FORM},
++      {"<>=+-/*", Config::HALF_WIDTH, Config::LAST_FORM},
+       {"?!", Config::FULL_WIDTH, Config::LAST_FORM},
+   }};
+   EXPECT_EQ(output.character_form_rules_size(), kTestCases.size());
+@@ -302,6 +303,60 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
+ #endif  // __ANDROID__ && CHANNEL_DEV
+ }
+ 
++// Asteria 5.12.4: 前の既定(英数字も全角)のまま保存された表は、読み込むとき新しい既定に置き換える。
++// 利用者が一つでも変えた表はそのまま。
++TEST_F(ConfigHandlerTest, AsteriaReplacesPreviousDefaultCharacterFormRules) {
++  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
++  const std::string config_file =
++      FileUtil::JoinPath(temp_dir.path(), "asteria_cform_migration");
++  ConfigHandler::SetConfigFileNameForTesting(config_file);
++  auto previous = [] {
++    Config config;
++    const struct {
++      const char* group;
++      Config::CharacterForm preedit, conversion;
++    } kPrevious[] = {
++        {"ア", Config::FULL_WIDTH, Config::FULL_WIDTH},
++        {"A", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"0", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"(){}[]", Config::FULL_WIDTH, Config::LAST_FORM},
++        {".,", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"。、", Config::FULL_WIDTH, Config::FULL_WIDTH},
++        {"・「」", Config::FULL_WIDTH, Config::FULL_WIDTH},
++        {"\"'", Config::FULL_WIDTH, Config::LAST_FORM},
++        {":;", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"#%&@$^_|`\\", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"~", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"<>=+-/*", Config::FULL_WIDTH, Config::LAST_FORM},
++        {"?!", Config::FULL_WIDTH, Config::LAST_FORM},
++    };
++    for (const auto& r : kPrevious) {
++      Config::CharacterFormRule* rule = config.add_character_form_rules();
++      rule->set_group(r.group);
++      rule->set_preedit_character_form(r.preedit);
++      rule->set_conversion_character_form(r.conversion);
++    }
++    return config;
++  };
++  {
++    ConfigHandler::SetConfig(previous());
++    const Config output = ConfigHandler::GetCopiedConfig();
++    ASSERT_EQ(output.character_form_rules_size(), 13);
++    EXPECT_EQ(output.character_form_rules(1).group(), "A");
++    EXPECT_EQ(output.character_form_rules(1).preedit_character_form(), Config::HALF_WIDTH);
++    EXPECT_EQ(output.character_form_rules(2).preedit_character_form(), Config::HALF_WIDTH);
++    EXPECT_EQ(output.character_form_rules(3).preedit_character_form(), Config::FULL_WIDTH);
++  }
++  {
++    Config changed = previous();
++    changed.mutable_character_form_rules(2)->set_conversion_character_form(Config::FULL_WIDTH);
++    ConfigHandler::SetConfig(changed);
++    const Config output = ConfigHandler::GetCopiedConfig();
++    EXPECT_EQ(output.character_form_rules(2).preedit_character_form(), Config::FULL_WIDTH);
++    EXPECT_EQ(output.character_form_rules(2).conversion_character_form(), Config::FULL_WIDTH);
++  }
++}
++
+ TEST_F(ConfigHandlerTest, DefaultConfig) {
+   Config config;
+   ConfigHandler::GetDefaultConfig(&config);
 diff --git a/src/converter/BUILD.bazel b/src/converter/BUILD.bazel
 index e28482f5f..5502cdd5d 100644
 --- a/src/converter/BUILD.bazel
@@ -21696,7 +22008,7 @@ index 5d8232f36..d9b8935b0 100644
      emoji_src = "//data/emoji:emoji_data.tsv",
      emoticon_categorized_src = (
 diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
-index 40a10582d..b8e671c01 100644
+index 40a10582d..afd9f8593 100644
 --- a/src/engine/BUILD.bazel
 +++ b/src/engine/BUILD.bazel
 @@ -416,6 +416,7 @@ mozc_cc_library(
@@ -21707,6 +22019,14 @@ index 40a10582d..b8e671c01 100644
          "//base:text_normalizer",
          "//base:util",
          "//base:vlog",
+@@ -444,6 +445,7 @@ mozc_cc_test(
+     tags = ["noandroid"],  # TODO(b/73698251): disabled due to errors
+     visibility = ["//converter:__subpackages__"],
+     deps = [
++        "//config:character_form_manager",
+         ":candidate_list",
+         ":engine_converter",
+         ":engine_converter_interface",
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
 index fd03a6c0c..a0200900e 100644
 --- a/src/engine/engine_converter.cc
@@ -23036,11 +23356,23 @@ index f8e3b43ec..096205d6f 100644
    virtual void Reset() = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..126ef9bb9 100644
+index 808058c64..25b057e32 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
-@@ -111,6 +111,11 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+@@ -49,6 +49,7 @@
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
+ #include "base/util.h"
++#include "config/character_form_manager.h"
+ #include "composer/composer.h"
+ #include "composer/table.h"
+ #include "converter/attribute.h"
+@@ -109,8 +110,15 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
+ class EngineConverterTest : public testing::TestWithTempUserProfile {
+  protected:
    void SetUp() override {
++    // Asteria: Mozc の試験は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。
++    config::CharacterFormManager::GetCharacterFormManager()->SetDefaultRule();
      config_ = std::make_shared<Config>();
      config_->set_use_cascading_window(true);
 +    config_->set_kotori_hide_character_types(false);
@@ -23051,7 +23383,7 @@ index 808058c64..126ef9bb9 100644
      request_ = std::make_shared<Request>();
  
      table_ = std::make_shared<composer::Table>();
-@@ -124,6 +129,22 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+@@ -124,6 +132,22 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
      composer_.reset();
    }
  
@@ -23074,7 +23406,7 @@ index 808058c64..126ef9bb9 100644
    static void GetSegments(const EngineConverter& converter, Segments* dest) {
      CHECK(dest);
      *dest = converter.segments_;
-@@ -2472,6 +2493,31 @@ TEST_F(EngineConverterTest, AppendCandidateList) {
+@@ -2472,6 +2496,31 @@ TEST_F(EngineConverterTest, AppendCandidateList) {
    }
  }
  
@@ -23106,7 +23438,7 @@ index 808058c64..126ef9bb9 100644
  TEST_F(EngineConverterTest, AppendCandidateListForRequestTypes) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3970,6 +4016,600 @@ TEST_F(EngineConverterTest, PredictWithContext) {
+@@ -3970,6 +4019,600 @@ TEST_F(EngineConverterTest, PredictWithContext) {
    EXPECT_TRUE(converter.Predict(*composer_, context));
  }
  
@@ -23707,7 +24039,7 @@ index 808058c64..126ef9bb9 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5462,199 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5465,199 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -30123,7 +30455,7 @@ index 000000000..af30c139a
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..b1cf1365a
+index 000000000..094c4e334
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1550 @@
@@ -31615,8 +31947,8 @@ index 000000000..b1cf1365a
 +      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_skip_reading_top: true,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
-+        ['ア', 1, 1], ['A', 1, 2], ['0', 1, 2], ['(){}[]', 1, 2], ['.,', 1, 2], ['。、', 1, 1], ['・「」', 1, 1],
-+        ['"\'', 1, 2], [':;', 1, 2], ['#%&@$^_|`\\', 1, 2], ['~', 1, 2], ['<>=+-/*', 1, 2], ['?!', 1, 2],
++        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
++        ['"\'', 1, 2], [':;', 0, 2], ['#%&@$^_|`\\', 0, 2], ['~', 1, 2], ['<>=+-/*', 0, 2], ['?!', 1, 2],
 +      ].map(([group, preedit, conversion]) => ({ group, preedit, conversion })),
 +    },
 +    env: {
@@ -32198,7 +32530,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..2c2135329 100644
+index 7d735374e..b7143107e 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -32210,7 +32542,7 @@ index 7d735374e..2c2135329 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,83 @@ message Config {
+@@ -360,6 +360,86 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -32290,6 +32622,9 @@ index 7d735374e..2c2135329 100644
 +  // Asteria: Space で 1 番目の候補が打った読みのまま(ひらがな)なら、そこで止まらずに 2 番目を選ぶ
 +  // (2026-12-21 の利用者の指示。文字が変わらない Space 1 回分の空振りをなくす)。
 +  optional bool asteria_skip_reading_top = 222 [default = true];
++  // Asteria 5.12.4: 全角・半角の表を、英数字は半角の既定に移したか。前の既定(英数字も全角)のまま保存された
++  // 表を一度だけ新しい既定に置き換えるための印(config_handler.cc)。
++  optional bool asteria_character_form_v2 = 223 [default = false];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -50918,7 +51253,7 @@ index eda5d517e..2c99a39c7 100644
    if (run_level == mozc::RunLevel::RESTRICTED) {
      MOZC_VLOG(1) << "Mozc server starts with timeout mode";
 diff --git a/src/session/BUILD.bazel b/src/session/BUILD.bazel
-index 2da5b8d46..85f054e9e 100644
+index 2da5b8d46..33054733a 100644
 --- a/src/session/BUILD.bazel
 +++ b/src/session/BUILD.bazel
 @@ -44,6 +44,60 @@ load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
@@ -50993,8 +51328,11 @@ index 2da5b8d46..85f054e9e 100644
          "//base:util",
          "//composer",
          "//composer:key_event_util",
-@@ -81,7 +138,9 @@ mozc_cc_test(
+@@ -79,9 +136,12 @@ mozc_cc_test(
+     srcs = ["session_test.cc"],
+     shard_count = 8,
      deps = [
++        "//config:character_form_manager",
          ":ime_context",
          ":keymap",
 +        ":kotori_usage_stats",
@@ -51003,7 +51341,7 @@ index 2da5b8d46..85f054e9e 100644
          "//base:vlog",
          "//base/strings:assign",
          "//base/strings:unicode",
-@@ -531,6 +590,12 @@ mozc_cc_test(
+@@ -531,18 +591,27 @@ mozc_cc_test(
      data = [
          "//data/test/session/scenario:scenario_files",
      ],
@@ -51016,7 +51354,10 @@ index 2da5b8d46..85f054e9e 100644
      shard_count = 8,
      tags = [
          "noandroid",  # TODO(b/73698251): disabled due to errors
-@@ -540,9 +605,11 @@ mozc_cc_test(
+     ],
+     deps = [
++        "//config:character_form_manager",
+         ":session_handler_test_util",
          ":session_handler_tool",
          "//base:file_stream",
          "//base:file_util",
@@ -51028,7 +51369,7 @@ index 2da5b8d46..85f054e9e 100644
          "//request:request_test_util",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -678,3 +745,18 @@ mozc_cc_test(
+@@ -678,3 +747,18 @@ mozc_cc_test(
          "@com_google_absl//absl/strings",
      ],
  )
@@ -52928,13 +53269,14 @@ index 4718077e2..9532e7021 100644
        if (is_passed) {
          std::cout << "[ PASSED ] " << filepath << std::endl;
 diff --git a/src/session/session_handler_scenario_test.cc b/src/session/session_handler_scenario_test.cc
-index 1bce7497e..a83e5c685 100644
+index 1bce7497e..2cd0d4df6 100644
 --- a/src/session/session_handler_scenario_test.cc
 +++ b/src/session/session_handler_scenario_test.cc
-@@ -44,9 +44,11 @@
+@@ -44,9 +44,12 @@
  #include "absl/strings/str_replace.h"
  #include "base/file_stream.h"
  #include "base/file_util.h"
++#include "config/character_form_manager.h"
 +#include "config/config_handler.h"
  #include "engine/engine_interface.h"
  #include "engine/mock_data_engine_factory.h"
@@ -52943,7 +53285,7 @@ index 1bce7497e..a83e5c685 100644
  #include "request/request_test_util.h"
  #include "session/session_handler_test_util.h"
  #include "session/session_handler_tool.h"
-@@ -71,9 +73,17 @@ class SessionHandlerScenarioTestBase : public SessionHandlerTestBase {
+@@ -71,9 +74,21 @@ class SessionHandlerScenarioTestBase : public SessionHandlerTestBase {
      // Note that singleton Config instance is backed up and restored
      // by SessionHandlerTestBase's SetUp and TearDown methods.
      SessionHandlerTestBase::SetUp();
@@ -52953,7 +53295,11 @@ index 1bce7497e..a83e5c685 100644
 +    config.set_kotori_suggest_completions_only(false);
 +    // Asteria: 場面の台本は Mozc の動き(1 番目がひらがなでも Space で止まる)で書かれている。
 +    config.set_asteria_skip_reading_top(false);
++    // Asteria: 場面の台本は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。
++    config::ConfigHandler::SetMozcCharacterFormRules(&config);
 +    config::ConfigHandler::SetConfig(config);
++    // 全角・半角の表は設定を変えても自動では読み直されない(前の台本の後片付けで Asteria の表になっている)。
++    config::CharacterFormManager::GetCharacterFormManager()->ReloadConfig(config);
      std::unique_ptr<EngineInterface> engine =
          MockDataEngineFactory::Create().value();
      handler_ = std::make_unique<SessionHandlerInterpreter>(std::move(engine));
@@ -52961,7 +53307,7 @@ index 1bce7497e..a83e5c685 100644
  
    }
  
-@@ -217,6 +227,64 @@ TEST_P(SessionHandlerScenarioTest, TestImplBase) {
+@@ -217,6 +232,64 @@ TEST_P(SessionHandlerScenarioTest, TestImplBase) {
    }
  }
  
@@ -53211,7 +53557,7 @@ index 4d3669e06..d436673f7 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..809221d12 100644
+index 012d822a5..cca5017de 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -27,6 +27,8 @@
@@ -53223,7 +53569,7 @@ index 012d822a5..809221d12 100644
  #include "session/session.h"
  
  #include <cstddef>
-@@ -43,6 +45,7 @@
+@@ -43,12 +45,14 @@
  #include "absl/strings/str_cat.h"
  #include "absl/strings/str_format.h"
  #include "absl/strings/string_view.h"
@@ -53231,7 +53577,24 @@ index 012d822a5..809221d12 100644
  #include "base/strings/assign.h"
  #include "base/strings/unicode.h"
  #include "base/vlog.h"
-@@ -552,6 +555,13 @@ class SessionTest : public testing::TestWithTempUserProfile {
+ #include "composer/composer.h"
+ #include "composer/key_parser.h"
+ #include "composer/table.h"
++#include "config/character_form_manager.h"
+ #include "config/config_handler.h"
+ #include "converter/attribute.h"
+ #include "converter/candidate.h"
+@@ -413,6 +417,9 @@ void SwitchCompositionMode(commands::CompositionMode mode, Session* session) {
+ class SessionTest : public testing::TestWithTempUserProfile {
+  protected:
+   void SetUp() override {
++    // Asteria: Mozc の試験は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。全角・半角の表は
++    // 設定を変えても自動では読み直されないので、ここで Mozc の表にする。
++    config::CharacterFormManager::GetCharacterFormManager()->SetDefaultRule();
+     mobile_request_ = std::make_unique<Request>();
+     request_test_util::FillMobileRequest(mobile_request_.get());
+ 
+@@ -552,6 +559,15 @@ class SessionTest : public testing::TestWithTempUserProfile {
    void InitSessionWithRequest(Session* session,
                                const commands::Request& request) {
      session->SetRequest(request);
@@ -53241,11 +53604,13 @@ index 012d822a5..809221d12 100644
 +    config.set_kotori_suggest_completions_only(false);
 +    // Asteria: Mozc の試験は 1 番目がひらがなの変換が多いので、Space で 2 番目へ進めない(既定はオン)。
 +    config.set_asteria_skip_reading_top(false);
++    // Asteria: Mozc の試験は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。
++    config::ConfigHandler::SetMozcCharacterFormRules(&config);
 +    session->SetConfig(config);
      auto table = std::make_shared<composer::Table>();
      table->InitializeWithRequestAndConfig(
          request, config::ConfigHandler::DefaultConfig());
-@@ -1219,12 +1229,44 @@ TEST_F(SessionTest, ConvertPrev) {
+@@ -1219,12 +1235,44 @@ TEST_F(SessionTest, ConvertPrev) {
    session.ConvertPrev(&command);
  }
  
@@ -53290,7 +53655,7 @@ index 012d822a5..809221d12 100644
  
    commands::Command command;
    InsertCharacterChars("watasinonamaehanakanodesu", &session, &command);
-@@ -2098,6 +2140,9 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2098,6 +2146,9 @@ TEST_F(SessionTest, UpdatePreferences) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session);
@@ -53300,7 +53665,7 @@ index 012d822a5..809221d12 100644
    commands::Command command;
    InsertCharacterChars("aiueo", &session, &command);
    Segments segments;
-@@ -2109,6 +2154,7 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2109,6 +2160,7 @@ TEST_F(SessionTest, UpdatePreferences) {
        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
  
    SetSendKeyCommand("SPACE", &command);
@@ -53308,7 +53673,7 @@ index 012d822a5..809221d12 100644
    command.mutable_input()->mutable_config()->set_use_cascading_window(false);
    session.SendKey(&command);
    SetSendKeyCommand("SPACE", &command);
-@@ -2121,6 +2167,7 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2121,6 +2173,7 @@ TEST_F(SessionTest, UpdatePreferences) {
    session.ConvertCancel(&command);
  
    SetSendKeyCommand("SPACE", &command);
@@ -53316,7 +53681,7 @@ index 012d822a5..809221d12 100644
    command.mutable_input()->mutable_config()->set_use_cascading_window(true);
    session.SendKey(&command);
    SetSendKeyCommand("SPACE", &command);
-@@ -2138,13 +2185,12 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2138,13 +2191,12 @@ TEST_F(SessionTest, UpdatePreferences) {
    command.Clear();
    session.ConvertCancel(&command);
  
@@ -53332,7 +53697,7 @@ index 012d822a5..809221d12 100644
  
    // On KOTOERI keymap, EISU key does "ToggleAlphanumericMode".
    SetSendKeyCommand("EISU", &command);
-@@ -2291,6 +2337,10 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
+@@ -2291,6 +2343,10 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session);
@@ -53343,7 +53708,7 @@ index 012d822a5..809221d12 100644
    commands::Command command;
  
    Segments segments;
-@@ -3393,6 +3443,7 @@ TEST_F(SessionTest, ClearUndoContextAfterDirectInputAfterConversion) {
+@@ -3393,6 +3449,7 @@ TEST_F(SessionTest, ClearUndoContextAfterDirectInputAfterConversion) {
    config::Config config;
    config.set_numpad_character_form(config::Config::NUMPAD_DIRECT_INPUT);
    // Update KeyEventTransformer
@@ -53351,7 +53716,7 @@ index 012d822a5..809221d12 100644
    session.SetConfig(config);
  
    // Undo requires capability DELETE_PRECEDING_TEXT.
-@@ -3799,6 +3850,9 @@ TEST_F(SessionTest, Issue1816861) {
+@@ -3799,6 +3856,9 @@ TEST_F(SessionTest, Issue1816861) {
    candidate = segment->add_candidate();
    candidate->value = "陰謀説";
  
@@ -53361,7 +53726,7 @@ index 012d822a5..809221d12 100644
    EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
        .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
  
-@@ -6218,6 +6272,8 @@ TEST_F(SessionTest, Issue2223762) {
+@@ -6218,6 +6278,8 @@ TEST_F(SessionTest, Issue2223762) {
  }
  
  TEST_F(SessionTest, Issue2223755) {
@@ -53370,7 +53735,7 @@ index 012d822a5..809221d12 100644
    // This is a unittest against http://b/2223755.
    // - F6 and F7 convert space to half-width.
  
-@@ -6230,9 +6286,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6230,9 +6292,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -53384,7 +53749,7 @@ index 012d822a5..809221d12 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6249,9 +6307,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6249,9 +6313,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -53398,7 +53763,7 @@ index 012d822a5..809221d12 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6708,9 +6768,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
+@@ -6708,9 +6774,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
      command.mutable_input()->mutable_key()->set_mode(commands::HALF_ASCII);
      EXPECT_TRUE(session.IMEOn(&command));
      EXPECT_TRUE(command.output().has_mode());
@@ -53411,7 +53776,7 @@ index 012d822a5..809221d12 100644
    }
  }
  
-@@ -7165,7 +7226,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7165,7 +7232,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterChars("123.", &session, &command);
  
@@ -53421,7 +53786,7 @@ index 012d822a5..809221d12 100644
    }
  
    // Don't trigger auto conversion for the ".."
-@@ -7190,7 +7252,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7190,7 +7258,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterString("１２３。", "123.", &session, &command);
  
@@ -53431,7 +53796,7 @@ index 012d822a5..809221d12 100644
    }
  
    // Don't trigger auto conversion for "." only.
-@@ -7878,6 +7941,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
+@@ -7878,6 +7947,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session, *mobile_request_);
@@ -53441,7 +53806,7 @@ index 012d822a5..809221d12 100644
  
    Segments segments;
    Segment* segment = segments.add_segment();
-@@ -9144,6 +9210,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
+@@ -9144,6 +9216,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
    }
  }
  
@@ -53508,7 +53873,7 @@ index 012d822a5..809221d12 100644
  TEST_F(SessionTest, CursorKeysInPasswordMode) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -9805,6 +9931,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
+@@ -9805,6 +9937,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
  TEST_F(SessionTest, SuppressSuggestion) {
    Session session(*mock_data_engine_);
    InitSessionToPrecomposition(&session);
@@ -53520,7 +53885,7 @@ index 012d822a5..809221d12 100644
  
    commands::Command command;
    SendKey("a", &session, &command);
-@@ -9972,6 +10103,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
+@@ -9972,6 +10109,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
    }
  }
  
@@ -53554,7 +53919,7 @@ index 012d822a5..809221d12 100644
  TEST_F(SessionTest, MakeSureIMEOn) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -10494,5 +10652,885 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
+@@ -10494,5 +10658,885 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
              "わたしのなまえはなかのです");
  }
  
