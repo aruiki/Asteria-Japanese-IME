@@ -763,6 +763,12 @@ impl MultiModelScorer {
             // 生成は 1 文字ずつ、読みの長さ × ビームの数だけ計算する。長い読みでは並べる文を減らす
             // (250 文字超で生成が 1〜2.5 秒かかっていた。2026-12-15、カード 100)。
             let gen_beams = gen_beams.min(beams_for_length(request.reading.chars().count()));
+            // 評価用: ASTERIA_ENGINE_GEN_BEAMS=<数> で生成の本数の上限を変える(Space の待ちと精度を比べる、2026-12-21)。
+            let gen_beams = std::env::var("ASTERIA_ENGINE_GEN_BEAMS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .map_or(gen_beams, |n| gen_beams.min(n));
             let draft_surfs: Vec<String> = request.candidates.iter().take(4).cloned().collect();
             let generated = self.primary.generate_with_drafts(
                 &request.left_context,
