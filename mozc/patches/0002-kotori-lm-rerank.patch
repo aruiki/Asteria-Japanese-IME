@@ -33459,7 +33459,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..90414639a 100644
+index 4bbcddeca..e182ec854 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -33486,7 +33486,16 @@ index 4bbcddeca..90414639a 100644
          "//protocol:config_cc_proto",
          "//request:conversion_request",
          "//testing:gunit_main",
-@@ -663,10 +666,31 @@ mozc_cc_test(
+@@ -334,6 +337,8 @@ mozc_cc_test(
+         "//converter:segments",
+         "//converter:segments_matchers",
+         "//data_manager/testing:mock_data_manager",
++        "//dictionary:dictionary_mock",
++        "//dictionary:dictionary_token",
+         "//dictionary:pos_matcher",
+         "//protocol:commands_cc_proto",
+         "//request:conversion_request",
+@@ -663,10 +668,31 @@ mozc_cc_test(
      ],
  )
  
@@ -33519,7 +33528,7 @@ index 4bbcddeca..90414639a 100644
      deps = [
          ":rewriter_interface",
          "//base:util",
-@@ -678,6 +702,7 @@ mozc_cc_library(
+@@ -678,6 +704,7 @@ mozc_cc_library(
          "@com_google_absl//absl/container:flat_hash_set",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
@@ -33527,7 +33536,7 @@ index 4bbcddeca..90414639a 100644
      ],
      alwayslink = 1,
  )
-@@ -690,10 +715,12 @@ mozc_cc_test(
+@@ -690,10 +717,12 @@ mozc_cc_test(
          ":english_variants_rewriter",
          ":rewriter_interface",
          "//converter:attribute",
@@ -33540,7 +33549,7 @@ index 4bbcddeca..90414639a 100644
          "//request:conversion_request",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -1152,6 +1179,7 @@ mozc_cc_library(
+@@ -1152,6 +1181,7 @@ mozc_cc_library(
      hdrs = ["zipcode_rewriter.h"],
      deps = [
          ":rewriter_interface",
@@ -33548,9 +33557,11 @@ index 4bbcddeca..90414639a 100644
          "//converter:attribute",
          "//converter:segments",
          "//dictionary:pos_matcher",
-@@ -1536,6 +1564,9 @@ mozc_cc_library(
+@@ -1535,7 +1565,11 @@ mozc_cc_library(
+         ":focus_candidate_rewriter",
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
++        ":asteria_typed_english_rewriter",
          ":language_aware_rewriter",
 +        ":lm_rewriter",
 +        ":kotori_homophone_hint_rewriter",
@@ -33558,7 +33569,7 @@ index 4bbcddeca..90414639a 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1774,324 @@ mozc_cc_test(
+@@ -1743,3 +1777,369 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -33762,6 +33773,51 @@ index 4bbcddeca..90414639a 100644
 +    deps = [
 +        "@com_google_absl//absl/container:flat_hash_map",
 +        "@com_google_absl//absl/container:flat_hash_set",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_library(
++    name = "asteria_typed_english_rewriter",
++    srcs = ["asteria_typed_english_rewriter.cc"],
++    hdrs = ["asteria_typed_english_rewriter.h"],
++    deps = [
++        ":kotori_romaji_english",
++        ":rewriter_interface",
++        "//base:util",
++        "//base/strings:unicode",
++        "//composer",
++        "//converter:attribute",
++        "//converter:segments",
++        "//dictionary:dictionary_interface",
++        "//dictionary:dictionary_token",
++        "//dictionary:pos_matcher",
++        "//protocol:config_cc_proto",
++        "//request:conversion_request",
++        "//request:options",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_test(
++    name = "asteria_typed_english_rewriter_test",
++    size = "small",
++    srcs = ["asteria_typed_english_rewriter_test.cc"],
++    deps = [
++        ":asteria_typed_english_rewriter",
++        "//base:util",
++        "//composer",
++        "//composer:table",
++        "//converter:segments",
++        "//data_manager/testing:mock_data_manager",
++        "//dictionary:dictionary_mock",
++        "//dictionary:dictionary_token",
++        "//dictionary:pos_matcher",
++        "//protocol:commands_cc_proto",
++        "//protocol:config_cc_proto",
++        "//request:conversion_request",
++        "//request:options",
++        "//testing:gunit_main",
 +        "@com_google_absl//absl/strings",
 +    ],
 +)
@@ -34377,6 +34433,495 @@ index 000000000..9432475a1
 +}  // namespace mozc
 +
 +#endif  // MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
+diff --git a/src/rewriter/asteria_typed_english_rewriter.cc b/src/rewriter/asteria_typed_english_rewriter.cc
+new file mode 100644
+index 000000000..e3ff3fd05
+--- /dev/null
++++ b/src/rewriter/asteria_typed_english_rewriter.cc
+@@ -0,0 +1,230 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++#include "rewriter/asteria_typed_english_rewriter.h"
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <string>
++
++#include "absl/strings/ascii.h"
++#include "absl/strings/str_cat.h"
++#include "absl/strings/string_view.h"
++#include "base/strings/unicode.h"
++#include "base/util.h"
++#include "composer/composer.h"
++#include "converter/attribute.h"
++#include "converter/candidate.h"
++#include "converter/segments.h"
++#include "dictionary/dictionary_interface.h"
++#include "dictionary/dictionary_token.h"
++#include "protocol/config.pb.h"
++#include "request/conversion_request.h"
++#include "request/options.h"
++#include "rewriter/kotori_romaji_english.h"
++
++namespace mozc {
++namespace {
++
++constexpr size_t kMinLetters = 3;
++constexpr size_t kMaxLetters = 24;
++// これより安い(よく使う)語だけを日本語の語とみなす。褒め 3122、舐め 3700、都県 2979 は入り、
++// 立た(だた)4607、野手(のて)5318、瓶(がめ)6242 は入らない。
++constexpr int kCommonWordCost = 4500;
++
++bool AllLetters(absl::string_view s) {
++  for (const char c : s) {
++    if (!absl::ascii_isalpha(static_cast<unsigned char>(c))) return false;
++  }
++  return !s.empty();
++}
++
++// かなが日本語の音として成り立っても、日本語ではまず意味をなさない綴り(code → こで、data → だた)。
++// これらは日本語の語(褒め のような)がなければ 1 番目に出す。それ以外のかなが成り立つ綴り(site → して、
++// kite → 来て、made → まで)は、日本語を打ったことが多いので 5 番目にとどめる。
++constexpr absl::string_view kNonsenseKanaWords[] = {
++    "code", "data", "game", "note", "token", "page", "issue", "image", "menu", "wiki", "base", "zone",
++};
++
++bool IsNonsenseKanaWord(absl::string_view lower) {
++  for (const absl::string_view w : kNonsenseKanaWords) {
++    if (w == lower) return true;
++  }
++  return false;
++}
++
++}  // namespace
++
++bool AsteriaTypedEnglishRewriter::ReadingLooksForeign(absl::string_view reading) {
++  // ふぁ・てぃ・うぇ・しぇ・ちぇ・じぇ・でぃ・とぅ などの外来語の音は崩れていない(lm_rewriter の
++  // ReadingLooksBroken と同じ見方)。
++  constexpr absl::string_view kSmallVowels = "ぁぃぅぇぉ";
++  constexpr absl::string_view kOkBefore = "ふうてでとどしちじつきぎくぐにひびぴみりすず";
++  std::string previous;
++  for (const absl::string_view ch : Utf8AsChars(reading)) {
++    if (Util::GetScriptType(ch) == Util::ALPHABET) return true;  // 英字が残った(てst)
++    if (ch == "ゔ") return true;
++    if (kSmallVowels.find(ch) != absl::string_view::npos &&
++        (previous.empty() || kOkBefore.find(previous) == absl::string_view::npos)) {
++      return true;
++    }
++    previous = std::string(ch);
++  }
++  return false;
++}
++
++namespace {
++
++// 打ったキー raw が英単語なら、その表記(大文字を混ぜて打ったなら打った通り)。でなければ空。
++std::string EnglishFor(absl::string_view raw) {
++  if (raw.size() < kMinLetters || raw.size() > kMaxLetters || !AllLetters(raw)) return "";
++  const std::string lower = absl::AsciiStrToLower(raw);
++  const std::string word = kotori::TypedEnglishWord(lower);
++  if (word.empty()) return "";
++  return raw != lower ? std::string(raw) : word;
++}
++
++// 英単語として出してよい打ち方か: かなが崩れている(てst)か、日本語ではまず意味をなさない綴り(こで)。
++bool TrustedSpelling(absl::string_view raw, absl::string_view reading) {
++  return AsteriaTypedEnglishRewriter::ReadingLooksForeign(reading) ||
++         IsNonsenseKanaWord(absl::AsciiStrToLower(raw));
++}
++
++// 英単語の後ろに続く日本語の頭(codeを書く、mergeして、buildが)。
++bool StartsLikeJapaneseTail(absl::string_view rest) {
++  constexpr absl::string_view kHeads = "をがにはでのともへやしすさせだじかまよてた";
++  const absl::string_view head = Util::Utf8SubString(rest, 0, 1);
++  return !head.empty() && kHeads.find(head) != absl::string_view::npos;
++}
++
++std::string ConversionReading(const Segments& segments) {
++  std::string reading;
++  for (const Segment& segment : segments.conversion_segments()) {
++    absl::StrAppend(&reading, segment.key());
++  }
++  return reading;
++}
++
++}  // namespace
++
++std::optional<RewriterInterface::ResizeSegmentsRequest>
++AsteriaTypedEnglishRewriter::CheckResizeSegmentsRequest(const ConversionRequest& request,
++                                                        const Segments& segments) const {
++  if (role_ != Role::kResize || request.request_type() != ConversionRequest::CONVERSION ||
++      !request.config().use_t13n_conversion() || segments.conversion_segments_size() == 0 ||
++      segments.kotori_user_resized()) {
++    return std::nullopt;
++  }
++  const std::string reading = ConversionReading(segments);
++  const size_t chars = Util::CharsLen(reading);
++  if (chars < 2 || chars > 255) return std::nullopt;
++  const composer::ComposerData& composer = request.composer();
++  // 打ったキー全体が英単語(bug → ぶ|g)なら 1 つの文節に、英単語で始まる文(merge|してください)なら
++  // 英単語のところで区切る。かなが日本語として成り立つ綴り(kite → き|て)は区切りに手を出さない。
++  size_t split = 0;
++  const std::string raw = composer.GetRawString();
++  if (!EnglishFor(raw).empty() && TrustedSpelling(raw, reading)) {
++    split = chars;
++  } else {
++    for (size_t n = chars - 1; n >= 2; --n) {
++      const std::string head_raw = composer.GetRawSubString(0, n);
++      if (EnglishFor(head_raw).empty()) continue;
++      const std::string head(Util::Utf8SubString(reading, 0, n));
++      if (!TrustedSpelling(head_raw, head)) continue;
++      if (!StartsLikeJapaneseTail(Util::Utf8SubString(reading, n, chars - n))) continue;
++      split = n;
++      break;
++    }
++  }
++  if (split == 0) return std::nullopt;
++  if (segments.conversion_segment(0).key_len() == split) return std::nullopt;  // もう区切れている
++  ResizeSegmentsRequest resize;
++  resize.segment_index = 0;
++  resize.segment_sizes[0] = static_cast<uint8_t>(split);
++  return resize;
++}
++
++bool AsteriaTypedEnglishRewriter::IsCommonJapaneseWord(absl::string_view reading) const {
++  // 辞書に、この読みのよく使う日本語の語(褒め・メモ)があるか。数えないもの: 語に助詞などが付いた組
++  // (子で。左右の品詞が違う)、めったに使わない読み(瓶 がめ。コストが高い)、名前(小出)、ひらがなだけの
++  // 表記、読みの補正。
++  class Finder : public dictionary::DictionaryInterface::Callback {
++   public:
++    explicit Finder(const dictionary::PosMatcher& pos_matcher) : pos_matcher_(pos_matcher) {}
++    ResultType OnToken(absl::string_view key, absl::string_view expanded_key,
++                       dictionary::Token token) override {
++      if (token.attributes & dictionary::Token::SPELLING_CORRECTION) return TRAVERSE_CONTINUE;
++      if (token.lid != token.rid || token.cost > kCommonWordCost) return TRAVERSE_CONTINUE;
++      if (pos_matcher_.IsUniqueNoun(token.lid)) return TRAVERSE_CONTINUE;
++      if (Util::IsScriptType(token.value, Util::HIRAGANA)) return TRAVERSE_CONTINUE;
++      found = true;
++      return TRAVERSE_DONE;
++    }
++    bool found = false;
++
++   private:
++    const dictionary::PosMatcher& pos_matcher_;
++  } finder(pos_matcher_);
++  dictionary_.LookupExact(reading, ConversionOptions{}, &finder);
++  return finder.found;
++}
++
++bool AsteriaTypedEnglishRewriter::Rewrite(const ConversionRequest& request,
++                                          Segments* segments) const {
++  if (role_ != Role::kInsert || !request.config().use_t13n_conversion() ||
++      segments->conversion_segments_size() == 0) {
++    return false;
++  }
++  Segment* segment = segments->mutable_conversion_segment(0);
++  if (segment->candidates_size() == 0) return false;
++  const std::string reading(segment->key());
++  const bool whole = segments->conversion_segments_size() == 1;
++  // 最初の文節に当たる打ったキー(merge|してください の merge)。
++  const std::string raw =
++      whole ? request.composer().GetRawString()
++            : request.composer().GetRawSubString(0, Util::CharsLen(reading));
++  const std::string word = EnglishFor(raw);
++  if (word.empty()) return false;
++  if (!whole && !TrustedSpelling(raw, reading)) return false;
++
++  // かなが日本語として成り立つ綴りは、日本語ではまず意味をなさない語(こで)で、よく使う日本語の語
++  // (褒め)もないときだけ 1 番目。ほか(site → して)は 5 番目。
++  const bool japanese_word =
++      !ReadingLooksForeign(reading) &&
++      (!IsNonsenseKanaWord(absl::AsciiStrToLower(raw)) || IsCommonJapaneseWord(reading));
++  size_t position = japanese_word ? kJapaneseWordPosition : 0;
++  // ユーザー辞書の語は 1 番目から動かさない。
++  if (position == 0 && (segment->candidate(0).attributes &
++                        converter::Attribute::USER_DICTIONARY)) {
++    position = 1;
++  }
++  position = std::min(position, segment->candidates_size());
++
++  // すでに一覧にあれば、その位置が入れる位置より前ならそのまま、後ろなら移す。
++  for (size_t i = 0; i < segment->candidates_size(); ++i) {
++    if (segment->candidate(i).value != word) continue;
++    if (i <= position) return false;
++    segment->move_candidate(i, position);
++    return true;
++  }
++
++  converter::Candidate* candidate = segment->insert_candidate(position);
++  *candidate = segment->candidate(position == 0 ? 1 : 0);
++  candidate->value = word;
++  candidate->content_value = word;
++  candidate->key = reading;
++  candidate->content_key = reading;
++  candidate->inner_segment_boundary.clear();
++  candidate->description.clear();
++  candidate->prefix.clear();
++  candidate->suffix.clear();
++  candidate->display_value.clear();
++  candidate->attributes = converter::Attribute::NO_VARIANTS_EXPANSION |
++                          converter::Attribute::NO_EXTRA_DESCRIPTION;
++  candidate->kotori_ai_evaluated = false;
++  candidate->kotori_corrected_reading.clear();
++  candidate->kotori_confident_prediction = false;
++  return true;
++}
++
++}  // namespace mozc
+diff --git a/src/rewriter/asteria_typed_english_rewriter.h b/src/rewriter/asteria_typed_english_rewriter.h
+new file mode 100644
+index 000000000..161a3b11f
+--- /dev/null
++++ b/src/rewriter/asteria_typed_english_rewriter.h
+@@ -0,0 +1,65 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++#ifndef MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
++#define MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
++
++#include <cstddef>
++#include <optional>
++
++#include "absl/strings/string_view.h"
++#include "converter/segments.h"
++#include "dictionary/dictionary_interface.h"
++#include "dictionary/pos_matcher.h"
++#include "request/conversion_request.h"
++#include "rewriter/rewriter_interface.h"
++
++namespace mozc {
++
++// Asteria: 英語に切り替え忘れて打った英単語(code → こで、test → てst)を、変換の候補に英語で出す。
++// AI を使わないので、どの PC でも同じに動く。
++// - 打ったキー全体が英単語の綴り(kotori::TypedEnglishWord)のとき。文節が分かれていれば(ぶ|g)、1 つに
++//   まとめるよう頼む(AI より前に置いた、区切りを頼むだけの役 kResize)。
++// - 英単語で始まる文(mergeしてください、codeを書く)は、英単語のところで区切るよう頼み、最初の文節に
++//   英単語を出す。英単語の後ろが日本語の頭(を・が・に・して など)で始まるときだけ。
++// - かなが崩れている(英字が残る・日本語にない小さい母音)なら 1 番目。かなが日本語の音として成り立つ綴りは、
++//   日本語ではまず意味をなさないと決めた語(code → こで)だけ 1 番目、ほか(site → して)は 5 番目。
++// - かなが日本語の語(ほめ → 褒め)なら、最初のページの 5 番目(日本語の変換を邪魔しない)。日本語の語かは、
++//   辞書にその読みの語(名前・かなだけの表記・読みの補正を除く)があるかで見る。候補の一覧は AI の作った文
++//   (子で)を含むので使わない。
++// 設定「カタカナ語を英語に」(use_t13n_conversion)がオフなら出さない。
++class AsteriaTypedEnglishRewriter : public RewriterInterface {
++ public:
++  enum class Role {
++    kResize,  // 文節をまとめるよう頼むだけ(AI の前)
++    kInsert,  // 英単語を候補に入れる(AI の後)
++  };
++  AsteriaTypedEnglishRewriter(Role role, const dictionary::PosMatcher& pos_matcher,
++                              const dictionary::DictionaryInterface& dictionary)
++      : role_(role), pos_matcher_(pos_matcher), dictionary_(dictionary) {}
++
++  int capability(const ConversionRequest& request) const override {
++    return RewriterInterface::CONVERSION;
++  }
++
++  std::optional<ResizeSegmentsRequest> CheckResizeSegmentsRequest(
++      const ConversionRequest& request, const Segments& segments) const override;
++
++  bool Rewrite(const ConversionRequest& request,
++               Segments* segments) const override;
++
++  // かなが日本語として崩れているか(英字が残る、ゔ、前の音と合わない小さい母音)。
++  static bool ReadingLooksForeign(absl::string_view reading);
++
++  // かなが日本語の語のときに英単語を入れる位置(0 始まり)。
++  static constexpr size_t kJapaneseWordPosition = 4;
++
++ private:
++  bool IsCommonJapaneseWord(absl::string_view reading) const;
++
++  const Role role_;
++  const dictionary::PosMatcher pos_matcher_;
++  const dictionary::DictionaryInterface& dictionary_;
++};
++
++}  // namespace mozc
++
++#endif  // MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
+diff --git a/src/rewriter/asteria_typed_english_rewriter_test.cc b/src/rewriter/asteria_typed_english_rewriter_test.cc
+new file mode 100644
+index 000000000..821d0d7e2
+--- /dev/null
++++ b/src/rewriter/asteria_typed_english_rewriter_test.cc
+@@ -0,0 +1,176 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++#include "rewriter/asteria_typed_english_rewriter.h"
++
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "absl/strings/str_split.h"
++#include "absl/strings/string_view.h"
++#include "composer/composer.h"
++#include "composer/table.h"
++#include "base/util.h"
++#include "converter/segments.h"
++#include "data_manager/testing/mock_data_manager.h"
++#include "dictionary/dictionary_mock.h"
++#include "dictionary/dictionary_token.h"
++#include "dictionary/pos_matcher.h"
++#include "protocol/commands.pb.h"
++#include "protocol/config.pb.h"
++#include "request/conversion_request.h"
++#include "request/options.h"
++#include "testing/gmock.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace {
++
++using ::mozc::dictionary::DictionaryInterface;
++using ::mozc::dictionary::MockDictionary;
++using ::mozc::dictionary::Token;
++using ::testing::_;
++using ::testing::StrEq;
++
++class AsteriaTypedEnglishRewriterTest : public ::testing::Test {
++ protected:
++  AsteriaTypedEnglishRewriterTest()
++      : pos_matcher_(data_manager_.GetPosMatcherData()),
++        rewriter_(AsteriaTypedEnglishRewriter::Role::kInsert, pos_matcher_, dictionary_) {}
++
++  // 辞書の reading に value の語を置く。
++  void AddWord(absl::string_view reading, absl::string_view value) {
++    EXPECT_CALL(dictionary_, LookupExact(StrEq(reading), _, _))
++        .WillRepeatedly([key = std::string(reading), v = std::string(value)](
++                            absl::string_view, const ConversionOptions&,
++                            DictionaryInterface::Callback* callback) {
++          callback->OnToken(key, key, Token(key, v, 0, 1, 1, Token::NONE));
++        });
++  }
++
++  // keys を打って、読み reading の文節 1 つに values の候補を並べ、書き換える。
++  bool Rewrite(absl::string_view keys,
++               const std::vector<std::string>& values, Segments* segments,
++               bool t13n = true, size_t split = 0) {
++    commands::Request request;
++    config::Config config;
++    config.set_use_t13n_conversion(t13n);
++    auto table = std::make_shared<composer::Table>();
++    table->InitializeWithRequestAndConfig(request, config);
++    composer::Composer composer(table, request, config);
++    for (const char c : keys) {
++      commands::KeyEvent key;
++      key.set_key_code(c);
++      composer.InsertCharacterKeyEvent(key);
++    }
++    // split > 0 なら、読みの頭 split 文字を最初の文節にして、残りを 2 つ目の文節にする。
++    const std::string preedit = composer.GetStringForPreedit();
++    Segment* segment = segments->add_segment();
++    if (split > 0) {
++      segment->set_key(Util::Utf8SubString(preedit, 0, split));
++      Segment* rest = segments->add_segment();
++      rest->set_key(Util::Utf8SubString(preedit, split, Util::CharsLen(preedit) - split));
++      converter::Candidate* c = rest->add_candidate();
++      c->key = c->content_key = c->value = c->content_value = std::string(rest->key());
++    } else {
++      segment->set_key(preedit);
++    }
++    // "子で/子/こ" は 表記/自立語の表記/自立語の読み。"/" がなければ読み全体の語。
++    for (const std::string& spec : values) {
++      converter::Candidate* c = segment->add_candidate();
++      const std::vector<std::string> f = absl::StrSplit(spec, '/');
++      c->key = std::string(segment->key());
++      c->value = f[0];
++      c->content_value = f.size() > 1 ? f[1] : f[0];
++      c->content_key = f.size() > 2 ? f[2] : std::string(segment->key());
++    }
++    const ConversionRequest conversion_request = ConversionRequestBuilder()
++                                                     .SetComposer(composer)
++                                                     .SetRequest(request)
++                                                     .SetConfig(config)
++                                                     .Build();
++    return rewriter_.Rewrite(conversion_request, segments);
++  }
++
++  const testing::MockDataManager data_manager_;
++  const dictionary::PosMatcher pos_matcher_;
++  MockDictionary dictionary_;
++  const AsteriaTypedEnglishRewriter rewriter_;
++};
++
++TEST_F(AsteriaTypedEnglishRewriterTest, ReadingLooksForeign) {
++  EXPECT_TRUE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("てst"));
++  EXPECT_TRUE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("れゔぃえw"));
++  EXPECT_TRUE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("ぷぃ"));
++  EXPECT_FALSE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("こで"));
++  EXPECT_FALSE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("ふぁいる"));
++  EXPECT_FALSE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("てぃっしゅ"));
++}
++
++// こで は日本語の語にならない(子で は語に助詞が付いたもの)ので、code を 1 番目に出す。
++TEST_F(AsteriaTypedEnglishRewriterTest, NotAJapaneseWordGoesFirst) {
++  Segments segments;
++  ASSERT_TRUE(Rewrite("code", {"コレ", "子で/子/こ", "湖で/湖/こ"}, &segments));
++  Segment* seg = segments.mutable_conversion_segment(0);
++  EXPECT_EQ(seg->candidate(0).value, "code");
++  EXPECT_EQ(seg->candidate(0).key, "こで");
++  EXPECT_EQ(seg->candidate(1).value, "コレ");
++}
++
++// かなが崩れている(てst)なら 1 番目。
++TEST_F(AsteriaTypedEnglishRewriterTest, ForeignReadingGoesFirst) {
++  Segments segments;
++  ASSERT_TRUE(Rewrite("test", {"テス", "手st"}, &segments));
++  EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "test");
++}
++
++// 読み全体の日本語の語(褒め)があれば、日本語を邪魔せず 5 番目。
++TEST_F(AsteriaTypedEnglishRewriterTest, JapaneseWordKeepsJapaneseFirst) {
++  AddWord("ほめ", "褒め");
++  Segments segments;
++  ASSERT_TRUE(Rewrite("home", {"ほめ", "褒め", "誉め", "ホメ", "賞め", "保め"}, &segments));
++  const Segment& seg = segments.conversion_segment(0);
++  EXPECT_EQ(seg.candidate(0).value, "ほめ");
++  EXPECT_EQ(seg.candidate(AsteriaTypedEnglishRewriter::kJapaneseWordPosition).value, "home");
++}
++
++// 英単語でない綴り・短すぎる綴り・設定がオフなら何もしない。
++TEST_F(AsteriaTypedEnglishRewriterTest, LeavesOtherInputAlone) {
++  {
++    Segments segments;
++    EXPECT_FALSE(Rewrite("kodemo", {"子供"}, &segments));
++  }
++  {
++    Segments segments;
++    EXPECT_FALSE(Rewrite("go", {"後"}, &segments));
++  }
++  {
++    Segments segments;
++    EXPECT_FALSE(Rewrite("code", {"コレ"}, &segments, /*t13n=*/false));
++  }
++}
++
++// 英単語で始まる文(merge|してください)は、最初の文節に英単語を出す。
++TEST_F(AsteriaTypedEnglishRewriterTest, SentenceStartingWithEnglishWord) {
++  Segments segments;
++  ASSERT_TRUE(Rewrite("mergesitekudasai", {"目rげ", "めrげ"}, &segments, true, 3));
++  EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "merge");
++  EXPECT_EQ(segments.conversion_segment(1).candidate(0).value, "してください");
++}
++
++// かなが日本語として成り立つ文の頭(きて|ください)には何もしない。
++TEST_F(AsteriaTypedEnglishRewriterTest, JapaneseSentenceHeadIsLeftAlone) {
++  Segments segments;
++  EXPECT_FALSE(Rewrite("kitekudasai", {"来て", "着て"}, &segments, true, 2));
++}
++
++// かなが日本語として成り立つ綴り(site → して)は、日本語を打ったことが多いので 5 番目。
++TEST_F(AsteriaTypedEnglishRewriterTest, CleanKanaWordStaysOffTheTop) {
++  Segments segments;
++  ASSERT_TRUE(Rewrite("site", {"して", "シテ", "仕手", "為て", "死出", "四手"}, &segments));
++  const Segment& seg = segments.conversion_segment(0);
++  EXPECT_EQ(seg.candidate(0).value, "して");
++  EXPECT_EQ(seg.candidate(AsteriaTypedEnglishRewriter::kJapaneseWordPosition).value, "site");
++}
++
++}  // namespace
++}  // namespace mozc
 diff --git a/src/rewriter/collocation_rewriter.cc b/src/rewriter/collocation_rewriter.cc
 index a4bbac287..164760b43 100644
 --- a/src/rewriter/collocation_rewriter.cc
@@ -38840,10 +39385,10 @@ index 000000000..2efb21acf
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_romaji_english.cc b/src/rewriter/kotori_romaji_english.cc
 new file mode 100644
-index 000000000..97c957a18
+index 000000000..170c1cdb8
 --- /dev/null
 +++ b/src/rewriter/kotori_romaji_english.cc
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,134 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "rewriter/kotori_romaji_english.h"
 +
@@ -38921,7 +39466,48 @@ index 000000000..97c957a18
 +  return *words;
 +}
 +
++// Asteria: カタカナ英語の辞書にないが、日本語の文に英語のまま混ぜてよく打つ語(開発・仕事の語)。
++constexpr const char* kTypedWords[] = {
++    "page", "bug", "pull", "issue", "memo", "repo", "diff", "todo", "wiki", "blog",
++    "chat", "log", "tag", "git", "web", "app", "url", "css", "html", "json", "yaml",
++    "sql", "npm", "zip", "pdf", "png", "jpg", "csv", "env", "dev", "prod", "main",
++    "fix", "spec", "docs", "lint", "rust", "java", "ruby", "bash", "vim", "ssh",
++    "http", "https", "slack", "zoom", "refactor", "rebase", "commit", "branch",
++    "deploy", "release", "config", "script", "string", "array", "class", "method",
++    "debug", "build", "merge", "review", "update", "error", "token", "meeting",
++};
++
++// Asteria: 一般の語も 3 文字から入れた一覧(英語の打ち忘れ用)。
++const absl::flat_hash_map<std::string, std::string>& ShortWords() {
++  static const auto* words = [] {
++    auto* map = new absl::flat_hash_map<std::string, std::string>();
++    for (const KatakanaEnglishEntry& entry : kKatakanaEnglishEntries) {
++      const absl::string_view english = entry.english;
++      if (english.size() < 3 || english.size() > 24 || !IsLetters(english)) continue;
++      const std::string key = absl::AsciiStrToLower(english);
++      // 打ち忘れの語は小文字のまま打つことが多いので、同じ綴りなら小文字の表記を選ぶ
++      // (code、Code なら code)。製品名などは下で正しい表記にする。
++      auto [it, inserted] = map->emplace(key, std::string(english));
++      if (!inserted && HasUpper(it->second) && !HasUpper(english)) {
++        it->second = std::string(english);
++      }
++    }
++    for (const char* word : kTypedWords) map->emplace(word, word);
++    for (const char* name : kNames) {
++      (*map)[absl::AsciiStrToLower(name)] = name;
++    }
++    return map;
++  }();
++  return *words;
++}
++
 +}  // namespace
++
++std::string TypedEnglishWord(absl::string_view lower_keys) {
++  const auto& words = ShortWords();
++  const auto it = words.find(lower_keys);
++  return it == words.end() ? std::string() : it->second;
++}
 +
 +std::string RomajiEnglishWord(absl::string_view lower_keys, bool* name) {
 +  static const auto* names = [] {
@@ -38939,10 +39525,10 @@ index 000000000..97c957a18
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_romaji_english.h b/src/rewriter/kotori_romaji_english.h
 new file mode 100644
-index 000000000..d7da41b39
+index 000000000..45a59ed85
 --- /dev/null
 +++ b/src/rewriter/kotori_romaji_english.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,26 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#ifndef MOZC_REWRITER_KOTORI_ROMAJI_ENGLISH_H_
 +#define MOZC_REWRITER_KOTORI_ROMAJI_ENGLISH_H_
@@ -38960,6 +39546,10 @@ index 000000000..d7da41b39
 +// (5 文字以上。大文字を含む表記を優先)。
 +// name には、製品名などの一覧(日本語の語として読めない名前だけを入れた一覧)の語なら true を入れる。
 +std::string RomajiEnglishWord(absl::string_view lower_keys, bool* name = nullptr);
++
++// Asteria: 打ったキー全体が英単語の綴りか(英語の打ち忘れ。code、test、bug)。一般の語も 3 文字から見る。
++// 一覧は RomajiEnglishWord と同じ(製品名など + 同梱のカタカナ英語辞書の英字だけの語)。なければ空。
++std::string TypedEnglishWord(absl::string_view lower_keys);
 +
 +}  // namespace kotori
 +}  // namespace mozc
@@ -49372,12 +49962,14 @@ index 03b614401..5ffd18e6a 100644
    class TestData {
     public:
 diff --git a/src/rewriter/rewriter.cc b/src/rewriter/rewriter.cc
-index d92e814fd..49b114864 100644
+index d92e814fd..1ad0f84c1 100644
 --- a/src/rewriter/rewriter.cc
 +++ b/src/rewriter/rewriter.cc
-@@ -51,6 +51,9 @@
+@@ -50,7 +50,11 @@
+ #include "rewriter/environmental_filter_rewriter.h"
  #include "rewriter/focus_candidate_rewriter.h"
  #include "rewriter/ivs_variants_rewriter.h"
++#include "rewriter/asteria_typed_english_rewriter.h"
  #include "rewriter/language_aware_rewriter.h"
 +#include "rewriter/lm_rewriter.h"
 +#include "rewriter/kotori_homophone_hint_rewriter.h"
@@ -49385,10 +49977,13 @@ index d92e814fd..49b114864 100644
  #include "rewriter/number_rewriter.h"
  #include "rewriter/remove_redundant_candidate_rewriter.h"
  #include "rewriter/single_kanji_rewriter.h"
-@@ -136,6 +139,11 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+@@ -136,6 +140,14 @@ Rewriter::Rewriter(const engine::Modules& modules) {
    const dictionary::SingleKanjiDictionary& single_kanji_dictionary =
        modules.GetSingleKanjiDictionary();
  
++  // Asteria: 英語に切り替え忘れて打った英単語(bug → ぶ|g)の文節を、AI より先に 1 つにまとめるよう頼む。
++  AddRewriter(std::make_unique<AsteriaTypedEnglishRewriter>(
++      AsteriaTypedEnglishRewriter::Role::kResize, pos_matcher, dictionary));
 +  // Kotori: 辞書の候補を LM で並べ替える(履歴などの学習は後の書き換えで優先される)。
 +  AddRewriter(std::make_unique<LmRewriter>(&dictionary,
 +                                           &single_kanji_dictionary,
@@ -49397,7 +49992,17 @@ index d92e814fd..49b114864 100644
  #ifdef MOZC_USER_DICTIONARY_REWRITER
    AddRewriter(std::make_unique<UserDictionaryRewriter>());
  #endif  // MOZC_USER_DICTIONARY_REWRITER
-@@ -195,6 +203,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+@@ -145,6 +157,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+   AddRewriter(std::make_unique<LanguageAwareRewriter>(pos_matcher, dictionary));
+   AddRewriter(std::make_unique<TransliterationRewriter>(pos_matcher));
+   AddRewriter(std::make_unique<EnglishVariantsRewriter>(pos_matcher));
++  // Asteria: 英語に切り替え忘れて打った英単語(code → こで)を英語で出す。
++  AddRewriter(std::make_unique<AsteriaTypedEnglishRewriter>(
++      AsteriaTypedEnglishRewriter::Role::kInsert, pos_matcher, dictionary));
+   AddRewriter(make_unique_from_tuples<NumberRewriter>(
+       data_manager.GetCounterSuffixSortedArray(), pos_matcher));
+   AddRewriter(apply_from_tuples(CollocationRewriter::Create, pos_matcher,
+@@ -195,6 +210,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
    AddRewriter(make_unique_from_tuples<EnvironmentalFilterRewriter>(
        data_manager.GetEmojiRewriterData()));
    AddRewriter(std::make_unique<RemoveRedundantCandidateRewriter>());
