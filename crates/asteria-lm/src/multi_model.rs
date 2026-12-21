@@ -22,8 +22,10 @@ use crate::rerank::{CancelToken, GenerationResult, RerankRequest, Scorer};
 use crate::zenz::{LlmScorer, ZenzScorer};
 use crate::{LmError, Model};
 
-/// 生成の本数の上限(0 = 上限なし)。思考時間の段で `asteria-engine` の `effort::set` が決める。
+/// 生成の本数の上限(0 = 上限なし)。思考時間の段で `asteria-engine` の `effort::sync` が決める。
 pub static GEN_BEAMS_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// 生成の本数の下限(0 = なし)。思考時間のいちばん上の段で品質の本数より増やす。
+pub static GEN_BEAMS_FLOOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const DEFAULT_THREADS: i32 = 4;
 const MAX_CANDS: usize = 32;
@@ -758,11 +760,9 @@ impl MultiModelScorer {
         // 1) genmai / zenz による下書き付きビーム候補生成 (`DraftedBeamSearch`) + 整合ガード
         let lat0 = request.candidates.first().cloned().unwrap_or_default();
         if do_gen && !skip_gen {
-            let gen_beams = if self.has_gpu {
-                params.beams.min(8)
-            } else {
-                params.beams.min(4)
-            };
+            let most = if self.has_gpu { 8 } else { 4 };
+            let floor = GEN_BEAMS_FLOOR.load(std::sync::atomic::Ordering::Relaxed);
+            let gen_beams = params.beams.max(floor).min(most);
             // 生成は 1 文字ずつ、読みの長さ × ビームの数だけ計算する。長い読みでは並べる文を減らす
             // (250 文字超で生成が 1〜2.5 秒かかっていた。2026-12-15、カード 100)。
             let gen_beams = gen_beams.min(beams_for_length(request.reading.chars().count()));
