@@ -56,8 +56,14 @@ edit(
     ("  // ここで同期の編集を許さないアプリでは、必ず許される OnKey で済ませる。\n",
      '  if (commit_first) TipTrace("test finish=%d eat=%d", static_cast<int>(finish), result.should_be_eaten);\n'
      "  // ここで同期の編集を許さないアプリでは、必ず許される OnKey で済ませる。\n"),
-    ("      TipEditSession::KotoriFinishCommitSync(text_service, context);\n    }\n",
-     '      TipTrace("key finish=%d", static_cast<int>(TipEditSession::KotoriFinishCommitSync(text_service, context)));\n    }\n'),
+    ("      if (commit_first &&\n          TipEditSession::KotoriFinishCommitSync(",
+     '      if (!tested || commit_first) TipTrace("key vk=%02X tested=%d commit_first=%d emulated=%d", static_cast<int>(wparam), tested,\n'
+     "               commit_first, TipTransitoryExtension::KotoriIsEmulated(context));\n"
+     "      if (commit_first &&\n          TipEditSession::KotoriFinishCommitSync("),
+    ("    return pass_key_later && text_service->KotoriPassKeyLater(wparam, lparam);\n",
+     "    const bool passed = pass_key_later && text_service->KotoriPassKeyLater(wparam, lparam);\n"
+     '    if (pass_key_later) TipTrace("pass vk=%02X later=%d", static_cast<int>(wparam), passed);\n'
+     "    return passed;\n"),
     ("  // TSF spec guarantees that key event handling can always be a synchronous\n",
      '  TipTrace("key vk=%02X down=%d open=%d consumed=%d result=%d preedit=%d callback=%d ignore=%d", static_cast<int>(wparam),\n'
      "           is_key_down, open, temporal_output.consumed(), temporal_output.has_result(), temporal_output.has_preedit(),\n"
