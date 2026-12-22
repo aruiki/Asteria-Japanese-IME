@@ -1,6 +1,6 @@
 name: Engine on CPU
 
-# GPU のない PC での変換を、使い捨ての Windows で本物の IME に打って比べる(比べるための枝でだけ動かす)。
+# GPU のない PC での変換を、使い捨ての Windows で本物の IME に打って、公開版と新しい版で比べる(比べるための枝でだけ動かす)。
 on:
   push:
     branches: [test/engine-on-cpu]
@@ -16,41 +16,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # 同じ機械で 2 回ずつ、順番を入れ替えて測る(機械の混み具合の揺れを見る)。
         include:
-          - { name: m1, ref: main, order: 'now b bt btp' }
-          - { name: m2, ref: main, order: 'btp now b bt' }
-          - { name: m3, ref: main, order: 'bt btp now b' }
-          - { name: m4, ref: main, order: 'b bt btp now' }
+          - { name: m1, order: 'old new new2 old2' }
+          - { name: m2, order: 'new old old2 new2' }
+          - { name: m3, order: 'old new new2 old2' }
+          - { name: m4, order: 'new old old2 new2' }
     env:
       KOTORI_DISPOSABLE_RUNNER: github-hosted
       RUN_ID: '50995979232'
+      NEW_RUN_ID: '51158590499'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        if: matrix.ref != ''
-        with:
-          ref: ${{ matrix.ref }}
-          path: engine
-          submodules: true
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.ref != ''
-        with:
-          workspaces: engine
-          shared-key: engine-on-cpu
-          save-if: false
-      - name: エンジンの DLL を作る
-        if: matrix.ref != ''
-        shell: pwsh
-        working-directory: engine
-        run: |
-          python -X utf8 ../mozc/tools/cpu_trace_patch.py .
-          if ($LASTEXITCODE -ne 0) { throw '記録を差し込めない' }
-          cargo build --release --locked -p asteria-engine-ffi --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw 'DLL を作れない' }
-          "ENGINE=--engine $((Resolve-Path target/x86_64-pc-windows-msvc/release/asteria_engine_ffi.dll).Path)" >> $env:GITHUB_ENV
       - name: MSI と問題を取ってくる
         shell: pwsh
         env:
@@ -60,6 +39,8 @@ jobs:
             gh run download $env:RUN_ID --repo ${{ github.repository }} --name $n --dir installer
             if ($LASTEXITCODE -ne 0) { throw "$n を取得できない" }
           }
+          gh run download $env:NEW_RUN_ID --repo ${{ github.repository }} --name Asteria64.msi --dir new-installer
+          if ($LASTEXITCODE -ne 0) { throw '新しい版の MSI を取得できない' }
           bash eval/fetch.sh
           if ($LASTEXITCODE -ne 0) { throw '問題を取得できない' }
       - name: 打って測る
@@ -68,12 +49,10 @@ jobs:
           PYTHONUTF8: '1'
           ORDER: ${{ matrix.order }}
         run: |
-          $extra = @(); if ($env:ENGINE) { $extra = $env:ENGINE.Split(' ', 2) }
-          $b = 'KOTORI_LM_BUDGET=1500'
-          $v = @{ now = 'now:'; b = "b:$b"; bt = "bt:$b,MITSUME_GGML_THREADS=4"
-                  btp = "btp:$b,MITSUME_GGML_THREADS=4,KOTORI_LM_LIVE_FIRST=200" }
-          foreach ($n in $env:ORDER.Split(' ')) { $extra += '--variant', $v[$n] }
-          python -u mozc/tools/cpu_engine_bench.py --msi installer/Asteria64.msi --mitsume installer/AsteriaMitsume64.msi --out bench `
+          $extra = @()
+          foreach ($n in $env:ORDER.Split(' ')) { $extra += '--variant', "$n@$($n.Substring(0, 3)):" }
+          python -u mozc/tools/cpu_engine_bench.py --msi installer/Asteria64.msi --mitsume installer/AsteriaMitsume64.msi `
+            --new-msi new-installer/Asteria64.msi --out bench `
             --sets eval/data/ajimee-bench.json eval/sets/asteria-daily.json eval/sets/asteria-sonnet-choice-20261027.json `
             --each 20 --gap 100 --pause 120 300 600 @extra
       - uses: actions/upload-artifact@v4

@@ -24,17 +24,38 @@ from imebench import to_romaji  # noqa: E402
 INSTALL = Path(r"C:\Program Files (x86)\Asteria")
 
 
+def put_parts(folder):
+    """変換サーバーを止め、folder のファイルを導入先の同じ名前のものと入れ替える。"""
+    # 変換サーバーのファイルは、起動を速くするサービスが開いたままにしている。
+    am.run(["powershell", "-NoProfile", "-Command",
+            "Get-CimInstance Win32_Service | Where-Object PathName -like '*Asteria*' | ForEach-Object { Stop-Service -Name $_.Name -Force }"])
+    for f in folder.iterdir():
+        assert (INSTALL / f.name).is_file(), f"差し替える先がない: {f.name}"
+        for left in range(20, -1, -1):
+            subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+            try:
+                shutil.copyfile(f, INSTALL / f.name)
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.5)
+        assert (INSTALL / f.name).read_bytes() == f.read_bytes()
+        print(f"差し替えた: {f} {f.stat().st_size}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--msi", type=Path, required=True)
     ap.add_argument("--mitsume", type=Path, required=True)
+    ap.add_argument("--new-msi", type=Path, help="比べる新しい版。変換サーバーとエンジンの DLL だけを取り出して使う")
     ap.add_argument("--engine", type=Path, help="差し替える DLL。付けなければ公開版のまま")
     ap.add_argument("--sets", type=Path, nargs="+", required=True)
     ap.add_argument("--each", type=int, default=100, help="1 セットから試す問の数(均等に選ぶ)")
     ap.add_argument("--gap", type=int, default=35, help="キーの間隔(ms)")
     ap.add_argument("--pause", type=int, nargs="+", default=[0], help="打ち終えてから Space までの間(ms)。複数なら順に使う")
     ap.add_argument("--env", action="append", default=[], help="変換サーバーに渡す環境変数(名前=値)")
-    ap.add_argument("--variant", action="append", default=[], help="同じ機械で続けて測る設定(名前:環境変数=値,…)")
+    ap.add_argument("--variant", action="append", default=[], help="同じ機械で続けて測る設定(名前[@部品のフォルダ]:環境変数=値,…)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not am.disposable():
@@ -46,6 +67,15 @@ def main():
     am.prepare(args.msi.resolve(), out)
     am.run(["msiexec", "/i", str(args.mitsume.resolve()), "/qn", "/norestart"], ok=(0, 3010), timeout=900)
     subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+    if args.new_msi:  # out/old に公開版、out/new に新しい版の部品を並べる。
+        am.run(["msiexec", "/a", str(args.new_msi.resolve()), "/qn", f"TARGETDIR={out / 'extracted'}"], timeout=900)
+        for name in ("mozc_server.exe", "asteria_engine.dll"):
+            found = list((out / "extracted").rglob(name))
+            assert len(found) == 1, (name, found)
+            for folder, src in (("old", INSTALL / name), ("new", found[0])):
+                (out / folder).mkdir(exist_ok=True)
+                shutil.copyfile(src, out / folder / name)
+            print(f"{name}: 前と{'同じ' if (out / 'old' / name).read_bytes() == found[0].read_bytes() else '違う'}", flush=True)
     if args.engine:
         time.sleep(1)
         shutil.copyfile(args.engine, INSTALL / "asteria_engine.dll")
@@ -68,10 +98,13 @@ def main():
     logs = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Asteria"
     for variant in args.variant or ["bench:"]:
         name, _, env = variant.partition(":")
+        name, _, parts = name.partition("@")
         env = dict(e.split("=", 1) for e in env.split(",") if e)
         # 前の設定のサーバーを止める。次のサーバーは、入力する窓から起動されて環境変数を引き継ぐ。
         subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
         time.sleep(1)
+        if parts:
+            put_parts(out / parts)
         for f in logs.glob("engine-trace.txt"):
             f.unlink()
         started = time.monotonic()
