@@ -7,12 +7,15 @@ Sudachiの正規化表記(normalized_form、短単位)の並びと読みが、�
 
 classify は 1 問を「一致 / 書き方の違い / 意味の間違い」に分ける(2026-12-22、カード 101)。lenient_ok との違い:
 - かなと漢字だけの違い(なんで / 何で、わたし / 私、打つ / うつ)は、語の切れ方が変わっても書き方の違いとする。
+- 数を漢数字で書くか算用数字で書くか(三十分 / 30分、八パーセント / 8%)と、送り仮名を省くか(締め切り / 締切)は
+  書き方の違いとする。「十分」は「じゅうぶん」とも読むので、「十分以内」のように時間と分かる所だけ。
 - Sudachi の正規化がまとめてしまう、意味の違う語(測る / 計る、会う / 遭う、効く / 利く)は意味の間違いとする。
 
 使い方（SudachiPyを入れたPythonで）: python mozc/tools/lenient_score.py 結果.json [...]
 """
 import difflib
 import json
+import re
 import sys
 import unicodedata
 
@@ -94,13 +97,68 @@ def _same_meaning(got, want):
     return True
 
 
+_DIGITS = {c: i for i, c in enumerate("〇一二三四五六七八九")}
+_UNITS = {"十": 10, "百": 100, "千": 1000}
+# 「十分」が「じゅうぶん」ではなく時間だと分かる続き。
+_MINUTES = re.compile("分(?:以内|以上|前|後|間|ほど|くらい|ぐらい|おき|ずつ|待|歩)")
+
+
+def _number(kanji):
+    """漢数字の並びを算用数字にする。万は残す(3万 と 三万 をそろえるため)。読めない並びはそのまま返す。"""
+    if not any(c in _UNITS for c in kanji):
+        return "".join(str(_DIGITS[c]) for c in kanji)
+    total, digit = 0, None
+    for c in kanji:
+        if c in _DIGITS:
+            if digit is not None:
+                return kanji  # 「二三十」のような並び
+            digit = _DIGITS[c]
+        else:
+            total += (1 if digit is None else digit) * _UNITS[c]
+            digit = None
+    return str(total + (digit or 0))
+
+
+def _with_digits(text):
+    """数を算用数字で書いた形。"""
+    def replace(m):
+        if m.group() == "十" and text[m.end():m.end() + 1] == "分" and not _MINUTES.match(text, m.end()):
+            return m.group()
+        return _number(m.group())
+    return re.sub("[〇一二三四五六七八九十百千]+", replace, text).replace("パーセント", "%")
+
+
+def _after_kanji(text):
+    """語(助詞・助動詞を除く)の中で、漢字より後ろにある文字の位置。"""
+    out, at = set(), 0
+    for surface, _, _, _, particle in _words(text):
+        if not particle:
+            first = next((i for i, c in enumerate(surface) if "\u4e00" <= c <= "\u9fff"), len(surface))
+            out.update(range(at + first + 1, at + len(surface)))
+        at += len(surface)
+    return out
+
+
+def _only_okurigana(got, want):
+    """違いが、語の中のかな(送り仮名)の有り無しだけか。助詞の有り無しは含めない。"""
+    ops = [op for op in difflib.SequenceMatcher(None, got, want, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if not ops or any(op[0] == "replace" for op in ops):
+        return False
+    okurigana = _after_kanji(got), _after_kanji(want)
+    return all(
+        all("\u3041" <= text[i] <= "\u3096" and i in places for i in range(start, end))
+        for _, i1, i2, j1, j2 in ops
+        for text, places, start, end in ((got, okurigana[0], i1, i2), (want, okurigana[1], j1, j2)))
+
+
 def classify(top1, expected):
     """"exact"(一致)・"notation"(書き方の違い)・"meaning"(意味の間違い)。"""
     if top1 in expected:
         return "exact"
     got = unicodedata.normalize("NFKC", top1 or "")
     wants = [unicodedata.normalize("NFKC", e) for e in expected]
-    if got in wants or any(_same_meaning(got, w) for w in wants):
+    pairs = [(got, w) for w in wants] + [(_with_digits(got), _with_digits(w)) for w in wants]
+    if any(a == b or _same_meaning(a, b) or _only_okurigana(a, b) for a, b in pairs):
         return "notation"
     return "meaning"
 

@@ -33,6 +33,24 @@ class ClassifyTest(unittest.TestCase):
     def test_particle_written_in_kanji_is_meaning(self):
         self.check("meaning", "電気を消して寝", "電気を消してね")
 
+    def test_number_style_is_notation(self):
+        for top1, want in [("閉店の30分前に伺います", "閉店の三十分前に伺います"), ("動画の尺を10分以内に", "動画の尺を十分以内に"),
+                           ("午後の1時から4時まで", "午後の一時から四時まで"), ("消費税が8%になる", "消費税が八パーセントになる"),
+                           ("登録者が1万人を超えた", "登録者が一万人を超えた"), ("2024年", "二〇二四年"),
+                           ("350円でわからない", "三百五十円で分からない")]:
+            self.check("notation", top1, want)
+
+    def test_other_numbers_are_meaning(self):
+        self.check("meaning", "13分前に伺います", "三十分前に伺います")
+        self.check("meaning", "10分に気をつけて", "十分に気をつけて")
+        self.check("meaning", "10分以内に橋で", "十分以内に箸で")
+
+    def test_okurigana_is_notation(self):
+        self.check("notation", "レポートの締切って今週だっけ", "レポートの締め切りって今週だっけ")
+        self.check("notation", "登山道の入口に出した", "登山道の入り口に出した")
+        self.check("meaning", "海行きます", "海に行きます")
+        self.check("meaning", "ちょと待ってください", "ちょっと待ってください")
+
     def test_different_reading_is_meaning(self):
         self.check("meaning", "この後海に行きます。", "この後買いに行きます。")
 
