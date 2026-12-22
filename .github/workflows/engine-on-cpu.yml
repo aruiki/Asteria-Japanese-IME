@@ -43,6 +43,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '新しい版の MSI を取得できない' }
           bash eval/fetch.sh
           if ($LASTEXITCODE -ne 0) { throw '問題を取得できない' }
+      - name: 機械が落ち着くのを待つ
+        shell: pwsh
+        run: |
+          # 起動して数分は裏の仕事(検査や更新)で混む。CPU が 60 秒続けて 10% を切るまで、最大 15 分待つ。
+          $quiet = 0
+          for ($i = 0; $i -lt 180 -and $quiet -lt 12; $i++) {
+            $cpu = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 5).CounterSamples[0].CookedValue
+            if ($cpu -lt 10) { $quiet++ } else { $quiet = 0 }
+          }
+          Write-Host "待った: $($i * 5) 秒、静かだった: $($quiet * 5) 秒"
+          Get-Process | Sort-Object CPU -Descending | Select-Object -First 8 Name, CPU | Format-Table | Out-String | Write-Host
       - name: 打って測る
         shell: pwsh
         env:
