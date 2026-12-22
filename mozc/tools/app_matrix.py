@@ -14,6 +14,7 @@ import ctypes.wintypes as w
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1008,6 +1009,25 @@ def failed(r):
                 any(c["result"] != "ok" for c in r["cases"]))
 
 
+def replace_parts(parts, install):
+    for f in parts.iterdir():
+        # TIP の DLL は、版ごとの名前(mozc_tip64-<版>.dll)で入る(docs/adr/0072)。
+        found = [p for p in install.glob(f"{f.stem}*{f.suffix}") if re.fullmatch(rf"{re.escape(f.stem)}(-[\d.]+)?", p.stem)]
+        need(len(found) == 1, f"{f.name} を差し替える先が 1 つに決まらない: {[p.name for p in found]}")
+        old = found[0]
+        for left in range(20, -1, -1):  # 止めた直後は、まだ使用中のことがある
+            subprocess.run(["taskkill", "/F", "/IM", f.name], capture_output=True)
+            try:
+                old.rename(old.with_name(old.name + ".old"))
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.5)
+        shutil.copyfile(f, old)
+        print(f"差し替えた: {old.name} {old.stat().st_size}", flush=True)
+
+
 def prepare(msi, out, replace=None):
     net, bench = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319", ROOT / "eval" / "imebench"
     csc = [str(net / "csc.exe"), "/nologo", "/platform:x64", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll"]
@@ -1026,20 +1046,7 @@ def prepare(msi, out, replace=None):
                     "Get-CimInstance Win32_Service | Where-Object PathName -like '*Asteria*' | ForEach-Object {"
                     "'止めた: ' + $_.Name; Stop-Service -Name $_.Name -Force }"])
         print(stop.strip() or "止めるサービスはなかった", flush=True)
-        for f in replace.iterdir():
-            old = Path(r"C:\Program Files (x86)\Asteria") / f.name
-            need(old.is_file(), f"差し替える先がない: {old}")
-            for left in range(20, -1, -1):  # 止めた直後は、まだ使用中のことがある
-                subprocess.run(["taskkill", "/F", "/IM", f.name], capture_output=True)
-                try:
-                    old.rename(old.with_suffix(".old"))
-                    break
-                except PermissionError:
-                    if not left:
-                        raise
-                    time.sleep(0.5)
-            shutil.copyfile(f, old)
-            print(f"差し替えた: {f.name} {f.stat().st_size}", flush=True)
+        replace_parts(replace, Path(r"C:\Program Files (x86)\Asteria"))
     # 新しく開くアプリの入力方式を Asteria にする(利用者が既定にしたのと同じ)。
     run(["powershell", "-NoProfile", "-Command",
          f"$l = New-WinUserLanguageList ja-JP; $l[0].InputMethodTips.Clear(); $l[0].InputMethodTips.Add('{TIP}');"
