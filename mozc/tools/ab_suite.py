@@ -202,7 +202,23 @@ def pct(values, q):
     return s[min(len(s) - 1, int(len(s) * q))]
 
 
-def report(args, variants, results, labels):
+def load_classifier():
+    """書き方の違いと意味の間違いを分ける lenient_score.classify。SudachiPy がなければ None。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from lenient_score import classify
+        return classify
+    except ImportError:
+        return None
+
+
+def kind(row, classify):
+    if row.get("ok"):
+        return "exact"
+    return classify(row.get("top1") or "", row.get("expected") or row.get("expected_output") or [""])
+
+
+def report(args, variants, results, labels, classify=None):
     names = [v[0] for v in variants]
     lines = [f"# 前後比較({'session の経路' + ('・' + args.timing if args.timing else '') if args.session else 'converter_main'})", ""]
     for v in variants:
@@ -222,6 +238,22 @@ def report(args, variants, results, labels):
             cells.append(f"{r['ok']}/{r['n']}{mark}")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
     lines.append("| 計 | " + " | ".join(f"{a}/{b}" for a, b in total.values()) + " |")
+    if classify:
+        lines += ["", "意味の間違い(書き方の違いは数えない。lenient_score.py)", "",
+                  "| セット | " + " | ".join(names) + " |", "| --- |" + " --- |" * len(names)]
+        wrong = {n: 0 for n in names}
+        for label in labels:
+            cells = []
+            for n in names:
+                r = results.get((n, label))
+                if r is None:
+                    cells.append("失敗")
+                    continue
+                count = sum(kind(row, classify) == "meaning" for row in r["rows"])
+                wrong[n] += count
+                cells.append(str(count))
+            lines.append(f"| {label} | " + " | ".join(cells) + " |")
+        lines.append("| 計 | " + " | ".join(str(wrong[n]) for n in names) + " |")
     lines += ["", "AI の時間(ms、" + ("Space→候補" if args.session else "読み込みを除く計算") + ")", "",
               "| 変種 | 中央値 | p95 | 回数 |", "| --- | --- | --- | --- |"]
     for n in names:
@@ -239,6 +271,8 @@ def report(args, variants, results, labels):
                 if bool(x.get("ok")) != bool(y.get("ok")):
                     tag = "直った" if y.get("ok") else "外れた"
                     exp = (x.get("expected") or x.get("expected_output") or [""])[0]
+                    if classify and "meaning" not in (kind(x, classify), kind(y, classify)):
+                        tag += "(書き方だけ)"
                     flips.append(f"- {tag} [{label}] {exp} | {base}: {x.get('top1')} → {n}: {y.get('top1')}")
         fixed = sum(1 for f in flips if f.startswith("- 直った"))
         lines += ["", f"## {base} → {n}: 直った {fixed}、外れた {len(flips) - fixed}", ""]
@@ -290,7 +324,10 @@ def main():
                 if util is not None and util > 5:
                     log(f"  (GPU の使用率 {util:.0f}%)")
                 results[(v[0], label)] = run_one(args, v, path, label, args.out)
-    md = report(args, variants, results, [label for label, _ in sets])
+    classify = load_classifier()
+    if classify is None:
+        log("SudachiPy がないので、意味の間違いの表は出さない(pip install sudachipy sudachidict_core)")
+    md = report(args, variants, results, [label for label, _ in sets], classify)
     (args.out / "summary.md").write_text(md, encoding="utf-8")
     print(md)
 

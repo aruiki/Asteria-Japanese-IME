@@ -474,3 +474,50 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn spelled_finds_the_words_of_a_sentence() {
+    let d = dict();
+    let mut l = Lattice::new(config());
+    l.set_reading(&d, "キョウハイイテンキデス");
+    let words = |surface: &str| {
+        l.spelled(&d, surface).map(|(path, _)| {
+            path.iter()
+                .map(|n| (n.start, n.end, n.surface.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let w = |s: usize, e: usize, t: &str| (s, e, t.to_owned());
+    assert_eq!(
+        words("京はいい天気です"),
+        Some(vec![
+            w(0, 3, "京"),
+            w(3, 4, "は"),
+            w(4, 6, "いい"),
+            w(6, 9, "天気"),
+            w(9, 11, "です"),
+        ])
+    );
+    // 辞書にない書き方(かなのまま)は未知語で綴る。
+    assert!(words("今日はいいテンキです").is_some());
+    // 読みの違う文・途中までの文は綴れない。
+    assert_eq!(words("今日はいい点です"), None);
+    assert_eq!(words("今日はいい"), None);
+    assert_eq!(words(""), None);
+}
+
+proptest! {
+    /// N-best のどの文も綴れて、コストはその文の一番安い経路(N-best のコスト)と同じ。
+    #[test]
+    fn spelled_cost_equals_the_n_best_cost(reading in "[キョウハイテンデスオシャタヌ]{1,10}") {
+        let d = dict();
+        let mut l = Lattice::new(config());
+        l.set_reading(&d, &reading);
+        for c in l.n_best(&d, 20) {
+            let (path, cost) = l.spelled(&d, &c.surface()).unwrap();
+            prop_assert_eq!(cost, c.cost);
+            prop_assert_eq!(path.iter().map(|n| n.surface.as_str()).collect::<String>(), c.surface());
+            prop_assert_eq!(path.last().unwrap().end, reading.chars().count());
+        }
+    }
+}
