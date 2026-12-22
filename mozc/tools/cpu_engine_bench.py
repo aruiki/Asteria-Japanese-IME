@@ -1,0 +1,81 @@
+"""GPU のない PC での変換を、本物の IME に打って測る(エンジンの DLL を差し替えて前後を比べる)。
+
+  python mozc/tools/cpu_engine_bench.py --msi Asteria64.msi --mitsume AsteriaMitsume64.msi --out <フォルダ> \\
+      --sets セット.json ... [--engine asteria_engine_ffi.dll] [--each 100]
+
+使い捨ての Windows でだけ動く(app_matrix.py と同じ)。結果は <out>/bench.json(1 問ずつの答えと、Space から候補までの ms)。
+"""
+import argparse
+import csv
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[1] / "eval" / "imebench")]
+import app_matrix as am  # noqa: E402
+from imebench import to_romaji  # noqa: E402
+
+INSTALL = Path(r"C:\Program Files (x86)\Asteria")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--msi", type=Path, required=True)
+    ap.add_argument("--mitsume", type=Path, required=True)
+    ap.add_argument("--engine", type=Path, help="差し替える DLL。付けなければ公開版のまま")
+    ap.add_argument("--sets", type=Path, nargs="+", required=True)
+    ap.add_argument("--each", type=int, default=100, help="1 セットから試す問の数(均等に選ぶ)")
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    if not am.disposable():
+        raise SystemExit("キーを送るので、使い捨ての Windows でだけ動かす")
+    os.environ["ASTERIA_DISPOSABLE_WINDOWS"] = "1"
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    am.prepare(args.msi.resolve(), out)
+    am.run(["msiexec", "/i", str(args.mitsume.resolve()), "/qn", "/norestart"], ok=(0, 3010), timeout=900)
+    subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+    if args.engine:
+        time.sleep(1)
+        shutil.copyfile(args.engine, INSTALL / "asteria_engine.dll")
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    probe = out / "LatencyProbe.exe"
+    am.run([str(csc), "/nologo", "/platform:x64", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+            f"/out:{probe}", str(HERE.parents[1] / "eval/imebench/LatencyProbe.cs")])
+    asked, lines = {}, ["w0\tkyouhaiitennkidesune\t60\t0\t20000", "w1\tyorosikuonegaisimasu\t60\t0\t3000"]
+    for path in args.sets:
+        items = json.loads(path.read_text(encoding="utf-8"))
+        # 配列の違う記号のキーを避ける。かなと「、。ー」だけの問を、均等に選ぶ。
+        items = [(it, to_romaji(it["input"])) for it in items]
+        items = [(it, r) for it, r in items if r and re.fullmatch(r"[a-z,.-]+", r)]
+        step = max(1, len(items) // args.each)
+        for i, (it, romaji) in enumerate(items[::step][: args.each]):
+            key = f"{path.stem}#{i}"
+            asked[key] = it["expected_output"]
+            lines.append(f"{key}\t{romaji}\t35\t0\t150")
+    (out / "in.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    started = time.monotonic()
+    subprocess.run([str(probe), am.CLSID, am.PROFILE, str(out / "in.tsv"), str(out / "out.tsv")], timeout=3000, check=True)
+    error = Path(str(out / "out.tsv") + ".error.txt")
+    if error.is_file():
+        raise SystemExit(error.read_text(encoding="utf-8"))
+    with open(out / "out.tsv", encoding="utf-8", newline="") as f:
+        rows = [dict(r, expected=asked[r["id"]], ok=r["shown"] in asked[r["id"]]) for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
+                if r["id"] in asked]
+    logs = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Asteria"
+    for f in logs.glob("*.txt") if logs.is_dir() else []:
+        shutil.copyfile(f, out / f"log-{f.name}")
+    waits = sorted(float(r["settled_ms"]) for r in rows if float(r["settled_ms"]) >= 0)
+    print(f"{len(rows)} 問、正解 {sum(r['ok'] for r in rows)}、待ち 中央 {waits[len(waits) // 2]:.0f} ms・95% {waits[int(len(waits) * .95)]:.0f} ms"
+          f"({time.monotonic() - started:.0f} 秒)")
+    (out / "bench.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

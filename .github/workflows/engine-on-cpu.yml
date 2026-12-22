@@ -1,0 +1,77 @@
+name: Engine on CPU
+
+# GPU のない PC での変換を、使い捨ての Windows で本物の IME に打って比べる(比べるための枝でだけ動かす)。
+on:
+  push:
+    branches: [test/engine-on-cpu]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  bench:
+    runs-on: windows-2025
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: base, ref: '' }
+          - { name: base2, ref: '' }
+          - { name: refactor, ref: refactor/engine-structure }
+          - { name: numbers, ref: fix/numbers }
+    env:
+      KOTORI_DISPOSABLE_RUNNER: github-hosted
+      RUN_ID: '50995979232'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.ref != ''
+        with:
+          ref: ${{ matrix.ref }}
+          path: engine
+          submodules: true
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.ref != ''
+        with:
+          workspaces: engine
+          shared-key: engine-on-cpu
+      - name: エンジンの DLL を作る
+        if: matrix.ref != ''
+        shell: pwsh
+        working-directory: engine
+        run: |
+          cargo build --release --locked -p asteria-engine-ffi --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'DLL を作れない' }
+          "ENGINE=--engine $((Resolve-Path target/x86_64-pc-windows-msvc/release/asteria_engine_ffi.dll).Path)" >> $env:GITHUB_ENV
+      - name: MSI と問題を取ってくる
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($n in 'Asteria64.msi', 'AsteriaMitsume64.msi') {
+            gh run download $env:RUN_ID --repo ${{ github.repository }} --name $n --dir installer
+            if ($LASTEXITCODE -ne 0) { throw "$n を取得できない" }
+          }
+          bash eval/fetch.sh
+          if ($LASTEXITCODE -ne 0) { throw '問題を取得できない' }
+      - name: 打って測る
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $extra = @(); if ($env:ENGINE) { $extra = $env:ENGINE.Split(' ', 2) }
+          python -u mozc/tools/cpu_engine_bench.py --msi installer/Asteria64.msi --mitsume installer/AsteriaMitsume64.msi --out bench `
+            --sets eval/data/ajimee-bench.json eval/sets/asteria-daily.json eval/sets/asteria-sonnet-choice-20261027.json --each 100 @extra
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.name }}
+          path: |
+            bench/*.json
+            bench/*.tsv
+            bench/*.txt
