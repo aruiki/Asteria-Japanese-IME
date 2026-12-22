@@ -179,3 +179,23 @@ fn cursor_moves_between_kana_for_insert_and_delete() {
     c.clear();
     assert_eq!(c.cursor(), 0);
 }
+
+proptest! {
+    /// 途中から読み直したかなは、頭から読んだかなと同じ。
+    #[test]
+    fn replaced_kana_equals_composing_from_the_start(
+        keys in "[aiueokstnhmyrwgzdbpcjlxvqf',.-]{0,24}",
+        with in "[aiueokstnhmyrwgzdbpcjlxvqf',.-]{0,3}",
+        a in 0usize..25,
+        b in 0usize..25,
+    ) {
+        let table = RomajiTable::ms_ime();
+        let chars: Vec<char> = keys.chars().collect();
+        let (from, to) = (a.min(b).min(chars.len()), a.max(b).min(chars.len()));
+        let with: Vec<char> = with.chars().collect();
+        let edited: String = chars[..from].iter().chain(&with).chain(&chars[to..]).collect();
+        let trace = KanaTrace::new(&table, &keys);
+        prop_assert_eq!(trace.kana(), read(&keys));
+        prop_assert_eq!(trace.replaced(from, to, &with), read(&edited));
+    }
+}

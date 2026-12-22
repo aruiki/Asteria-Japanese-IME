@@ -1,0 +1,345 @@
+//! 候補の並べ替え: AI の点数で並べ、点数だけでは決められない所を規則で直す。
+//!
+//! - [`rank_surfaces`] は、採点して並べる(評価の道具と同じ手順)。
+//! - [`keep_incumbent`]・[`incumbent_second`] は、前の文がないとき、辞書の 1 番目を守る。
+//! - [`apply_homophone_bias`] は、手がかりのない文で AI が片方へ寄りすぎる同音の字を戻す。
+//! - [`place_extras`]・[`symbols_like_reading`] は、採点の前後の並べ方と、記号の書き方。
+
+use asteria_lm::rerank::{CancelToken, RerankRequest, Scorer};
+use asteria_lm::ScoreWeights;
+
+use crate::knobs;
+
+/// 候補(表記とラティスのコスト、コストの昇順)を AI で採点し、生成した候補も含めて並べ替える。
+///
+/// 評価で測った手順そのもの(もとは `asteria-ime-eval` の `Rerank::reorder_surfaces`)。生成した候補と
+/// ラティスの外の候補のコストは、先頭の候補のコストにする。採点できなければ `None`。
+pub fn rank_surfaces(
+    scorer: &mut dyn Scorer,
+    weights: &ScoreWeights,
+    left_context: &str,
+    reading_kata: &str,
+    candidates: &[(String, i64)],
+    cancel: &CancelToken,
+) -> Option<Vec<(String, i64)>> {
+    rank_surfaces_scored(
+        scorer,
+        weights,
+        left_context,
+        reading_kata,
+        candidates,
+        cancel,
+    )
+    .map(|(ranked, _)| ranked)
+}
+
+/// 並べた候補(表記とコスト)。
+pub type RankedSurfaces = Vec<(String, i64)>;
+
+/// [`rank_surfaces`] と同じ並べ替えに、並べた順の点数も付けて返す。点数は並べるのに使ったもの
+/// (AI の点数だけ、またはラティスのコストと混ぜたもの)。
+pub fn rank_surfaces_scored(
+    scorer: &mut dyn Scorer,
+    weights: &ScoreWeights,
+    left_context: &str,
+    reading_kata: &str,
+    candidates: &[(String, i64)],
+    cancel: &CancelToken,
+) -> Option<(RankedSurfaces, Vec<f32>)> {
+    let request = RerankRequest {
+        left_context: left_context.to_owned(),
+        reading: reading_kata.to_owned(),
+        candidates: candidates.iter().map(|(s, _)| s.clone()).collect(),
+    };
+    let gen = scorer.score_and_generate(&request, cancel)?;
+    if gen.scores.len() != gen.candidates.len() {
+        return None;
+    }
+    let base_cost = candidates.first().map_or(0, |c| c.1);
+    let mut order: Vec<usize> = (0..gen.candidates.len()).collect();
+    let by_score = gen.includes_llm || gen.pure_lm_ranking;
+    let combined: Vec<f32> = if by_score {
+        order.sort_by(|&a, &b| gen.scores[b].total_cmp(&gen.scores[a]));
+        gen.scores.clone()
+    } else {
+        let costs: Vec<i64> = (0..gen.candidates.len())
+            .map(|i| candidates.get(i).map_or(base_cost, |c| c.1))
+            .collect();
+        order = weights.order(&gen.scores, &costs)?;
+        gen.scores
+            .iter()
+            .zip(&costs)
+            .map(|(&logp, &cost)| weights.combine(logp, cost, 0.0))
+            .collect()
+    };
+    let scores = order.iter().map(|&i| combined[i]).collect();
+    let ranked = order
+        .into_iter()
+        .map(|i| {
+            let cost = candidates.get(i).map_or(base_cost, |c| c.1);
+            (gen.candidates[i].clone(), cost)
+        })
+        .collect();
+    Some((ranked, scores))
+}
+
+/// 前の文がないとき、辞書(Mozc)の 1 番目を AI が変えるのに求める点数の差(カード 99)。
+///
+/// 前の文がない短い入力では、AI が辞書の正しい答えを別の書き方・別の語に変える数と、直す数がほぼ同じだった
+/// (docs/verification/ai-override-20261208.md)。差がこれより小さければ辞書の 1 番目を残す。
+/// 別の語に変えるとき(金麦・綾鷹のように直すものと、票決・宝生流のように壊すもの)は差では分けられないので、
+/// ほぼ同点(0.3 未満)のときだけ辞書の 1 番目を残す。よろしく → 宜しく(差 0.12)を止め、
+/// サムライジャパン → 侍ジャパン(差 0.5)は通す。1.0 にすると侍ジャパンが戻って悪くなった(2026-12-09)。
+/// 送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。
+/// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN` で変えられる(0 で歯止めなし。比べるため)。
+pub const DEFAULT_KEEP_MARGIN: f32 = 0.3;
+pub const DEFAULT_KEEP_NOTATION_MARGIN: f32 = 8.0;
+
+/// 今の歯止めの差(別の語のとき、書き方だけ違うとき)。
+pub(crate) fn keep_margins() -> (f32, f32) {
+    (
+        knobs::margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
+        knobs::margin(
+            "ASTERIA_ENGINE_KEEP_NOTATION_MARGIN",
+            DEFAULT_KEEP_NOTATION_MARGIN,
+        ),
+    )
+}
+
+/// 2 つの表記の違いが、送り仮名だけか(晴れ風/晴風、落とし物/落し物)。
+///
+/// 平仮名を除いた残り(漢字・カタカナ・記号)が同じなら送り仮名だけの違いとみなす。かなを漢字にする違い
+/// (なる/鳴る、つきます/着きます)は AI が直すことが多いので含めない(開発セットで確かめた、2026-12-08)。
+pub fn notation_only(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let strip =
+        |s: &str| -> String { s.chars().filter(|c| !('ぁ'..='ゖ').contains(c)).collect() };
+    let (x, y) = (strip(a), strip(b));
+    !x.is_empty() && x == y
+}
+
+/// 前の文がないとき、AI の 1 番目と辞書の 1 番目(`incumbent`)の点数の差が、決めた差より小さければ、
+/// 辞書の 1 番目を先頭に戻す。戻したら `true`。`scores` は `ranked` と同じ順。
+/// `margins` は(別の語のとき、書き方だけ違うとき)。
+pub fn keep_incumbent(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    incumbent: &str,
+    margins: (f32, f32),
+) -> bool {
+    if ranked.len() != scores.len() || ranked.is_empty() || ranked[0].0 == incumbent {
+        return false;
+    }
+    let Some(pos) = ranked.iter().position(|(s, _)| s == incumbent) else {
+        return false;
+    };
+    let margin = if notation_only(&ranked[0].0, incumbent) {
+        margins.1
+    } else {
+        margins.0
+    };
+    if margin <= 0.0
+        || !scores[0].is_finite()
+        || !scores[pos].is_finite()
+        || scores[0] - scores[pos] >= margin
+    {
+        return false;
+    }
+    let item = ranked.remove(pos);
+    ranked.insert(0, item);
+    let score = scores.remove(pos);
+    scores.insert(0, score);
+    true
+}
+
+/// 同音の字の組で、AI(zenz と判定役の両方)が手がかりのない文でも片方へ寄りすぎるもの(2026-12-12)。
+///
+/// 「これは直ってないよ」「まだ直ってない」「もう直った？」を AI は「治」にする(差 2〜3.6)。病気・怪我の文
+/// (風邪が治った、咳が治らない、傷が治った)では「治」の差は 4.1〜10。今の文と、前の文脈のうち最後の区切り
+/// より後ろ(同じ文)に手がかりの語がないときだけ、`to` の字の文に `bias` を足す。前の文脈の別の文
+/// (「歯医者に行く　これは…」の「歯医者」)では足すのをやめない。
+pub struct HomophoneBias {
+    pub from: char,
+    pub to: char,
+    pub cues: &'static [&'static str],
+    pub bias: f32,
+}
+
+pub const HOMOPHONE_BIASES: &[HomophoneBias] = &[HomophoneBias {
+    from: '治',
+    to: '直',
+    cues: &[
+        "病",
+        "風邪",
+        "カゼ",
+        "怪我",
+        "ケガ",
+        "傷",
+        "キズ",
+        "咳",
+        "熱",
+        "痛",
+        "症",
+        "医",
+        "薬",
+        "骨折",
+        "捻挫",
+        "喉",
+        "腫",
+        "炎",
+        "アレルギー",
+        "肌",
+        "歯",
+        "湿疹",
+        "体調",
+        "火傷",
+        "やけど",
+        "治療",
+        "鼻水",
+        "下痢",
+        "便秘",
+        "頭痛",
+        "腹痛",
+        "腰痛",
+        "癌",
+        "がん",
+    ],
+    bias: 5.0,
+}];
+
+/// 前の文脈のうち、最後の文の区切り(。！？・改行・空白)より後ろ。
+pub(crate) fn same_sentence_context(left: &str) -> &str {
+    match left.char_indices().rev().find(|(_, c)| {
+        matches!(
+            c,
+            '。' | '！' | '？' | '!' | '?' | '\n' | '\r' | '　' | ' ' | '．'
+        )
+    }) {
+        Some((i, c)) => &left[i + c.len_utf8()..],
+        None => left,
+    }
+}
+
+/// `HOMOPHONE_BIASES` を当てて並べ直す。足したら `true`。`scores` は `ranked` と同じ順。
+pub fn apply_homophone_bias(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    left_context: &str,
+) -> bool {
+    if ranked.len() != scores.len() || ranked.len() < 2 {
+        return false;
+    }
+    let tail = same_sentence_context(left_context);
+    let mut changed = false;
+    for b in HOMOPHONE_BIASES {
+        if b.cues.iter().any(|c| tail.contains(c)) {
+            continue;
+        }
+        for i in 0..ranked.len() {
+            let surface = &ranked[i].0;
+            if !scores[i].is_finite() || b.cues.iter().any(|c| surface.contains(c)) {
+                continue;
+            }
+            let chars: Vec<char> = surface.chars().collect();
+            // 1 か所だけ `from` に替えた文が候補にあるとき(同じ読みの同音の語)だけ足す。
+            let paired = chars.iter().enumerate().any(|(at, &c)| {
+                c == b.to && {
+                    let swapped: String = chars
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &d)| if j == at { b.from } else { d })
+                        .collect();
+                    ranked.iter().any(|(t, _)| *t == swapped)
+                }
+            });
+            if paired {
+                scores[i] += b.bias;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let mut order: Vec<usize> = (0..ranked.len()).collect();
+        order.sort_by(|&x, &y| {
+            scores[y]
+                .partial_cmp(&scores[x])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let r: Vec<(String, i64)> = order.iter().map(|&i| ranked[i].clone()).collect();
+        let sc: Vec<f32> = order.iter().map(|&i| scores[i]).collect();
+        *ranked = r;
+        *scores = sc;
+    }
+    changed
+}
+
+/// 前の文がないとき、AI が辞書(Mozc)の 1 番目を変えたら、辞書の 1 番目を候補の 2 番目に置く(カード 99)。
+///
+/// 前の文がない単語(ひょうけつ → 票決/氷結、ほうしょうりゅう → 宝生流/豊昇龍)は、どちらとも取れて、AI の点数でも
+/// 辞書のコストでも、直すもの(侍ジャパン・等々力渓谷)と壊すものを分けられなかった
+/// (docs/verification/ai-override-20261208.md)。1 番目は AI のままにし、外れたときに Space 1 回で辞書の答えに届くようにする。
+/// 動かしたら `true`。`scores` は `ranked` と同じ順。
+pub fn incumbent_second(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    incumbent: &str,
+) -> bool {
+    if ranked.len() != scores.len() || ranked.len() < 3 || ranked[0].0 == incumbent {
+        return false;
+    }
+    let Some(pos) = ranked.iter().position(|(s, _)| s == incumbent) else {
+        return false;
+    };
+    if pos <= 1 {
+        return false;
+    }
+    let item = ranked.remove(pos);
+    ranked.insert(1, item);
+    let score = scores.remove(pos);
+    scores.insert(1, score);
+    true
+}
+
+/// 表記の半角の記号を、読みにある書き方(全角)に合わせる。
+///
+/// Mozc は読み(入力中の文字)の記号の書き方をそのまま変換の結果に使う(既定の「前回の書き方」は、
+/// 選んだことがなければ変えない)。Rust の辞書や AI の生成は「（」を「(」にすることがあるので、読みに全角の
+/// 記号があって同じ半角の記号がないときだけ全角に戻す。英数字は変えない。
+pub fn symbols_like_reading(surface: &str, reading: &str) -> String {
+    if !surface.chars().any(|c| c.is_ascii_punctuation()) {
+        return surface.to_owned();
+    }
+    surface
+        .chars()
+        .map(|c| {
+            if !c.is_ascii_punctuation() || reading.contains(c) {
+                return c;
+            }
+            match char::from_u32(c as u32 + 0xFEE0) {
+                Some(w) if reading.contains(w) => w,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// 採点器が採点する先頭の `window` 件に、外から渡す文が入るように並べる(ADR 0093 の段 2)。
+///
+/// 外の文(Mozc の文など)をラティスの候補の後ろに置くと、採点器が先頭の数件しか採点しないとき、
+/// 一度も採点されずに最下位になる。外の文には窓の半分までを譲り、残りをラティスの上位に使う。
+/// 外の文がなければ `lattice` のまま(Rust だけの評価の数値は変わらない)。
+pub fn place_extras(
+    lattice: &[(String, i64)],
+    extras: Vec<(String, i64)>,
+    window: usize,
+) -> Vec<(String, i64)> {
+    let keep = extras.len().min(window / 2);
+    let lattice_head = window.saturating_sub(keep).min(lattice.len());
+    let mut out = Vec::with_capacity(lattice.len() + extras.len());
+    out.extend_from_slice(&lattice[..lattice_head]);
+    out.extend(extras);
+    out.extend_from_slice(&lattice[lattice_head..]);
+    out
+}

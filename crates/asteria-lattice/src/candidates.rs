@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use asteria_dict::Dictionary;
 
-use crate::{segment, to_hiragana, Candidate, Config, Lattice, Node, Segment, BOS_EOS_ID};
+use crate::{segment, to_hiragana, Before, Candidate, Config, Lattice, Node, Segment, BOS_EOS_ID};
 
 /// 文節候補の最大数(REQ-5-8)。
 pub const MAX_SEGMENT_CANDIDATES: usize = 200;
@@ -27,23 +27,12 @@ impl Lattice {
             .collect();
         order.sort_by_key(|&i| self.nodes[i].node.start);
         let mut best: Vec<Option<(i64, Option<usize>)>> = vec![None; self.nodes.len()];
+        let mut before = Before::default();
         for &i in &order {
             let n = &self.nodes[i].node;
-            let cost = i64::from(n.cost);
-            let pick = if n.start == 0 {
-                Some((i64::from(dict.connection_cost(BOS_EOS_ID, n.lid)), None))
-            } else {
-                self.by_end[n.start]
-                    .iter()
-                    .filter_map(|&p| {
-                        let (c, _) = best[p]?;
-                        let c = c + i64::from(dict.connection_cost(self.nodes[p].node.rid, n.lid));
-                        Some((c, p))
-                    })
-                    .min_by(|a, b| self.compare(*a, *b))
-                    .map(|(c, p)| (c, Some(p)))
-            };
-            best[i] = pick.map(|(c, p)| (c + cost, p));
+            let best_of = |p: usize| best[p].map(|(cost, _)| cost);
+            let pick = before.pick(self, dict, n.start, n.lid, best_of);
+            best[i] = pick.map(|(cost, prev)| (cost + i64::from(n.cost), prev));
         }
         let (total, last) = self
             .by_end

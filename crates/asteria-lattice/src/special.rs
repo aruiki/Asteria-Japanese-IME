@@ -124,7 +124,7 @@ fn kanji_under_10000(n: u64, daiji: bool) -> String {
 }
 
 /// 万・億・兆・京で区切った漢数字(`daiji` なら大字)。
-fn kanji_number(n: u64, daiji: bool) -> String {
+pub(crate) fn kanji_number(n: u64, daiji: bool) -> String {
     if n == 0 {
         return if daiji { "零" } else { "〇" }.to_owned();
     }
