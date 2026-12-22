@@ -4,6 +4,7 @@
 //! 未知語ノードで埋める(REQ-5-6)。読みを変えたときは、変わらない先頭部分で終わるノードと
 //! その Viterbi の結果を再利用する(REQ-5-7)。
 
+mod best_cost;
 mod candidates;
 pub mod multi_boundary;
 pub mod reading_match;
@@ -12,6 +13,7 @@ mod special;
 pub mod typo;
 
 use asteria_dict::Dictionary;
+pub use best_cost::BestCost;
 pub use candidates::{
     segment_candidates, segment_with_boundaries, to_halfwidth_katakana, MAX_SEGMENT_CANDIDATES,
 };
@@ -21,7 +23,7 @@ pub use romaji_english::RomajiEnglishLookup;
 pub use special::{special_candidates, DateTime};
 pub use typo::{
     kana_slip_hypotheses, kana_slip_log_ratio, posteriors, typo_log_prob, typo_log_ratio,
-    TypoChannel,
+    TypoChannel, TypoScorer,
 };
 
 /// ノードの最大の長さ(文字数)。これより長い辞書語は置かない。差分構築で探し直す範囲も

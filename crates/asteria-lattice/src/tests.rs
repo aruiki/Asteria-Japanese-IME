@@ -390,3 +390,20 @@ fn suru_joins_only_after_sahen_noun() {
     assert_eq!(segments(&d, "キシャシタ"), ["帰社した"]);
     assert_eq!(segments(&d, "キョウハシタ"), ["今日は", "した"]);
 }
+
+proptest! {
+    /// コストだけを求める計算は、ラティスの一番安い経路のコストと同じ(語を使い回しても変わらない)。
+    #[test]
+    fn best_cost_equals_the_best_path(
+        readings in proptest::collection::vec("[キョウハイテンデスオシャタヌ]{0,12}", 1..8)
+    ) {
+        let d = dict();
+        let mut costs = BestCost::new(&d, config());
+        for reading in readings {
+            let mut lattice = Lattice::new(config());
+            lattice.set_reading(&d, &reading);
+            let chars: Vec<char> = reading.chars().collect();
+            prop_assert_eq!(costs.of(&chars), lattice.best_path(&d).map(|(_, c)| c));
+        }
+    }
+}
