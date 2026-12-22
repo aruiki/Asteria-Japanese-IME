@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
 VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, left=0x25, end=0x23, convert=0x1C, ime_on=0x16,
-          ime_off=0x1A, kanji=0x19, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71)
+          ime_off=0x1A, kanji=0x19, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71, f5=0x74)
 
 
 def disposable():
@@ -498,6 +498,24 @@ def off_at_once(a):
     return word + "abc"
 
 
+def switched_off_at_once(a):
+    """確定してすぐ、Windows が日本語入力を直接切るキー(Alt+半角/全角)で切り、英字を打つ"""
+    ((keys, word),) = next_places(a, 1)
+    a.d.type(keys, gap=0.004)
+    for key in ("space", "enter", "kanji"):
+        a.d.press(key, gap=0)
+    a.d.type("abc", gap=0.03)
+    return word + "abc"
+
+
+def switched_off_while_typing(a):
+    """打っている途中で、同じキーで切り、英字を打つ"""
+    a.d.type("kana", gap=0.03)
+    a.d.press("kanji", gap=0)
+    a.d.type("abc", gap=0.03)
+    return "かなabc"
+
+
 def type_on_at_once(a):
     """Space のすぐ後に、Enter を押さず次の文字を打つ(変換を確定してから入る)"""
     want = ""
@@ -540,14 +558,14 @@ def cancel_at_once(a):
 
 def edit_after_commit(a):
     """確定してすぐ、左矢印 → 次の言葉(1 つ前に入る)"""
-    (keys1, first), (keys2, second) = next_places(a, 2)
-    a.d.type(keys1, gap=0.004)
+    ((keys, word),) = next_places(a, 1)
+    a.d.type(keys, gap=0.004)
     for key in ("space", "enter", "left"):
         a.d.press(key, gap=0)
-    a.d.type(keys2, gap=0.004)
-    for key in ("space", "enter"):
-        a.d.press(key, gap=0)
-    return first[:-1] + second + first[-1]
+    # 地名の間に別の地名を入れると、前後の文に引かれて変換の結果が変わる。見たいのは順番なので、変換しない。
+    a.d.type("kana", gap=0.004)
+    a.d.press("enter", gap=0)
+    return word[:-1] + "かな" + word[-1]
 
 
 def fast_typing(a):
@@ -780,10 +798,11 @@ def server_restart(a):
             return want
 
 
-CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, type_on_at_once, space_twice,
-         cancel_at_once, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
-         click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
-         click_back, mode_per_app]
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
+         switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
+         backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
+         toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction, click_back,
+         mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
 
@@ -937,10 +956,11 @@ def explorer_rename(desk, out):
             for old in folder.iterdir():
                 old.rmdir()
             target.mkdir()
-            time.sleep(1.5)
+            time.sleep(0.5)
             desk.u.SetForegroundWindow(hwnd)
             left, top, right, bottom = desk.rect(hwnd)
             desk.click(right - 60, bottom - 60)
+            desk.press("f5", gap=1.5)  # 表示が古いと、消したフォルダの名前を変えようとする
             desk.press("a", "ctrl", gap=0.3)
             desk.press("f2", gap=0.6)
             desk.press("ime_on", gap=0.4)
