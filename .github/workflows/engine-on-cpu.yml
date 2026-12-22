@@ -17,10 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: fast, ref: refactor/engine-structure, args: '' }
-          - { name: human, ref: refactor/engine-structure, args: '--gap 100 --pause 120' }
-          - { name: budget, ref: refactor/engine-structure, args: '--env KOTORI_LM_BUDGET=1500' }
-          - { name: threads4, ref: refactor/engine-structure, args: '--env MITSUME_GGML_THREADS=4' }
+          - { name: m1, ref: refactor/engine-structure, order: 'now b1500 f80 f20 f80t4' }
+          - { name: m2, ref: refactor/engine-structure, order: 'f80t4 f20 f80 b1500 now' }
     env:
       KOTORI_DISPOSABLE_RUNNER: github-hosted
       RUN_ID: '50995979232'
@@ -65,12 +63,16 @@ jobs:
         shell: pwsh
         env:
           PYTHONUTF8: '1'
-          ARGS: ${{ matrix.args }}
+          ORDER: ${{ matrix.order }}
         run: |
           $extra = @(); if ($env:ENGINE) { $extra = $env:ENGINE.Split(' ', 2) }
-          if ($env:ARGS) { $extra += $env:ARGS.Split(' ') }
+          $b = 'KOTORI_LM_BUDGET=1500'
+          $v = @{ now = 'now:'; b1500 = "b1500:$b"; f80 = "f80:$b,KOTORI_LM_LIVE_FIRST=80"; f20 = "f20:$b,KOTORI_LM_LIVE_FIRST=20"
+                  f80t4 = "f80t4:$b,KOTORI_LM_LIVE_FIRST=80,MITSUME_GGML_THREADS=4" }
+          foreach ($n in $env:ORDER.Split(' ')) { $extra += '--variant', $v[$n] }
           python -u mozc/tools/cpu_engine_bench.py --msi installer/Asteria64.msi --mitsume installer/AsteriaMitsume64.msi --out bench `
-            --sets eval/data/ajimee-bench.json eval/sets/asteria-daily.json eval/sets/asteria-sonnet-choice-20261027.json --each 60 @extra
+            --sets eval/data/ajimee-bench.json eval/sets/asteria-daily.json eval/sets/asteria-sonnet-choice-20261027.json `
+            --each 20 --gap 100 --pause 120 @extra
       - uses: actions/upload-artifact@v4
         if: always()
         with:

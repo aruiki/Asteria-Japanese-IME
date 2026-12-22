@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--gap", type=int, default=35, help="キーの間隔(ms)")
     ap.add_argument("--pause", type=int, default=0, help="打ち終えてから Space までの間(ms)")
     ap.add_argument("--env", action="append", default=[], help="変換サーバーに渡す環境変数(名前=値)")
+    ap.add_argument("--variant", action="append", default=[], help="同じ機械で続けて測る設定(名前:環境変数=値,…)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not am.disposable():
@@ -64,21 +65,31 @@ def main():
             asked[key] = it["expected_output"]
             lines.append(f"{key}\t{romaji}\t{args.gap}\t{args.pause}\t150")
     (out / "in.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    started = time.monotonic()
-    subprocess.run([str(probe), am.CLSID, am.PROFILE, str(out / "in.tsv"), str(out / "out.tsv")], timeout=3000, check=True)
-    error = Path(str(out / "out.tsv") + ".error.txt")
-    if error.is_file():
-        raise SystemExit(error.read_text(encoding="utf-8"))
-    with open(out / "out.tsv", encoding="utf-8", newline="") as f:
-        rows = [dict(r, expected=asked[r["id"]], ok=r["shown"] in asked[r["id"]]) for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
-                if r["id"] in asked]
     logs = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Asteria"
-    for f in logs.glob("*.txt") if logs.is_dir() else []:
-        shutil.copyfile(f, out / f"log-{f.name}")
-    waits = sorted(float(r["settled_ms"]) for r in rows if float(r["settled_ms"]) >= 0)
-    print(f"{len(rows)} 問、正解 {sum(r['ok'] for r in rows)}、待ち 中央 {waits[len(waits) // 2]:.0f} ms・95% {waits[int(len(waits) * .95)]:.0f} ms"
-          f"({time.monotonic() - started:.0f} 秒)")
-    (out / "bench.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    for variant in args.variant or ["bench:"]:
+        name, _, env = variant.partition(":")
+        env = dict(e.split("=", 1) for e in env.split(",") if e)
+        # 前の設定のサーバーを止める。次のサーバーは、入力する窓から起動されて環境変数を引き継ぐ。
+        subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+        time.sleep(1)
+        for f in logs.glob("engine-trace.txt"):
+            f.unlink()
+        started = time.monotonic()
+        subprocess.run([str(probe), am.CLSID, am.PROFILE, str(out / "in.tsv"), str(out / f"{name}.tsv")],
+                       timeout=3000, check=True, env=dict(os.environ, **env))
+        error = out / f"{name}.tsv.error.txt"
+        if error.is_file():
+            raise SystemExit(error.read_text(encoding="utf-8"))
+        with open(out / f"{name}.tsv", encoding="utf-8", newline="") as f:
+            rows = [dict(r, expected=asked[r["id"]], ok=r["shown"] in asked[r["id"]])
+                    for r in csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE) if r["id"] in asked]
+        for f in logs.glob("*.txt") if logs.is_dir() else []:
+            shutil.copyfile(f, out / f"{name}-log-{f.name}")
+        waits = sorted(float(r["settled_ms"]) for r in rows if float(r["settled_ms"]) >= 0)
+        print(f"{name}: {len(rows)} 問、正解 {sum(r['ok'] for r in rows)}、待ち 中央 {waits[len(waits) // 2]:.0f} ms・"
+              f"95% {waits[int(len(waits) * .95)]:.0f} ms・1 秒以上 {sum(w >= 1000 for w in waits)}"
+              f"({time.monotonic() - started:.0f} 秒)", flush=True)
+        (out / f"{name}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
