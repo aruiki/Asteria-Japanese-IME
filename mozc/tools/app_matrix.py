@@ -1021,6 +1021,11 @@ def prepare(msi, out, replace=None):
         run(["msiexec", "/i", str(msi), "/qn", "/norestart", "/L*v", str(out / "install.log")], ok=(0, 3010), timeout=900)
     if replace:
         # 試す部品に差し替える。使用中の DLL は上書きできないので、名前を変えてから置く。
+        # 変換サーバーのファイルは、起動を速くするサービスが開いたままにしている。先に止める。
+        stop = run(["powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Service | Where-Object PathName -like '*Asteria*' | ForEach-Object {"
+                    "'止めた: ' + $_.Name; Stop-Service -Name $_.Name -Force }"])
+        print(stop.strip() or "止めるサービスはなかった", flush=True)
         for f in replace.iterdir():
             old = Path(r"C:\Program Files (x86)\Asteria") / f.name
             need(old.is_file(), f"差し替える先がない: {old}")
