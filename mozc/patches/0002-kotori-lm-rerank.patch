@@ -41215,10 +41215,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..88474df33
+index 000000000..4c1cd83df
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6397 @@
+@@ -0,0 +1,6421 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -43286,13 +43286,17 @@ index 000000000..88474df33
 +  } else if (!runtime) {
 +    line("state", "error");
 +    line("message", "llama.dll");
-+  } else if (scorer_ == nullptr) {
++  } else if (const bool engine = EngineServes(); scorer_ == nullptr && !engine) {
 +    line("state", "error");
 +    line("message", base(loaded_path_));
 +  } else {
 +    // Asteria: エンジンが GPU で受け持つときは、エンジンが LLM を持つ(C++ の LLM は読まない)。
-+    const bool engine_llm = !gpu.empty() && EngineServes() && EngineGpu() > 0;
++    const bool engine_llm = engine && !gpu.empty() && EngineGpu() > 0;
 +    line("state", llm_ != nullptr || engine_llm ? "llm" : "zenz");
++    // エンジンが受け持つ間は、C++ の生成の AI を読んでいなくても、エンジンが使う AI の名前を出す。
++    if (scorer_ == nullptr) {
++      line("zenz", engine_llm ? QualityOf(config::Config::KOTORI_LM_STANDARD).model : "mitsume");
++    }
 +  }
 +  line("device", gpu.empty() ? "CPU" : gpu);
 +  if (scorer_ != nullptr) line("zenz", base(loaded_path_));
@@ -43401,6 +43405,7 @@ index 000000000..88474df33
 +}
 +
 +bool LmRewriter::ResetModels() const {
++  own_generator_wanted_ = false;
 +  const bool any = scorer_ != nullptr || llm_ != nullptr || extra_ != nullptr ||
 +                   long_scorer_ != nullptr || judge_ != nullptr;
 +  if (!any) return false;
@@ -43552,6 +43557,7 @@ index 000000000..88474df33
 +  }
 +  // まだ読み込んでいなければ、裏のスレッドに頼んで今回は AI なしにする(待たない)。
 +  if (!may_load && !(loaded_ && loaded_path_ == path)) {
++    own_generator_wanted_ = true;
 +    RequestLoad(config);
 +    return nullptr;
 +  }
@@ -46669,9 +46675,13 @@ index 000000000..88474df33
 +          size_t k = 0, llm_top = 0;
 +          int beams = 0;
 +          ZenzScorer* llm = nullptr;
-+          PrepareFor(config, &k, &llm, &beams, &llm_top, false, true);
-+          // GPU のない PC では、長い読みに使う zenz も読み込んでおく(docs/adr/0035)。
-+          PrepareFor(config, &k, &llm, &beams, &llm_top, false, true, SIZE_MAX);
++          // Asteria: エンジンが変換を受け持つなら、頼まれるまで C++ の生成の AI を読まない(同じ genmai と zenz、
++          // 合わせて約 430 MB を 2 つ載せていた。カード 102)。エンジンが失敗したときは、次の変換が頼む。
++          if (!EngineServes() || own_generator_wanted_.load()) {
++            PrepareFor(config, &k, &llm, &beams, &llm_top, false, true);
++            // GPU のない PC では、長い読みに使う zenz も読み込んでおく(docs/adr/0035)。
++            PrepareFor(config, &k, &llm, &beams, &llm_top, false, true, SIZE_MAX);
++          }
 +          // 入力中の AI 予測を使うなら、予測の LLM も読み込んでおく。
 +          if (predict_ && config.kotori_lm_predict()) {
 +            PrepareFor(config, &k, &llm, &beams, &llm_top, true, true);
@@ -46948,13 +46958,27 @@ index 000000000..88474df33
 +  size_t k = 0;
 +  int beams = 0;
 +  ZenzScorer* llm = nullptr;
-+  ZenzScorer* scorer = Prepare(request, &k, &llm, &beams);
-+  if (scorer == nullptr) return false;
 +  // 文全体で選んだ文が今の区切りに合えば、それを先頭に置く。
 +  bool changed = false;
-+  const bool matched =
-+      sentence_ &&
-+      ApplyBest(request, segments, HistoryContext(request, *segments), &changed);
++  bool matched = false;
++  // Asteria: エンジンが選んだ文を当てはめるのに、C++ の AI は要らない(読んでいなくても当てはめる)。C++ の AI を
++  // 使うのは、区切りが変わってエンジンの文が合わなくなり、文節ごとに見直すときだけ。
++  const bool engine = sentence_ && EngineServes();
++  if (engine) {
++    // GPU の設定の変更は、今までどおり変換のたびに見る(PrepareFor がしていた)。
++    LlamaAllowIntegratedGpu(request.config().asteria_use_integrated_gpu());
++    ApplyDeviceMode(request.config());
++    matched = ApplyBest(request, segments, HistoryContext(request, *segments), &changed);
++    if (matched && !post_segment_) return changed;
++    if (!matched && !segments->resized()) return changed;
++    if (!HasGpu() || segments->conversion_segments_size() > kMaxSegmentsToRescore) return changed;
++  }
++  ZenzScorer* scorer = Prepare(request, &k, &llm, &beams);
++  if (scorer == nullptr) return changed;
++  if (!engine) {
++    matched = sentence_ &&
++              ApplyBest(request, segments, HistoryContext(request, *segments), &changed);
++  }
 +  if (matched && !post_segment_) return changed;
 +  // 文節が多いと、文節ごとの採点(文節ごとに 1 回)で数秒かかる。文全体の選択だけにする。
 +  if (segments->conversion_segments_size() > kMaxSegmentsToRescore) return changed;
@@ -47618,10 +47642,10 @@ index 000000000..88474df33
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..fcbe7948e
+index 000000000..c19bfe42a
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,796 @@
+@@ -0,0 +1,799 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -48257,6 +48281,9 @@ index 000000000..fcbe7948e
 +  mutable std::optional<config::Config> load_job_;
 +  // 裏のスレッドがモデルを読み込んでいる間 true。
 +  mutable std::atomic<bool> loading_{false};
++  // Asteria: エンジンが変換を受け持っていても、C++ の生成の AI も要る(区切りを変えた後の並べ直しなどで頼まれた)。
++  // 頼まれるまでは読まない。エンジンが同じモデルを自分で持っているので、GPU に 2 つ載せないため(カード 102)。
++  mutable std::atomic<bool> own_generator_wanted_{false};
 +  // 要求の中で読み込む(KOTORI_LM_PRELOAD=0。評価用)。
 +  bool sync_load_ = false;
 +  // Kotori: DLL/backend初期化はワーカーで行う。未判定はAIなしで返し、
