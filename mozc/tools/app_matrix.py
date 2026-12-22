@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
 VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, end=0x23, convert=0x1C, ime_on=0x16,
-          ime_off=0x1A, kanji=0x19, ctrl=0x11, a=0x41)
+          ime_off=0x1A, kanji=0x19, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71)
 
 
 def disposable():
@@ -36,6 +36,10 @@ def disposable():
 
 class Failed(Exception):
     pass
+
+
+class Skipped(Exception):
+    """このアプリでは試せない操作。"""
 
 
 def need(ok, message):
@@ -155,6 +159,7 @@ class Desk:
 
 class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
+    skip = ()  # このアプリでは意味のない操作
 
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
@@ -166,6 +171,26 @@ class App:
 
     def text(self):
         raise NotImplementedError
+
+    def composing(self):
+        """まだ確定していない文字があるか。分からないアプリでは False。"""
+        return False
+
+    def ime(self, on):
+        self.d.press("ime_on" if on else "ime_off", gap=0.4)
+
+    def flush(self):
+        """中身を外から読めるようにする(コンソールは Enter で行を渡すまで読めない)。"""
+
+    def settled(self, seconds=0.6):
+        """文字が seconds 秒変わらなくなってから読む。"""
+        last, since = self.text(), time.monotonic()
+        end = since + 6
+        while time.monotonic() < end and (time.monotonic() - since < seconds or self.composing()):
+            time.sleep(0.05)
+            if self.text() != last:
+                last, since = self.text(), time.monotonic()
+        return last
 
     def start(self):
         self.launch()
@@ -224,13 +249,65 @@ class Host(App):
         return self.d.text(self.hwnd).partition("|")[2].replace("\r\n", "\n")
 
 
+class Wpf(Host):
+    def ime(self, on):
+        # WPF は VK_IME_ON・VK_IME_OFF を知らず、IME に渡さない。日本語キーボードのキーで切り替える。
+        self.d.press("hiragana" if on else "kanji", gap=0.4)
+
+
+class Console(App):
+    """コマンドの窓。1 行ずつ読むプログラムを動かし、受け取った行を見る。"""
+    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app")
+
+    def launch(self):
+        self.file = Path(tempfile.mkdtemp()) / "lines.txt"
+        self.file.write_text("", encoding="utf-8")
+        self.base = 0
+        self.proc = subprocess.Popen(["conhost.exe", str(self.out / "ConsoleHost.exe"), "console", self.marker, str(self.file)])
+
+    def flush(self):
+        self.d.press("enter", gap=0.3)
+
+    def text(self):
+        return self.file.read_text(encoding="utf-8").replace("\n", "")[self.base:]
+
+    def clear(self):
+        for _ in range(3):
+            self.d.press("esc")
+        self.flush()
+        self.base += len(self.text())
+
+
+class VSCode(App):
+    """VS Code。すぐに保存する設定にして、ファイルの中身を見る。"""
+
+    def launch(self):
+        exe = os.environ.get("VSCODE_EXE", "")
+        need(Path(exe).is_file(), "VS Code がない(VSCODE_EXE)")
+        home = Path(tempfile.mkdtemp())
+        (home / "User").mkdir()
+        (home / "User" / "settings.json").write_text(json.dumps({
+            "files.autoSave": "afterDelay", "files.autoSaveDelay": 50, "workbench.startupEditor": "none", "update.mode": "none",
+            "telemetry.telemetryLevel": "off", "editor.quickSuggestions": False, "editor.wordBasedSuggestions": "off",
+            "editor.minimap.enabled": False, "security.workspace.trust.enabled": False, "chat.disableAIFeatures": True,
+            "workbench.secondarySideBar.defaultVisibility": "hidden", "extensions.ignoreRecommendations": True}), encoding="utf-8")
+        self.file = home / f"{self.marker}.txt"
+        self.file.write_text("", encoding="utf-8")
+        self.proc = subprocess.Popen([exe, "--user-data-dir", str(home), "--extensions-dir", str(home / "ext"), "--skip-welcome",
+                                      "--skip-release-notes", "--disable-gpu", "-n", str(self.file)])
+
+    def text(self):
+        return self.file.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
 PAGE = """<!doctype html><meta charset=utf-8><title>MARKER</title>
 <style>body{margin:0}.f{box-sizing:border-box;width:100vw;height:100vh;font:24px sans-serif;border:0;outline:0}</style>
 FIELD<script>
-const f=document.querySelector('.f');let seq=0,log=[];f.focus();
+const f=document.querySelector('.f');let seq=0,log=[],composing=false;f.focus();
 const value=()=>f.value!==undefined?f.value:f.innerText.replace(/\\n$/,'').replace(/\\u00a0/g,' ');
-function send(){fetch('/state',{method:'POST',body:JSON.stringify({seq:++seq,value:value(),log:log.slice(-60)})}).catch(()=>{})}
-for(const n of ['compositionstart','compositionupdate','compositionend','input'])f.addEventListener(n,e=>{
+function send(){fetch('/state',{method:'POST',body:JSON.stringify({seq:++seq,value:value(),composing,log:log.slice(-60)})}).catch(()=>{})}
+for(const n of ['compositionstart','compositionupdate','compositionend','input','click','dblclick'])f.addEventListener(n,e=>{
+ if(e.type=='compositionstart')composing=true;if(e.type=='compositionend')composing=false;
  log.push([e.type,e.data,e.inputType,value()]);send()});
 send();
 </script>"""
@@ -275,6 +352,9 @@ class Web(App):
     def text(self):
         return self.state["value"]
 
+    def composing(self):
+        return self.state.get("composing", False)
+
     def close(self):
         super().close()
         if self.proc:
@@ -298,6 +378,11 @@ class Firefox(Web):
     paths = [r"C:\Program Files\Mozilla Firefox\firefox.exe"]
 
     def options(self, profile):
+        # 初回の案内(利用規約)が入力欄を隠すので、試験用のプロファイルでは出さない。
+        prefs = {"browser.aboutwelcome.enabled": False, "browser.preonboarding.enabled": False,
+                 "termsofuse.bypassNotification": True, "browser.shell.checkDefaultBrowser": False,
+                 "datareporting.policy.dataSubmissionPolicyBypassNotification": True}
+        (Path(profile) / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
         return ["-no-remote", "-profile", profile]
 
 
@@ -361,10 +446,10 @@ def cancel(a):
 def one_word(a):
     """「はし」の候補が 1 つだけ入っているか。二重に入れば、同じ文字の繰り返しか、長すぎる文字になる。"""
     wait(lambda: a.text().strip(), 4)
-    time.sleep(0.4)
-    t = a.text().rstrip("\n")
-    need(0 < len(t) <= 3 and t[: len(t) // 2] * 2 != t, f"1 語だけ入るはず: {a.text()!r}")
-    return a.text()
+    got = a.settled()
+    t = got.rstrip("\n")
+    need(0 < len(t) <= 3 and t[: len(t) // 2] * 2 != t, f"1 語だけ入るはず: {got!r}")
+    return got
 
 
 def pick_with_keys(a):
@@ -374,6 +459,7 @@ def pick_with_keys(a):
     a.d.press("down", gap=0.3)
     a.d.press("down", gap=0.3)
     a.d.press("enter")
+    a.flush()
     return one_word(a)
 
 
@@ -421,9 +507,9 @@ def click_while_typing(a):
 
 def latin_and_back(a):
     """日本語入力を切って英字を打ち、戻す"""
-    a.d.press("ime_off", gap=0.4)
+    a.ime(False)
     a.d.type("abc")
-    a.d.press("ime_on", gap=0.4)
+    a.ime(True)
     a.d.type("kana")
     a.d.press("enter")
     return "abcかな"
@@ -467,14 +553,14 @@ def long_sentence(a):
     a.d.press("space", gap=2.0)
     a.d.press("enter")
     wait(lambda: a.text().endswith("。"), 6)
-    t = a.text()
+    t = a.settled()
     need(t.count("。") == 1 and 15 <= len(t) <= 32 and t.count("会議") == 1, f"1 回だけ入るはず: {t!r}")
     return t
 
 
 def mode_per_app(a):
     """このアプリで切っても別のアプリはオンのまま、戻っても切れたまま"""
-    a.d.press("ime_off", gap=0.4)
+    a.ime(False)
     a.d.type("abc")
     a.other.focus()
     a.d.type("kana")
@@ -487,16 +573,74 @@ def mode_per_app(a):
     a.d.type("xyz")
     wait(lambda: a.text() == "abcxyz", 3)
     got = a.text()
-    a.d.press("ime_on", gap=0.4)
+    a.ime(True)
     need(other == "かな", f"別のアプリの入力モードまで変わった: {other!r}")
     need(got == "abcxyz", f"戻ったら入力モードが変わっていた: {got!r}")
     return "abcxyz"
 
 
+def katakana_key(a):
+    """F7 でカタカナにして確定"""
+    a.d.type("asuteria")
+    a.d.press("f7", gap=0.3)
+    a.d.press("enter")
+    return "アステリア"
+
+
+def tab_prediction(a):
+    """入力中の候補を Tab で選び、見えていた文字がそのまま入る(#309)"""
+    a.d.type("arigatougo")
+    need(wait(a.d.candidates, 5), "入力中の候補の窓が出ない")
+    time.sleep(0.5)
+    a.d.press("tab", gap=0.6)
+    seen = a.text()  # ブラウザーでは、確定前の文字も読める
+    a.d.press("enter")
+    got = a.settled()
+    need(got.startswith(("ありがとう", "有難う", "有り難う")) and got.count("ご") <= 1 and len(got) <= 16, f"候補が 1 つだけ入るはず: {got!r}")
+    need(not isinstance(a, Web) or got == seen, f"見えていた {seen!r} と違うものが入った: {got!r}")
+    return got
+
+
+def click_back(a):
+    """別の窓から戻るときの 1 回のクリックが、ダブルクリックにならない(#308)"""
+    if not isinstance(a, Web):
+        raise Skipped
+    a.d.type("nihonngo")
+    a.d.press("enter")
+    a.settled()
+    for _ in range(3):
+        a.other.focus()
+        time.sleep(0.8)
+        before = len([e for e in a.state["log"] if e[0] == "click"])
+        a.d.click(*a.spot())
+        time.sleep(0.6)
+        events = [e[0] for e in a.state["log"]]
+        need("dblclick" not in events, "1 回のクリックがダブルクリックになった")
+        need(events.count("click") == before + 1, f"クリックの数が違う: {events.count('click') - before}")
+    return "にほんご"
+
+
+def server_restart(a):
+    """打っている途中で変換サーバーが落ちても、10 秒以内にまた変換できる"""
+    a.d.type("nihon")
+    subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+    time.sleep(0.3)
+    a.d.type("ngo")
+    end = time.monotonic() + 10
+    while True:
+        a.clear()
+        a.ime(True)
+        want = convert(a)
+        a.flush()
+        if a.settled() == want or time.monotonic() > end:
+            return want
+
+
 CASES = [convert, at_once, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
-         click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, mode_per_app]
-APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Host, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
-            firefox=Firefox)
+         click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
+         click_back, mode_per_app]
+APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
+            firefox=Firefox, vscode=VSCode, console=Console)
 
 
 # --- 動かす -----------------------------------------------------------------------------------
@@ -527,10 +671,11 @@ def ime_ready(a):
     """日本語入力をオンにし、サーバーが立ち上がって「かな」が入るまで待つ。"""
     seen = None
     for _ in range(12):
-        a.d.press("ime_on", gap=0.4)
+        a.ime(True)
         a.d.type("kana")
         a.d.press("enter", gap=0.6)
-        seen = a.text()
+        a.flush()
+        seen = a.settled(0.3)
         a.clear()
         if seen == "かな":
             return
@@ -549,12 +694,16 @@ def run_case(a, case, folder):
                 a.other.clear()
             a.focus()
             a.clear()
-            a.d.press("ime_on", gap=0.2)
+            a.ime(True)
             want = case(a)
-            wait(lambda: a.text() == want, 5)
+            a.flush()
+            wait(lambda: a.text() == want and not a.composing(), 5)
             time.sleep(0.3)  # 遅れて増えないか
             need(a.text() == want, f"期待 {want!r} / 実際 {a.text()!r}")
+            need(not a.composing(), "確定していない")
             row["attempts"].append({"ok": True})
+        except Skipped:
+            return None
         except Failed as e:
             shot(folder / f"{a.name}-{case.__name__}-{attempt}.png")
             row["attempts"].append({"ok": False, "error": str(e), "log": getattr(a, "state", {}).get("log")})
@@ -577,13 +726,17 @@ def run_app(name, desk, out, cases):
             ime_ready(x)
         result["tip_loaded"] = str(desk.pid(a.hwnd)) in [r[1] for r in tasklist("/M", "mozc_tip64*")]
         before = asteria_pids()
-        for case in cases:
+        for case in [c for c in cases if c.__name__ not in a.skip]:
             row = run_case(a, case, out)
+            if row is None:
+                continue
             result["cases"].append(row)
             errors = [t["error"] for t in row["attempts"] if not t["ok"]]
             print(f"  {name:14}{row['case']:20}{row['result']:6}{errors[0] if errors else ''}", flush=True)
         after = asteria_pids()
         result["restarted"] = sorted(k for k in before if after.get(k) != before[k])
+        result["cases"].append(run_case(a, server_restart, out))
+        print(f"  {name:14}{'server_restart':20}{result['cases'][-1]['result']}", flush=True)
     except Failed as e:
         shot(out / f"{name}-start.png")
         result["error"] = str(e)
@@ -602,13 +755,13 @@ def excel_like(out):
         subprocess.run([str(out / "ExcelLikeProbe.exe"), CLSID, PROFILE, kind, str(path)], timeout=120)
         need(path.is_file(), f"表の結果がない: {kind}")
         toggled, bad = 0, []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line, cell in zip(path.read_text(encoding="utf-8").splitlines(), "10100123223455545", strict=True):
             what, state = line[:28].strip(), dict(x.split("=", 1) for x in line[28:].split("|")[0].split())
             want = state["rule"] != "0"
             if what.startswith("press"):  # 半角/全角キー。1 回目でオフ、2 回目で元に戻る
                 toggled += 1
                 want = want != bool(toggled % 2)
-            if (state["open"] == "1") != want:
+            if (state["open"] == "1") != want or state["cell"] != cell:
                 bad.append(line.split("|")[0].strip())
         rows.append({"case": f"excel_{kind}", "about": "セルごとの入力モードの決まり", "result": "fail" if bad else "ok",
                      "attempts": [{"ok": not bad, "error": " / ".join(bad)}]})
@@ -616,16 +769,64 @@ def excel_like(out):
     return {"app": "excel_like", "cases": rows}
 
 
+def explorer_rename(desk, out):
+    """エクスプローラーで名前を変える。Enter 1 回目で文字、2 回目で名前が決まる。"""
+    rows = []
+    folder = Path(tempfile.mkdtemp()) / f"asteria-rename-{os.getpid()}"
+    folder.mkdir()
+    subprocess.run(["explorer.exe", str(folder)])
+    hwnd = wait(lambda: next((h for h in desk.windows() if desk.cls(h) == "CabinetWClass" and folder.name in desk.text(h)), None), 30, 0.2)
+    need(hwnd, "エクスプローラーの窓が出ない")
+    desk.u.MoveWindow(hwnd, 0, 0, 900, 500, True)
+    for name, keys, want in (("rename_convert", "nihonngo", "日本語"), ("rename_fast", "toukyou", "東京"), ("rename_cancel", "nihonngo", "a")):
+        got = []
+        for attempt in range(3):
+            target = folder / "a"
+            for old in folder.iterdir():
+                old.rmdir()
+            target.mkdir()
+            time.sleep(1.5)
+            desk.u.SetForegroundWindow(hwnd)
+            left, top, right, bottom = desk.rect(hwnd)
+            desk.click(right - 60, bottom - 60)
+            desk.press("a", "ctrl", gap=0.3)
+            desk.press("f2", gap=0.6)
+            desk.press("ime_on", gap=0.4)
+            fast = name == "rename_fast"
+            desk.type(keys, gap=0.004 if fast else 0.015)
+            desk.press("space", gap=0 if fast else 0.6)
+            for _ in range(4 if name == "rename_cancel" else 0):
+                desk.press("esc")
+            if name != "rename_cancel":
+                desk.press("enter", gap=0 if fast else 0.3)
+                desk.press("enter")
+            wait(lambda: [p.name for p in folder.iterdir()] == [want], 4)
+            got.append([p.name for p in folder.iterdir()])
+            if got[-1] != [want]:
+                shot(out / f"{name}-{attempt}.png")
+            elif attempt == 0:
+                break
+        good = sum(g == [want] for g in got)
+        rows.append({"case": name, "about": "ファイル名の変更", "result": "ok" if good == len(got) else "flaky" if good else "fail",
+                     "attempts": [{"ok": g == [want], "error": f"期待 {want!r} / 実際 {g}"} for g in got]})
+        print(f"  {'explorer':14}{name:20}{rows[-1]['result']:6}{got}", flush=True)
+    desk.u.PostMessageW(hwnd, 0x10, 0, 0)
+    return {"app": "explorer", "cases": rows}
+
+
+SPECIAL = ("excel_like", "explorer")
+
+
 def report(results):
     mark = {"ok": "○", "flaky": "△", "fail": "×"}
-    apps = [r for r in results if r["app"] != "excel_like"]
+    apps = [r for r in results if r["app"] not in SPECIAL]
     lines = ["# アプリの表", "", "○ 通った、△ たまに外れる、× いつも外れる、空欄 試していない", ""]
     if apps:
         lines += ["| 操作 | " + " | ".join(r["app"] for r in apps) + " |", "| --- |" + " --- |" * len(apps)]
-        for c in CASES:
+        for c in [*CASES, server_restart]:
             cells = [next((mark[x["result"]] for x in r["cases"] if x["case"] == c.__name__), "") for r in apps]
             lines.append(f"| {c.__doc__}({c.__name__}) | " + " | ".join(cells) + " |")
-    lines += [f"| {c['case']} | {mark[c['result']]} |" for r in results if r not in apps for c in r["cases"]]
+    lines += [f"\n- {r['app']}: " + "、".join(f"{c['case']} {mark[c['result']]}" for c in r["cases"]) for r in results if r not in apps]
     lines += ["", "## 外れ", ""]
     for r in results:
         if r.get("error"):
@@ -648,6 +849,8 @@ def prepare(msi, out):
     csc = [str(net / "csc.exe"), "/nologo", "/platform:x64", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll"]
     wpf = [f"/r:{net / 'WPF' / n}" for n in ("PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll")]
     run([*csc, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'AppHosts.exe'}", str(bench / "AppHosts.cs")])
+    console = [x if x != "/target:winexe" else "/target:exe" for x in csc]
+    run([*console, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'ConsoleHost.exe'}", str(bench / "AppHosts.cs")])
     run([*csc, f"/out:{out / 'ExcelLikeProbe.exe'}", str(bench / "ExcelLikeProbe.cs")])
     if msi:
         print(f"導入: {msi}", flush=True)
@@ -663,7 +866,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--msi", type=Path, help="入れてから試す。付けなければ、入っているものを試す")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--apps", default=",".join(APPS) + ",excel_like")
+    ap.add_argument("--apps", default=",".join([*APPS, *SPECIAL]))
     ap.add_argument("--cases", default=",".join(c.__name__ for c in CASES))
     args = ap.parse_args()
     if not disposable():
@@ -678,7 +881,12 @@ def main():
     results = []
     for name in args.apps.split(","):
         started = time.monotonic()
-        results.append(excel_like(out) if name == "excel_like" else run_app(name, desk, out, cases))
+        try:
+            results.append(excel_like(out) if name == "excel_like" else explorer_rename(desk, out) if name == "explorer"
+                           else run_app(name, desk, out, cases))
+        except Failed as e:
+            shot(out / f"{name}-start.png")
+            results.append({"app": name, "cases": [], "error": str(e)})
         results[-1]["seconds"] = round(time.monotonic() - started)
         (out / "apps.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "apps.md").write_text(report(results), encoding="utf-8")

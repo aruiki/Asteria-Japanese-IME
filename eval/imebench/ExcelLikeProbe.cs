@@ -71,6 +71,9 @@ static class N {
     a[0].type = 1; a[0].ki.scan = scan; a[0].ki.flags = 8; a[1].type = 1; a[1].ki.scan = scan; a[1].ki.flags = 8 | 2;
     SendInput(2, a, Marshal.SizeOf(typeof(INPUT)));
   }
+  [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint type);
+  // 半角/全角キー。英語配列では同じ場所が「`」なので、IME の切り替えのキー(VK_KANJI)を直接送る。
+  public static void ToggleKey() { if (MapVirtualKeyW(0x29, 1) == 0xC0) Key(0x19); else ScanKey(0x29); }
   public static void Key(ushort vk) {
     var a = new INPUT[2];
     a[0].type = 1; a[0].ki.vk = vk; a[1].type = 1; a[1].ki.vk = vk; a[1].ki.flags = 2;
@@ -229,8 +232,8 @@ static class P {
         Step(r, "Enter -> D(hiragana)", () => N.Key(0x0D));
         Step(r, "Right -> E(off)", () => N.Key(0x27));
         Step(r, "Right -> F(on)", () => N.Key(0x27));
-        Step(r, "press hankaku/zenkaku", () => N.ScanKey(0x29));
-        Step(r, "press hankaku/zenkaku", () => N.ScanKey(0x29));
+        Step(r, "press hankaku/zenkaku", () => N.ToggleKey());
+        Step(r, "press hankaku/zenkaku", () => N.ToggleKey());
         Step(r, "Left -> E(off)", () => N.Key(0x25));
         Step(r, "Right -> F(on)", () => N.Key(0x27));
         File.WriteAllText(a[3], r.ToString());

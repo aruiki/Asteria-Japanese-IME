@@ -1,6 +1,7 @@
 // アプリの表(mozc/tools/app_matrix.py)で使う、入力先の窓。ブラウザーやメモ帳のほかに、よくある作りの入力欄を並べる。
 //   AppHosts.exe activate                     Asteria をこのセッションの入力方式にする
 //   AppHosts.exe wpf|edit|richedit <目印>      入力欄が 1 つの窓。中身を窓の題「<目印>|<文字>」に出す(外から読むため)
+//   AppHosts.exe console <目印> <出力.txt>     1 行ずつ読み、受け取った行を <出力.txt> に足す(コンソール用に作った exe で使う)
 // 使い捨ての Windows(GitHub Actions・Windows Sandbox)でだけ使う。
 using System;
 using System.Runtime.InteropServices;
@@ -42,6 +43,14 @@ static class AppHosts {
     System.Windows.Forms.Application.Run(form);
   }
 
+  static void Lines(string marker, string path) {
+    Console.InputEncoding = System.Text.Encoding.Unicode;
+    Console.Title = marker;
+    string line;
+    while ((line = Console.ReadLine()) != null)
+      System.IO.File.AppendAllText(path, line + "\n", new System.Text.UTF8Encoding(false));
+  }
+
   [STAThread] static int Main(string[] a) {
     // app_matrix.py が、使い捨ての Windows だと確かめてから付ける。
     if (Environment.GetEnvironmentVariable("ASTERIA_DISPOSABLE_WINDOWS") != "1") return 2;
@@ -50,6 +59,7 @@ static class AppHosts {
       case "wpf": Wpf(a[1]); return 0;
       case "edit": Forms(a[1], new System.Windows.Forms.TextBox()); return 0;
       case "richedit": Forms(a[1], new System.Windows.Forms.RichTextBox()); return 0;
+      case "console": Lines(a[1], a[2]); return 0;
       default: return 2;
     }
   }
