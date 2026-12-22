@@ -1024,8 +1024,15 @@ def prepare(msi, out, replace=None):
         for f in replace.iterdir():
             old = Path(r"C:\Program Files (x86)\Asteria") / f.name
             need(old.is_file(), f"差し替える先がない: {old}")
-            subprocess.run(["taskkill", "/F", "/IM", f.name], capture_output=True)
-            old.rename(old.with_suffix(".old"))
+            for left in range(20, -1, -1):  # 止めた直後は、まだ使用中のことがある
+                subprocess.run(["taskkill", "/F", "/IM", f.name], capture_output=True)
+                try:
+                    old.rename(old.with_suffix(".old"))
+                    break
+                except PermissionError:
+                    if not left:
+                        raise
+                    time.sleep(0.5)
             shutil.copyfile(f, old)
             print(f"差し替えた: {f.name} {f.stat().st_size}", flush=True)
     # 新しく開くアプリの入力方式を Asteria にする(利用者が既定にしたのと同じ)。
