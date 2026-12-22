@@ -137,8 +137,8 @@ impl Mitsume {
         })
     }
 
-    /// 読み(ひらがな)と左の文脈から、良い順の文を返す。失敗したら空。
-    pub fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<String> {
+    /// 読み(ひらがな)と左の文脈から、良い順の文と点数を返す。失敗したら空。
+    pub fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
         let (Ok(ctx), Ok(reading)) = (CString::new(left_context), CString::new(reading_hira))
         else {
             return Vec::new();
@@ -156,8 +156,11 @@ impl Mitsume {
         let mut out = Vec::with_capacity(list.count);
         for i in 0..list.count {
             // SAFETY: items は count 個並んでいて、text は NUL で終わる UTF-8(mitsume の約束)。
-            let text = unsafe { CStr::from_ptr((*list.items.add(i)).text) };
-            out.push(text.to_string_lossy().into_owned());
+            let (text, score) = unsafe {
+                let item = &*list.items.add(i);
+                (CStr::from_ptr(item.text), item.score)
+            };
+            out.push((text.to_string_lossy().into_owned(), score));
         }
         // SAFETY: convert が埋めた list を 1 回だけ返す。
         unsafe { (self.free)(&mut list) };

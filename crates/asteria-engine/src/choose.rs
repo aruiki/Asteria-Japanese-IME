@@ -16,9 +16,12 @@ use asteria_lm::rerank::CancelToken;
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::TypoPlan;
 use crate::{
-    effort, hira_to_kata, knobs, review, AiOutcome, Choice, ChooseRequest, ChooseResult, Engine,
-    Source, TOP,
+    effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest, ChooseResult,
+    Engine, Source, TOP,
 };
+
+/// 短い読みで、辞書のコストを引くために集める文の数。
+const SHORT_COSTS: usize = 100;
 
 /// 要求を、段で使う形にしたもの。
 struct Input<'a> {
@@ -67,8 +70,9 @@ struct Pool {
     head: RankedSurfaces,
     /// 採点しない分。ラティスの順のまま、並べた文の後ろに付ける。
     tail: RankedSurfaces,
-    /// mitsume の 1 番目。
-    mitsume_top: Option<String>,
+    /// GPU のない PC で先頭に置く文(良い順)。ふつうは mitsume の 1 番目だけ。短い読みで選び直したとき([`short`])は、
+    /// 選んだ文と mitsume の 1 番目。
+    lead: Vec<String>,
 }
 
 impl Pool {
@@ -202,15 +206,25 @@ impl Engine {
         let n = if scored { TOP.max(*k) } else { TOP };
         // mitsume の変換は CPU で 10〜100 ms かかるので、ラティスを作る間に別のスレッドで回す。
         let hiragana = asteria_common::kana::kata_to_hira(&input.reading);
-        let (hyps, made) = std::thread::scope(|scope| {
+        let choose_short = !scored && input.len <= short::MAX_READING;
+        let (hyps, costs, made) = std::thread::scope(|scope| {
             let job = mitsume
                 .as_mut()
                 .map(|m| scope.spawn(|| m.convert(input.left(), &hiragana)));
             let mut lattice = Lattice::new(Config::default());
             lattice.set_reading(dict, &input.reading);
             let hyps = generate_multi_boundary_sentences(&lattice, dict, n);
+            // 選ぶときだけ使うコストの表。候補に出す文の並びは変えない。
+            let costs: RankedSurfaces = if choose_short && job.is_some() {
+                generate_multi_boundary_sentences(&lattice, dict, SHORT_COSTS)
+                    .iter()
+                    .map(|h| (h.surface(), h.cost))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let made = job.map(|j| j.join().unwrap_or_default());
-            (hyps, made.unwrap_or_default())
+            (hyps, costs, made.unwrap_or_default())
         });
 
         let mut pool = Pool::default();
@@ -230,14 +244,19 @@ impl Engine {
                 extras.push((surface, base_cost));
             }
         }
-        pool.mitsume_top = made.first().cloned().filter(|s| !s.is_empty());
-        // mitsume の 1 番目が辞書の文の下の方(AI が採点しない所)にあるときは、採点する所へ足す。
-        if let Some(top) = &pool.mitsume_top {
+        // 数(じゅうはち → 18)は、辞書のコストが当てにならないので選び直さない。
+        let number = made.first().is_some_and(|(top, _)| {
+            short::is_number(top, &hiragana)
+                && asteria_lattice::matches_reading(dict, &input.reading, top)
+        });
+        pool.lead = short::lead(&made, &lattice, if number { &[] } else { &costs });
+        // 先頭に置く文が辞書の文の下の方(AI が採点しない所)にあるときは、採点する所へ足す。
+        for top in &pool.lead {
             if lattice[head_len..].iter().any(|(s, _)| s == top) {
                 extras.push((top.clone(), base_cost));
             }
         }
-        for surface in made {
+        for (surface, _) in made {
             let segments = vec![(input.len, surface.clone())];
             if pool.add(&surface, segments, Source::Generated) {
                 extras.push((surface, base_cost));
@@ -261,15 +280,13 @@ impl Engine {
         cancel: &CancelToken,
     ) -> (RankedSurfaces, AiOutcome, Option<TypoPlan>) {
         let head = std::mem::take(&mut pool.head);
-        // GPU のない PC(docs/adr/0096): 採点器の代わりに mitsume の 1 番目を答えにする。
+        // GPU のない PC(docs/adr/0096): 採点器の代わりに mitsume の 1 番目(短い読みでは選び直したもの)を答えにする。
         let Some(scorer) = self.scorer.as_mut() else {
-            let Some(top) = &pool.mitsume_top else {
+            if pool.lead.is_empty() {
                 return (head, AiOutcome::NoScorer, None);
-            };
-            let mut ranked = head;
-            if let Some(at) = ranked.iter().position(|(s, _)| s == top) {
-                ranked[..=at].rotate_right(1);
             }
+            let mut ranked = head;
+            rank::put_first(&mut ranked, &pool.lead);
             return (ranked, AiOutcome::Ranked, None);
         };
         // 設定で「打ち間違いを補正する」を切ったときは、直しの候補を作らない(英語の名前は直す)。
