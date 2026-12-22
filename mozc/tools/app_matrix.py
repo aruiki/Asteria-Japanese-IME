@@ -84,6 +84,7 @@ class Desk:
                              (u.SendMessageTimeoutW, [w.HWND, w.UINT, ctypes.c_size_t, ctypes.c_void_p, w.UINT, w.UINT,
                                                       ctypes.POINTER(ctypes.c_size_t)], ctypes.c_ssize_t),
                              (u.MoveWindow, [w.HWND] + [ctypes.c_int] * 4 + [w.BOOL], w.BOOL),
+                             (u.PostMessageW, [w.HWND, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t], w.BOOL),
                              (u.GetClassNameW, [w.HWND, w.LPWSTR, ctypes.c_int], ctypes.c_int),
                              (u.GetWindowThreadProcessId, [w.HWND, ctypes.POINTER(w.DWORD)], w.DWORD)):
             f.argtypes, f.restype = args, res
@@ -156,6 +157,17 @@ class Desk:
 
 
 # --- 入力先のアプリ ---------------------------------------------------------------------------
+
+def error_dialogs(desk):
+    """Asteria のエラーの窓(変換サーバーの返事が読めないときなどに出る)の題と本文。"""
+    out = []
+    for h in desk.windows():
+        title = desk.text(h)
+        if desk.u.IsWindowVisible(h) and "Asteria" in title and "Error" in title:
+            body = " ".join(filter(None, (desk.text(c) for c in desk.windows(h))))
+            out.append((h, f"{title}: {body}"))
+    return out
+
 
 class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
@@ -509,6 +521,7 @@ def space_twice(a):
     wait(lambda: a.text().strip(), 4)
     got = a.settled()
     need(got.strip() and got.strip() != word, f"1 番目のまま: {got!r}")
+    need(got.strip() != to_kana(keys), f"変換されていない: {got!r}")
     return got
 
 
@@ -824,6 +837,9 @@ def run_case(a, case, folder):
             if a.other.text():
                 a.other.focus()
                 a.other.clear()
+            for h, _ in error_dialogs(a.d):  # 前の操作で出た窓が、次の操作の邪魔をしないように
+                a.d.u.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
+                time.sleep(0.5)
             a.focus()
             a.clear()
             a.ime(True)
@@ -833,12 +849,16 @@ def run_case(a, case, folder):
             time.sleep(0.3)  # 遅れて増えないか
             need(a.text() == want, f"期待 {want!r} / 実際 {a.text()!r}")
             need(not a.composing(), "確定していない")
+            shown = error_dialogs(a.d)
+            need(not shown, f"エラーの窓が出た: {shown and shown[0][1]}")
             row["attempts"].append({"ok": True})
         except Skipped:
             return None
         except Failed as e:
             shot(folder / f"{a.name}-{case.__name__}-{attempt}.png")
-            row["attempts"].append({"ok": False, "error": str(e), "log": getattr(a, "state", {}).get("log")})
+            shown = error_dialogs(a.d)
+            error = str(e) if not shown or "エラーの窓" in str(e) else f"{e}(エラーの窓: {shown[0][1]})"
+            row["attempts"].append({"ok": False, "error": error, "log": getattr(a, "state", {}).get("log")})
         row["attempts"][-1]["seconds"] = round(time.monotonic() - started, 1)
         if attempt == 0 and row["attempts"][0]["ok"]:
             break
