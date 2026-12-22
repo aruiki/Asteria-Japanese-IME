@@ -425,6 +425,20 @@ PLACES = [w.split(":") for w in (
     "tottori:鳥取 ehime:愛媛 toyama:富山 fukushima:福島 yamagata:山形 miyazaki:宮崎 kagawa:香川").split()]
 
 
+KANA = dict(zip("a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo "
+                "ya yu yo ra ri ru re ro wa ga gi gu ge go za ji zu ze zo da de do ba bi bu be bo n".split(),
+                "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわがぎぐげござじずぜぞだでどばびぶべぼん"))
+KANA.update(kyo="きょ", ppo="っぽ", tto="っと")
+
+
+def to_kana(keys):
+    out = ""
+    while keys:
+        n = next(n for n in (3, 2, 1) if keys[:n] in KANA)
+        out, keys = out + KANA[keys[:n]], keys[n:]
+    return out
+
+
 def next_places(a, n):
     a.words = getattr(a, "words", [])
     if len(a.words) < n:
@@ -457,6 +471,45 @@ def enter_twice(a):
 def enter_twice_by_hand(a):
     """確定してすぐ、もう 1 回 Enter(改行・送信)。速い人の手の間(80 ms)"""
     return commit_then_newline(a, 0.08)
+
+
+def type_on_at_once(a):
+    """Space のすぐ後に、Enter を押さず次の文字を打つ(変換を確定してから入る)"""
+    want = ""
+    for gap in (0, 0.08):
+        ((keys, word),) = next_places(a, 1)
+        a.d.type(keys, gap=0.004)
+        a.d.press("space", gap=gap)
+        a.d.type("ni", gap=gap or 0.004)
+        a.d.press("enter", gap=0.5)
+        want += word + "に"
+    return want
+
+
+def space_twice(a):
+    """Space を続けて 2 回(2 番目の候補になる)"""
+    ((keys, word),) = next_places(a, 1)
+    a.d.type(keys, gap=0.004)
+    for key in ("space", "space", "enter"):
+        a.d.press(key, gap=0.08)
+    a.flush()
+    wait(lambda: a.text().strip(), 4)
+    got = a.settled()
+    need(got.strip() and got.strip() != word, f"1 番目のまま: {got!r}")
+    return got
+
+
+def cancel_at_once(a):
+    """Space のすぐ後に Esc(読みに戻る。打った文字は消えない)"""
+    want = ""
+    for gap in (0.6, 0):  # ゆっくり押したときと、すぐ押したときが同じ
+        ((keys, _),) = next_places(a, 1)
+        a.d.type(keys, gap=0.004)
+        a.d.press("space", gap=gap)
+        a.d.press("esc", gap=0.3)
+        a.d.press("enter", gap=0.3)
+        want += to_kana(keys)
+    return want
 
 
 def edit_after_commit(a):
@@ -701,7 +754,8 @@ def server_restart(a):
             return want
 
 
-CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, type_on_at_once, space_twice,
+         cancel_at_once, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
          click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
          click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
