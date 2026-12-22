@@ -49,6 +49,11 @@ mitsume(github.com/sizumita/mitsume-engine、モデル sizumita/mitsume-v1-*、A
    つながない。Ninja があると PATH の先頭のコンパイラを使い、CI の Windows では MinGW の g++ になって落ちた
    (2026-12-18、main の最初の CI)ので、Windows では Visual Studio の生成器(MSVC)にする。
 
+7. 6 文字までの短い読みでは、mitsume の点に辞書のありふれ具合を足して 1 番目を選び直す(2026-12-23 追記)。手がかりが
+   少ないと、mitsume は辞書にあってもまず書かない字を選ぶ(でんしゃ → 田舎)ことがあり、選ぶ役の AI がいない GPU なしの
+   PC では、それがそのまま 1 番目に出ていた。長い読みは選び直さない。数と重みの選び方は
+   docs/verification/cpu-short-20261223.md。
+
 ## 採らなかったこと
 
 - GPU があるときに mitsume の候補を AI に選ばせる・mitsume の 1 番目を残す: 正解が増えない(上の表)。
