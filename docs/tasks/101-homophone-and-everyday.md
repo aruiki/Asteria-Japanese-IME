@@ -60,6 +60,7 @@ GPU なしで使える道具: `spell_gap`(辞書の語で綴れるか)、`dict_a
 
 GPU のない PC では、ありふれた言葉がまれな字になることがあった(でんしゃ → 田舎、ながい → 永井)。短い読みで辞書の
 ありふれ具合も見るようにして直した。数字は [verification](../verification/cpu-short-20261223.md)。
+同じ直しは GPU のある PC では効かない([数字](../verification/gpu-phrase-20261223.md))。
 
 ## 注意
 
