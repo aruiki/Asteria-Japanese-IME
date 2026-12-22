@@ -407,3 +407,70 @@ proptest! {
         }
     }
 }
+
+/// 前の語の選び方を使い回さない前の計算(2026-12-22 まで製品で使っていたもの)。
+fn direct_viterbi(l: &Lattice, dict: &Dictionary, cut: Option<usize>) -> Vec<Option<i64>> {
+    let allowed = |n: &Node| !cut.is_some_and(|b| n.start < b && b < n.end);
+    let mut order: Vec<usize> = (0..l.nodes.len())
+        .filter(|&i| allowed(&l.nodes[i].node))
+        .collect();
+    order.sort_by_key(|&i| l.nodes[i].node.start);
+    let mut best: Vec<Option<(i64, Option<usize>)>> = vec![None; l.nodes.len()];
+    for i in order {
+        let n = &l.nodes[i].node;
+        let pick = if n.start == 0 {
+            Some((i64::from(dict.connection_cost(BOS_EOS_ID, n.lid)), None))
+        } else {
+            l.by_end[n.start]
+                .iter()
+                .filter_map(|&p| {
+                    let c = i64::from(dict.connection_cost(l.nodes[p].node.rid, n.lid));
+                    Some((best[p]?.0 + c, p))
+                })
+                .min_by(|a, b| l.compare(*a, *b))
+                .map(|(c, p)| (c, Some(p)))
+        };
+        best[i] = pick.map(|(c, p)| (c + i64::from(n.cost), p));
+    }
+    // 一番良い経路のノードの番号を、文末から順に並べる。
+    let ends = l.by_end.last().unwrap().iter().filter_map(|&i| {
+        let c = i64::from(dict.connection_cost(l.nodes[i].node.rid, BOS_EOS_ID));
+        Some((best[i]?.0 + c, i))
+    });
+    let Some((total, last)) = ends.min_by(|a, b| l.compare(*a, *b)) else {
+        return Vec::new();
+    };
+    let mut path = vec![Some(total)];
+    let mut cur = Some(last);
+    while let Some(i) = cur {
+        path.push(Some(i as i64));
+        cur = best[i].and_then(|(_, p)| p);
+    }
+    path
+}
+
+proptest! {
+    /// 選び方を使い回しても、コストも経路も、区切りを決めたときの経路も変わらない。
+    #[test]
+    fn viterbi_equals_the_direct_computation(
+        reading in "[キョウハイテンデスオシャタヌ]{1,14}",
+        cut in 1usize..14,
+    ) {
+        let d = dict();
+        let mut l = Lattice::new(config());
+        l.set_reading(&d, &reading);
+        let number = |n: &Node| l.nodes.iter().position(|s| std::ptr::eq(&s.node, n));
+        let path = |p: Option<(Vec<&Node>, i64)>| {
+            p.map_or(Vec::new(), |(nodes, total)| {
+                let nodes = nodes.into_iter().rev().map(|n| number(n).map(|i| i as i64));
+                std::iter::once(Some(total)).chain(nodes).collect()
+            })
+        };
+        prop_assert_eq!(path(l.best_path(&d)), direct_viterbi(&l, &d, None));
+        let cut = cut.min(reading.chars().count());
+        prop_assert_eq!(
+            path(l.best_path_with_boundaries(&d, &[cut])),
+            direct_viterbi(&l, &d, Some(cut))
+        );
+    }
+}
