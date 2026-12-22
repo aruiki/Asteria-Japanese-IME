@@ -94,6 +94,91 @@ impl RomajiTable {
     fn is_prefix(&self, input: &str) -> bool {
         self.prefixes.contains(input)
     }
+
+    /// 保留中の文字 `pending` から確定できるかなを `out` に足す。[`Composer`] の規則の当て方と同じで、
+    /// 生キーを覚えない分だけ軽い。
+    fn settle(&self, pending: &mut String, flush: bool, out: &mut String) {
+        while !pending.is_empty() {
+            if !flush && self.is_prefix(pending) {
+                return;
+            }
+            let hit = pending
+                .char_indices()
+                .rev()
+                .map(|(at, c)| at + c.len_utf8())
+                .find_map(|end| self.exact(&pending[..end]).map(|rule| (end, rule)));
+            match hit {
+                Some((end, rule)) => {
+                    out.push_str(&rule.output);
+                    pending.replace_range(..end, &rule.pending);
+                }
+                None => out.push(pending.remove(0)),
+            }
+        }
+    }
+}
+
+/// キーの並び 1 つのかなを、途中の状態ごと覚えたもの。
+///
+/// 一部だけ違う並びのかなを、頭から読み直さずに作る。規則の当て方は「保留中の文字」だけで決まるので、違う所を
+/// 過ぎて保留が元と同じになれば、そこから先のかなは元と同じになる。
+#[derive(Debug, Clone)]
+pub struct KanaTrace<'t> {
+    table: &'t RomajiTable,
+    keys: Vec<char>,
+    /// i 番目のキーを打つ前の、保留中の文字と、確定したかなの長さ(バイト)。
+    states: Vec<(String, usize)>,
+    /// 全部打って確定したかな。
+    kana: String,
+}
+
+impl<'t> KanaTrace<'t> {
+    pub fn new(table: &'t RomajiTable, keys: &str) -> Self {
+        let keys: Vec<char> = keys.chars().collect();
+        let mut states = Vec::with_capacity(keys.len() + 1);
+        let (mut pending, mut kana) = (String::new(), String::new());
+        for &key in &keys {
+            states.push((pending.clone(), kana.len()));
+            pending.push(key);
+            table.settle(&mut pending, false, &mut kana);
+        }
+        states.push((pending.clone(), kana.len()));
+        table.settle(&mut pending, true, &mut kana);
+        Self {
+            table,
+            keys,
+            states,
+            kana,
+        }
+    }
+
+    /// 元のキーの並びのかな(末尾まで確定したもの)。
+    pub fn kana(&self) -> &str {
+        &self.kana
+    }
+
+    /// `from..to` 番目のキーを `with` に替えた並びのかな。`from <= to <= キーの数`。
+    pub fn replaced(&self, from: usize, to: usize, with: &[char]) -> String {
+        let (start, done) = &self.states[from];
+        let mut pending = start.clone();
+        let mut out = self.kana[..*done].to_owned();
+        for &key in with {
+            pending.push(key);
+            self.table.settle(&mut pending, false, &mut out);
+        }
+        for (at, (same, done)) in self.states.iter().enumerate().skip(to) {
+            if pending == *same {
+                out.push_str(&self.kana[*done..]);
+                return out;
+            }
+            if let Some(&key) = self.keys.get(at) {
+                pending.push(key);
+                self.table.settle(&mut pending, false, &mut out);
+            }
+        }
+        self.table.settle(&mut pending, true, &mut out);
+        out
+    }
 }
 
 /// ひらがなをカタカナにし、NFC に正規化する。

@@ -7,12 +7,14 @@
 
 use std::collections::HashMap;
 
-use asteria_composer::{Composer, RomajiTable};
+use asteria_composer::{KanaTrace, RomajiTable};
 use asteria_dict::Dictionary;
 use asteria_lattice::{
-    generate_multi_boundary_sentences, typo_log_ratio, Config, Lattice, TypoChannel,
+    generate_multi_boundary_sentences, BestCost, Config, Lattice, TypoChannel, TypoScorer,
 };
 use asteria_lm::rerank::{CancelToken, Scorer};
+
+use crate::knobs;
 
 /// 直すのを試すキーの数の範囲(短すぎると仮説が多すぎ、長すぎると時間がかかる)。
 const MIN_KEYS: usize = 4;
@@ -35,10 +37,7 @@ const LEFTOVER_SENTENCES: usize = 3;
 /// 同じ読みの 2 番目以降の文に付ける減点(順位 1 つにつき、自然対数)。AI がはっきり好むときだけ辞書の 1 位から外す
 /// (付けないと「くすりを飲む」「郵貯銀行」のように、読みは合っていて書き方だけが外れた)。
 fn rank_penalty() -> f64 {
-    std::env::var("ASTERIA_ENGINE_TYPO_RANK_PENALTY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1.0)
+    knobs::number("ASTERIA_ENGINE_TYPO_RANK_PENALTY", 1.0)
 }
 /// ラティスのコストを対数確率(自然対数)に直す係数(Mozc のコストは約 -500 × log)。
 const COST_PER_NAT: f64 = 500.0;
@@ -68,10 +67,7 @@ impl Default for TypoFixer {
 }
 
 fn default_margin() -> f64 {
-    std::env::var("ASTERIA_ENGINE_TYPO_MARGIN")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0)
+    knobs::number("ASTERIA_ENGINE_TYPO_MARGIN", 0.0)
 }
 
 /// 直した結果。
@@ -88,105 +84,74 @@ pub struct TypoFix {
 impl TypoFixer {
     /// キーの並びをかな(カタカナ)にする。かなにならないキーが残れば `None`。
     pub fn reading_of(&self, keys: &str) -> Option<String> {
-        let mut c = Composer::new(self.table.clone());
-        for ch in keys.chars() {
-            c.push(ch);
-        }
-        c.flush();
-        let r = c.reading();
-        if r.is_empty() || r.chars().any(|ch| ch.is_ascii_alphabetic()) {
-            return None;
-        }
-        Some(crate::hira_to_kata(&r))
+        let r = self.raw_reading_of(keys);
+        (!r.is_empty() && !r.contains(|c: char| c.is_ascii_alphabetic())).then_some(r)
     }
 
     /// キーの並びをかな(カタカナ)にする。かなにならないキーは英字のまま残す(「ヤスミマs」)。
     pub fn raw_reading_of(&self, keys: &str) -> String {
-        let mut c = Composer::new(self.table.clone());
-        for ch in keys.chars() {
-            c.push(ch);
-        }
-        c.flush();
-        crate::hira_to_kata(&c.reading())
+        crate::hira_to_kata(KanaTrace::new(&self.table, keys).kana())
     }
 
     /// 1 か所だけ手を入れたキーの並びの、読み → 打ち間違いの起こりやすさ(読みごとに最大)。
+    /// 起こりやすい順に、多くても [`MAX_READINGS`] 件。英字でないキーには手を入れない(足すのはどこにでも)。
+    ///
+    /// 40 キーで 2,000 通りほどになる。かなは手を入れた所の近くだけ読み直す([`KanaTrace`])。
     pub fn hypotheses(&self, typed: &str, typed_reading: &str) -> Vec<(String, f64)> {
+        if !typed.is_ascii() {
+            return Vec::new();
+        }
+        let trace = KanaTrace::new(&self.table, typed);
+        let mut scorer = TypoScorer::new(self.channel);
+        let mut best: HashMap<String, f64> = HashMap::new();
+        let mut keys = String::with_capacity(typed.len() + 1);
+        // `from..to` 番目のキーを `with` に替えてみる。
+        let mut attempt = |from: usize, to: usize, with: &[u8]| {
+            let mut inserted = ['\0'; 2];
+            for (slot, &k) in inserted.iter_mut().zip(with) {
+                *slot = char::from(k);
+            }
+            let inserted = &inserted[..with.len()];
+            let reading = trace.replaced(from, to, inserted);
+            // かなにならないキーが残る並びは試さない。
+            if reading.is_empty()
+                || reading == typed_reading
+                || reading.bytes().any(|b| b.is_ascii_alphabetic())
+            {
+                return;
+            }
+            keys.clear();
+            keys.push_str(&typed[..from]);
+            keys.extend(inserted);
+            keys.push_str(&typed[to..]);
+            let channel = scorer.log_ratio(typed, &keys);
+            if channel.is_finite() {
+                let e = best.entry(reading).or_insert(f64::NEG_INFINITY);
+                *e = e.max(channel);
+            }
+        };
         let bytes = typed.as_bytes();
-        let n = bytes.len();
-        let letters = b"abcdefghijklmnopqrstuvwxyz";
-        let mut variants: Vec<Vec<u8>> = Vec::new();
-        for i in 0..n {
-            if !bytes[i].is_ascii_lowercase() {
+        for (i, &key) in bytes.iter().enumerate() {
+            if !key.is_ascii_lowercase() {
                 continue;
             }
             // 余分に打った(消す)。
-            let mut v = bytes.to_vec();
-            v.remove(i);
-            variants.push(v);
+            attempt(i, i + 1, &[]);
             // 隣どうしの入れ替え。
-            if i + 1 < n && bytes[i + 1].is_ascii_lowercase() && bytes[i] != bytes[i + 1] {
-                let mut v = bytes.to_vec();
-                v.swap(i, i + 1);
-                variants.push(v);
+            if let Some(&next) = bytes.get(i + 1) {
+                if next.is_ascii_lowercase() && next != key {
+                    attempt(i, i + 2, &[next, key]);
+                }
             }
             // 別のキーを打った(置き換え)。
-            for &c in letters {
-                if c != bytes[i] {
-                    let mut v = bytes.to_vec();
-                    v[i] = c;
-                    variants.push(v);
-                }
+            for c in (b'a'..=b'z').filter(|c| *c != key) {
+                attempt(i, i + 1, &[c]);
             }
         }
         // 打ち抜けた(足す)。
-        for i in 0..=n {
-            for &c in letters {
-                let mut v = bytes.to_vec();
-                v.insert(i, c);
-                variants.push(v);
-            }
-        }
-        // かなにするのは数百〜千回あり、1 つの CPU では 90 ms ほどかかったので、いくつかに分けて並べて動かす
-        // (2026-12-02)。読みごとに最大を取るので、分け方で結果は変わらない。
-        let try_all = |chunk: &[Vec<u8>]| -> HashMap<String, f64> {
-            let mut best: HashMap<String, f64> = HashMap::new();
-            for v in chunk {
-                let Ok(v) = std::str::from_utf8(v) else {
-                    continue;
-                };
-                let Some(r) = self.reading_of(v) else {
-                    continue;
-                };
-                if r == typed_reading {
-                    continue;
-                }
-                let ch = typo_log_ratio(typed, v, self.channel);
-                if !ch.is_finite() {
-                    continue;
-                }
-                let e = best.entry(r).or_insert(f64::NEG_INFINITY);
-                if ch > *e {
-                    *e = ch;
-                }
-            }
-            best
-        };
-        let chunk = variants.len().div_ceil(worker_threads()).max(1);
-        let parts: Vec<HashMap<String, f64>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = variants
-                .chunks(chunk)
-                .map(|c| scope.spawn(move || try_all(c)))
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        let mut best: HashMap<String, f64> = HashMap::new();
-        for part in parts {
-            for (r, ch) in part {
-                let e = best.entry(r).or_insert(f64::NEG_INFINITY);
-                if ch > *e {
-                    *e = ch;
-                }
+        for i in 0..=bytes.len() {
+            for c in b'a'..=b'z' {
+                attempt(i, i, &[c]);
             }
         }
         let mut out: Vec<(String, f64)> = best.into_iter().collect();
@@ -229,160 +194,31 @@ impl TypoFixer {
             return None;
         }
         let raw_has_letters = raw.chars().any(|c| c.is_ascii_alphabetic());
-        // 全体の文(AI に渡す)。
-        let sentences = |reading: &str, k: usize| -> Vec<String> {
-            let mut lattice = Lattice::new(Config::default());
-            lattice.set_reading(dict, reading);
-            generate_multi_boundary_sentences(&lattice, dict, k)
-                .into_iter()
-                .map(|h| h.surface())
-                .collect()
-        };
-        // 文全体のラティスのコスト(子音が残るとき、仮説どうしを比べる)。
-        let whole_cost = |reading: &str| -> Option<i64> {
-            let mut lattice = Lattice::new(Config::default());
-            lattice.set_reading(dict, reading);
-            lattice.best_path(dict).map(|(_, c)| c)
-        };
-        // 直した所のまわりだけのラティスのコスト(全体を毎回作ると、数百の仮説で 1 秒を超えた)。
-        let local_cost = |chars: &[char]| -> Option<i64> {
-            let s: String = chars.iter().collect();
-            let mut lattice = Lattice::new(Config::default());
-            lattice.set_reading(dict, &s);
-            lattice.best_path(dict).map(|(_, c)| c)
-        };
-        let typed_chars: Vec<char> = typed_reading.chars().collect();
         let started = std::time::Instant::now();
         let hyps = self.hypotheses(typed, typed_reading);
         let t_hyps = started.elapsed();
         let n_hyps = hyps.len();
-        // 仮説ごとのラティスのコストも、いくつかに分けて並べて動かす(1 つの CPU では 46 ms ほど、2026-12-02)。
-        // 番号を付けておき、つなげた後に元の順に戻す(同じ点のときの並びを、分けなかったときと同じにする)。
-        type Scored = Vec<(usize, f64, TypoFix)>;
-        let score_chunk = |base: usize, chunk: &[(String, f64)]| -> Option<(Scored, Scored)> {
-            let mut typed_cache: HashMap<(usize, usize), Option<i64>> = HashMap::new();
-            let mut normal: Scored = Vec::new();
-            let mut leftover: Scored = Vec::new();
-            for (j, (reading, channel)) in chunk.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                let idx = base + j;
-                let channel = *channel;
-                let fix = TypoFix {
-                    reading: reading.clone(),
-                    surface: String::new(),
-                    channel,
-                };
-                // 1 番目に子音が残るときの比べ方(子音が残る読みのときだけ要る)。
-                if raw_has_letters {
-                    if let Some(cost) = whole_cost(&fix.reading) {
-                        leftover.push((idx, channel - cost as f64 / COST_PER_NAT, fix.clone()));
-                    }
-                }
-                let chars: Vec<char> = fix.reading.chars().collect();
-                let prefix = typed_chars
-                    .iter()
-                    .zip(&chars)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let max_suffix = typed_chars.len().min(chars.len()) - prefix;
-                let suffix = typed_chars
-                    .iter()
-                    .rev()
-                    .zip(chars.iter().rev())
-                    .take(max_suffix)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let start = prefix.saturating_sub(WINDOW);
-                let typed_end = (typed_chars.len() - suffix + WINDOW).min(typed_chars.len());
-                let end = (chars.len() - suffix + WINDOW).min(chars.len());
-                let Some(cost) = local_cost(&chars[start..end]) else {
-                    continue;
-                };
-                let typed_cost = *typed_cache
-                    .entry((start, typed_end))
-                    .or_insert_with(|| local_cost(&typed_chars[start..typed_end]));
-                let Some(typed_cost) = typed_cost else {
-                    continue;
-                };
-                let prior = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
-                if prior > -PREFILTER_SLACK {
-                    normal.push((idx, prior, fix));
-                }
-            }
-            Some((normal, leftover))
-        };
-        let chunk = hyps.len().div_ceil(worker_threads()).max(1);
-        let parts: Vec<Option<(Scored, Scored)>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = hyps
-                .chunks(chunk)
-                .enumerate()
-                .map(|(k, c)| {
-                    let score_chunk = &score_chunk;
-                    scope.spawn(move || score_chunk(k * chunk, c))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().ok().flatten())
-                .collect()
-        });
-        let mut normal: Scored = Vec::new();
-        let mut leftover: Scored = Vec::new();
-        for part in parts {
-            let (n, l) = part?;
-            normal.extend(n);
-            leftover.extend(l);
-        }
-        normal.sort_by_key(|x| x.0);
-        leftover.sort_by_key(|x| x.0);
-        let normal: Vec<(f64, TypoFix)> = normal.into_iter().map(|(_, p, f)| (p, f)).collect();
-        let leftover: Vec<(f64, TypoFix)> = leftover.into_iter().map(|(_, p, f)| (p, f)).collect();
-        // 読みを絞り、読みごとに文を作る。2 番目以降の文には減点を付ける。
-        let expand = |mut pool: Vec<(f64, TypoFix)>, readings: usize, per_reading: usize| {
-            pool.sort_by(|a, b| b.0.total_cmp(&a.0));
-            pool.truncate(readings);
-            let penalty = rank_penalty();
-            let mut out: Vec<(f64, TypoFix)> = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for (_, f) in pool {
-                for (rank, surface) in sentences(&f.reading, per_reading).into_iter().enumerate() {
-                    if !surface.is_empty() && seen.insert(surface.clone()) {
-                        out.push((
-                            -penalty * rank as f64,
-                            TypoFix {
-                                surface,
-                                ..f.clone()
-                            },
-                        ));
-                    }
-                }
-            }
-            out
-        };
-        let t_loop = started.elapsed();
-        let n_normal = normal.len();
+        let likely = rank_readings(dict, typed_reading, hyps, raw_has_letters, cancel)?;
+        let t_rank = started.elapsed();
+        let n_normal = likely.normal.len();
         // 子音が残らない打ち間違いで AI に比べさせる読みの数と、読みごとの文の数(評価で変えられる)。
         // 既定は思考時間の段で決まる(標準 = MAX_AI × NORMAL_SENTENCES)。
         let (readings, sentences) = crate::effort::typo_budget();
         let normal = expand(
-            normal,
-            env_usize("ASTERIA_ENGINE_TYPO_READINGS", readings),
-            env_usize("ASTERIA_ENGINE_TYPO_SENTENCES", sentences),
+            dict,
+            likely.normal,
+            knobs::number("ASTERIA_ENGINE_TYPO_READINGS", readings),
+            knobs::number("ASTERIA_ENGINE_TYPO_SENTENCES", sentences),
         );
-        let leftover = if raw_has_letters {
-            expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)
-        } else {
-            Vec::new()
-        };
-        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+        let leftover = expand(dict, likely.leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES);
+        if knobs::timing() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
             eprintln!(
                 "[prep-time] keys={} hyps={n_hyps} kept={n_normal} hyps_ms={:.1} lattice_ms={:.1} expand_ms={:.1}",
                 typed.len(),
-                t_hyps.as_secs_f64() * 1000.0,
-                (t_loop - t_hyps).as_secs_f64() * 1000.0,
-                (started.elapsed() - t_loop).as_secs_f64() * 1000.0
+                ms(t_hyps),
+                ms(t_rank - t_hyps),
+                ms(started.elapsed() - t_rank)
             );
         }
         Some(TypoPlan {
@@ -425,7 +261,7 @@ impl TypoFixer {
             return None;
         }
         let base = f64::from(lm[0]);
-        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+        if knobs::timing() {
             eprintln!(
                 "[typo-time] hyps={n_hyps} texts={} cpu={:.1} llm={:.1} leftover={leftover}",
                 texts.len(),
@@ -433,7 +269,7 @@ impl TypoFixer {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
-        if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+        if knobs::trace() {
             eprintln!("[typo] typed={typed} hyps={n_hyps} base={base:.2} {typed_surface}");
             for (i, (penalty, f)) in pool.iter().enumerate() {
                 eprintln!(
@@ -461,11 +297,111 @@ impl TypoFixer {
     }
 }
 
+/// 直した読みと、その良さ(自然対数)。
+type Rated = Vec<(f64, TypoFix)>;
+
+/// もっともらしい直し方。
+struct Likely {
+    /// ふだんの比べ方。打ったままの読みと比べて、大きくは悪くならないもの。
+    normal: Rated,
+    /// 1 番目の文に子音が残るときの比べ方。打ったままの読みは文にならないので、直し方どうしを比べる。
+    leftover: Rated,
+}
+
+/// 直した読みを、辞書のコストと打ち間違いの起こりやすさで評価する。途中で打ち切られたら `None`。
+///
+/// 前は 1 つの CPU で 46 ms ほどかかり、4 つに分けて動かしていた。コストだけを求めるようにして([`BestCost`])
+/// 数 ms になったので、分けない(2026-12-22)。
+fn rank_readings(
+    dict: &Dictionary,
+    typed_reading: &str,
+    hyps: Vec<(String, f64)>,
+    raw_has_letters: bool,
+    cancel: &CancelToken,
+) -> Option<Likely> {
+    let typed: Vec<char> = typed_reading.chars().collect();
+    let mut costs = BestCost::new(dict, Config::default());
+    let mut typed_costs: HashMap<(usize, usize), Option<i64>> = HashMap::new();
+    let mut out = Likely {
+        normal: Vec::new(),
+        leftover: Vec::new(),
+    };
+    for (reading, channel) in hyps {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let chars: Vec<char> = reading.chars().collect();
+        let fix = TypoFix {
+            reading,
+            surface: String::new(),
+            channel,
+        };
+        if raw_has_letters {
+            if let Some(cost) = costs.of(&chars) {
+                let rating = channel - cost as f64 / COST_PER_NAT;
+                out.leftover.push((rating, fix.clone()));
+            }
+        }
+        // 直した所のまわりだけのコストを、打ったままの読みの同じ所と比べる。
+        let same = |a: &(&char, &char)| a.0 == a.1;
+        let prefix = typed.iter().zip(&chars).take_while(same).count();
+        let max_suffix = typed.len().min(chars.len()) - prefix;
+        let suffix = (typed.iter().rev())
+            .zip(chars.iter().rev())
+            .take(max_suffix)
+            .take_while(same)
+            .count();
+        let start = prefix.saturating_sub(WINDOW);
+        let typed_end = (typed.len() - suffix + WINDOW).min(typed.len());
+        let end = (chars.len() - suffix + WINDOW).min(chars.len());
+        let Some(cost) = costs.of(&chars[start..end]) else {
+            continue;
+        };
+        let typed_cost = *typed_costs
+            .entry((start, typed_end))
+            .or_insert_with(|| costs.of(&typed[start..typed_end]));
+        let Some(typed_cost) = typed_cost else {
+            continue;
+        };
+        let rating = (typed_cost - cost) as f64 / COST_PER_NAT + channel;
+        if rating > -PREFILTER_SLACK {
+            out.normal.push((rating, fix));
+        }
+    }
+    Some(out)
+}
+
+/// 良い順に `readings` 件の読みから、それぞれ `per_reading` 件までの文を作る。返す点は、同じ読みの 2 番目以降の
+/// 文に付ける減点。
+fn expand(dict: &Dictionary, mut pool: Rated, readings: usize, per_reading: usize) -> Rated {
+    pool.sort_by(|a, b| b.0.total_cmp(&a.0));
+    pool.truncate(readings);
+    let penalty = rank_penalty();
+    let mut out = Rated::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, fix) in pool {
+        let mut lattice = Lattice::new(Config::default());
+        lattice.set_reading(dict, &fix.reading);
+        let sentences = generate_multi_boundary_sentences(&lattice, dict, per_reading);
+        for (rank, sentence) in sentences.into_iter().enumerate() {
+            let surface = sentence.surface();
+            if !surface.is_empty() && seen.insert(surface.clone()) {
+                let fix = TypoFix {
+                    surface,
+                    ..fix.clone()
+                };
+                out.push((-penalty * rank as f64, fix));
+            }
+        }
+    }
+    out
+}
+
 /// `TypoFixer::prepare` の結果(直した文の候補)。
 pub struct TypoPlan {
     raw_has_letters: bool,
-    normal: Vec<(f64, TypoFix)>,
-    leftover: Vec<(f64, TypoFix)>,
+    normal: Rated,
+    leftover: Rated,
     n_hyps: usize,
     cpu: std::time::Duration,
 }
@@ -481,20 +417,4 @@ fn fold_letters(s: &str) -> String {
             _ => c,
         })
         .collect()
-}
-
-/// 打ち間違いの候補作りを分けるスレッドの数(AI の計算に CPU を残すため、多くても 4)。
-fn worker_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .saturating_sub(2)
-        .clamp(1, 4)
-}
-
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
 }

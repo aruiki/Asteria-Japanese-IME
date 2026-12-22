@@ -3,7 +3,14 @@
 //! Mozc の変換サーバーは別々のスレッドから呼ぶので、要求をこのスレッドへ送り、答えを待つ。
 //! 待つ時間には上限があり、超えたら走っている採点を打ち切って [`ChooseError::Timeout`] を返す
 //! (Mozc は今の C++ の順のまま続ける)。
+//!
+//! このスレッドの中の panic は、ここで止める。止めないとスレッドだけが終わり、状態は「使える」や「読み込み中」の
+//! まま残るので、呼ぶ側は変換サーバーを起動し直すまで、失敗する要求を送り続けるか、読み終わりを待ち続ける。
+//! - 読み込みの panic: 読めなかった([`EngineStatus::Failed`])とする。
+//! - 変換の panic: その要求だけを失敗にし、次の要求は続ける。続けて [`MAX_PANICS`] 回起きたら
+//!   エンジンを閉じて [`EngineStatus::Failed`] にする(Mozc は C++ の経路に切り替える)。
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -11,7 +18,10 @@ use std::time::Duration;
 
 use asteria_lm::rerank::Generation;
 
-use crate::{ChooseRequest, ChooseResult, Engine, LearnSegment};
+use crate::{knobs, ChooseRequest, ChooseResult, Engine, LearnSegment};
+
+/// 変換の panic が続けて何回起きたら、エンジンを閉じるか。間に 1 回でも成功すれば数え直す。
+const MAX_PANICS: u32 = 3;
 
 /// エンジンの状態。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +50,7 @@ enum Job {
     Choose {
         request: ChooseRequest,
         generation: u64,
-        reply: mpsc::Sender<ChooseResult>,
+        reply: mpsc::Sender<Result<ChooseResult, ChooseError>>,
     },
     Learn {
         reading: String,
@@ -74,41 +84,23 @@ impl EngineHandle {
                     *st = s;
                 }
             };
-            let mut engine = match load() {
-                Ok(mut e) => {
-                    // 読み込んだ後に 1 回だけ試しに変換して、GPU と CPU の最初の 1 回の遅さをここで済ませる
-                    // (最初の変換が 2 倍ほど遅かった、2026-12-02)。ASTERIA_ENGINE_WARMUP=0 でしない。
-                    if std::env::var("ASTERIA_ENGINE_WARMUP").as_deref() != Ok("0") {
-                        warm_up(&mut e);
-                    }
-                    set(EngineStatus::Ready);
-                    e
-                }
+            let loaded = catch_unwind(AssertUnwindSafe(load))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("読み込みの途中で異常が起きた")));
+            let mut engine = match loaded {
+                Ok(e) => e,
                 Err(e) => {
                     set(EngineStatus::Failed(format!("{e:#}")));
                     return;
                 }
             };
-            for job in rx {
-                match job {
-                    Job::Choose {
-                        request,
-                        generation,
-                        reply,
-                    } => {
-                        let cancel = gen.token(generation);
-                        if cancel.is_cancelled() {
-                            continue;
-                        }
-                        let result = engine.choose(&request, &cancel);
-                        let _ = reply.send(result);
-                    }
-                    Job::Learn {
-                        reading,
-                        left_context,
-                        segments,
-                    } => engine.learn(&reading, &left_context, &segments),
-                }
+            // 読み込んだ後に 1 回だけ試しに変換して、GPU と CPU の最初の 1 回の遅さをここで済ませる
+            // (最初の変換が 2 倍ほど遅かった、2026-12-02)。ASTERIA_ENGINE_WARMUP=0 でしない。
+            if !knobs::is_off("ASTERIA_ENGINE_WARMUP") {
+                let _ = catch_unwind(AssertUnwindSafe(|| warm_up(&mut engine)));
+            }
+            set(EngineStatus::Ready);
+            if let Err(reason) = serve(&mut engine, &rx, &gen) {
+                set(EngineStatus::Failed(reason));
             }
         });
         Self {
@@ -157,9 +149,10 @@ impl EngineHandle {
             return Err(ChooseError::Disconnected);
         }
         match rx.recv_timeout(timeout) {
-            Ok(r) => Ok(r),
+            Ok(r) => r,
             Err(RecvTimeoutError::Timeout) => {
-                self.cancel();
+                // この要求だけを打ち切る。別のスレッドの新しい要求が始まっていれば、そちらは止めない。
+                self.generation.cancel(generation);
                 Err(ChooseError::Timeout)
             }
             Err(RecvTimeoutError::Disconnected) => Err(ChooseError::Disconnected),
@@ -191,6 +184,54 @@ impl Drop for EngineHandle {
             let _ = w.join();
         }
     }
+}
+
+/// 要求を順に処理する。入口が閉じたら `Ok`、変換の panic が続いたら `Err`(理由)。
+fn serve(
+    engine: &mut Engine,
+    jobs: &mpsc::Receiver<Job>,
+    generations: &Generation,
+) -> Result<(), String> {
+    let mut panics = 0;
+    for job in jobs {
+        match job {
+            Job::Choose {
+                request,
+                generation,
+                reply,
+            } => {
+                let cancel = generations.token(generation);
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                // 送り先がもう待っていなければ送れないが、それでよい。
+                match catch_unwind(AssertUnwindSafe(|| engine.choose(&request, &cancel))) {
+                    Ok(result) => {
+                        panics = 0;
+                        let _ = reply.send(Ok(result));
+                    }
+                    Err(_) => {
+                        panics += 1;
+                        let reason = "変換の途中で異常が起きた".to_owned();
+                        let _ = reply.send(Err(ChooseError::Failed(reason.clone())));
+                        if panics >= MAX_PANICS {
+                            return Err(reason);
+                        }
+                    }
+                }
+            }
+            Job::Learn {
+                reading,
+                left_context,
+                segments,
+            } => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    engine.learn(&reading, &left_context, &segments);
+                }));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 試しに 1 回変換する(結果は捨てる)。打ったキーも渡して、打ち間違いの直しの道具も温める。
