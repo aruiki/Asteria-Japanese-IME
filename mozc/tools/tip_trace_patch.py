@@ -64,6 +64,14 @@ edit(
      "    const bool passed = pass_key_later && text_service->KotoriPassKeyLater(wparam, lparam);\n"
      '    if (pass_key_later) TipTrace("pass vk=%02X later=%d", static_cast<int>(wparam), passed);\n'
      "    return passed;\n"),
+    ("    mozc_context->set_preceding_text(WideToUtf8(info.preceding_text));\n",
+     "    mozc_context->set_preceding_text(WideToUtf8(info.preceding_text));\n"
+     "    std::string tail = mozc_context->preceding_text();\n"
+     "    size_t from = tail.size() > 36 ? tail.size() - 36 : 0;\n"
+     "    while (from < tail.size() && (tail[from] & 0xC0) == 0x80) ++from;\n"
+     "    tail = tail.substr(from);\n"
+     "    for (char& c : tail) if (c == '\\r' || c == '\\n') c = '/';\n"
+     '    TipTrace("context before=[%s]", tail.c_str());\n'),
     ("  // TSF spec guarantees that key event handling can always be a synchronous\n",
      '  TipTrace("key vk=%02X down=%d open=%d consumed=%d result=%d preedit=%d callback=%d ignore=%d", static_cast<int>(wparam),\n'
      "           is_key_down, open, temporal_output.consumed(), temporal_output.has_result(), temporal_output.has_preedit(),\n"
