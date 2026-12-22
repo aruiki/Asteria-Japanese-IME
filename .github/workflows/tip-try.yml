@@ -166,14 +166,25 @@ jobs:
           ANDROID_NDK_HOME: ""
         run: |
           python -X utf8 ..\..\kotori\mozc\tools\tip_trace_patch.py . || exit /b 1
-          bazelisk build //win32/tip:mozc_tip64 //server:mozc_server --config release_build --define=asteria_name_lexicon=true --disk_cache=D:\bazel-disk-cache || exit /b 1
+          bazelisk build //win32/tip:mozc_tip64 //server:mozc_server_win --config release_build --define=asteria_name_lexicon=true --disk_cache=D:\bazel-disk-cache || exit /b 1
       - name: 出来たものを集める
         shell: pwsh
         working-directory: .\mozc-src\src
         run: |
           New-Item -ItemType Directory ../../try | Out-Null
-          Get-ChildItem bazel-bin/win32/tip, bazel-bin/server -File | Where-Object Name -match '\.(dll|exe)$' | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
-          Copy-Item bazel-bin/win32/tip/mozc_tip64.dll, bazel-bin/server/mozc_server.exe ../../try/
+          # 製品の DLL と EXE は、部品と別の設定(静的な CRT など)で作られ、bazel-bin の外に出る。
+          $want = @{ 'mozc_tip64.dll' = 'win32/tip/mozc_tip64.dll'; 'mozc_server.exe' = 'server/mozc_server_win.exe' }
+          foreach ($n in $want.Keys) {
+            $f = Get-Item "bazel-out/*/bin/$($want[$n])" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+            if (-not $f) {
+              Get-ChildItem bazel-out -Recurse -File -Include *tip64*, *server*.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+              throw "$n が見つからない"
+            }
+            Copy-Item $f.FullName "../../try/$n"
+            $size = (Get-Item "../../try/$n").Length
+            Write-Host "$($f.FullName) → $n $size"
+            if ($size -lt 1MB) { throw "$n が小さすぎる" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: try
