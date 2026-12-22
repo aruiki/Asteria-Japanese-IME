@@ -7,6 +7,8 @@
 mod best_cost;
 mod candidates;
 pub mod multi_boundary;
+mod number_node;
+mod number_reading;
 pub mod reading_match;
 pub mod romaji_english;
 mod special;
@@ -20,6 +22,7 @@ pub use candidates::{
     segment_candidates, segment_with_boundaries, to_halfwidth_katakana, MAX_SEGMENT_CANDIDATES,
 };
 pub use multi_boundary::{generate_multi_boundary_sentences, SentenceHypothesis};
+use number_node::Numbers;
 pub use reading_match::{counter_arabic_variants, matches_reading};
 pub use romaji_english::RomajiEnglishLookup;
 pub use special::{special_candidates, DateTime};
@@ -122,8 +125,9 @@ impl Lattice {
 
         // keep より後ろで終わるノードは、開始位置が keep - MAX_SPAN 以降にしかない。
         let from = keep.saturating_sub(MAX_SPAN);
+        let numbers = Numbers::new(dict);
         for start in from..self.reading.len() {
-            for node in self.candidates(dict, start) {
+            for node in self.candidates(dict, numbers, start) {
                 if node.end > keep {
                     self.push(node);
                 }
@@ -169,7 +173,7 @@ impl Lattice {
     }
 
     /// `start` から始まる辞書語と未知語のノード。
-    fn candidates(&self, dict: &Dictionary, start: usize) -> Vec<Node> {
+    fn candidates(&self, dict: &Dictionary, numbers: Option<Numbers>, start: usize) -> Vec<Node> {
         let limit = (start + MAX_SPAN).min(self.reading.len());
         let rest: String = self.reading[start..limit].iter().collect();
         let mut out = Vec::new();
@@ -183,6 +187,22 @@ impl Lattice {
                     lid: e.lid,
                     rid: e.rid,
                     cost: i32::from(e.cost),
+                    unknown: false,
+                });
+            }
+        }
+        for w in numbers
+            .map(|n| n.words(dict, &self.reading[start..limit]))
+            .unwrap_or_default()
+        {
+            for (surface, cost) in w.surfaces() {
+                out.push(Node {
+                    start,
+                    end: start + w.chars,
+                    surface,
+                    lid: w.lid,
+                    rid: w.rid,
+                    cost,
                     unknown: false,
                 });
             }
