@@ -1,0 +1,227 @@
+name: TIP try
+
+# 直した TIP と変換サーバーだけを作り、公開前の MSI に差し替えて、使い捨ての Windows で本物のアプリに打つ。
+# 試すための枝でだけ動かす。公開はしない。
+on:
+  push:
+    branches: [test/tip-try]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOZC_COMMIT: a069a88d4cb5c011de0f9aebb6c149a1c808d904
+  RUN_ID: '51118334001'
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: kotori
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: google/mozc
+          ref: ${{ env.MOZC_COMMIT }}
+          path: mozc-src
+          submodules: false
+          persist-credentials: false
+      - name: パッチを当てる
+        shell: pwsh
+        run: |
+          $patches = Get-ChildItem kotori/mozc/patches/*.patch -ErrorAction SilentlyContinue | Sort-Object Name
+          foreach ($p in $patches) {
+            Write-Host "当てる: $($p.Name)"
+            git -C mozc-src apply --whitespace=nowarn $p.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($p.Name) を当てられない" }
+          }
+      - name: 版を上げる
+        shell: pwsh
+        run: |
+          $f = 'mozc-src/src/version.bzl'
+          $s = Get-Content $f -Raw
+          if ($s -notmatch '(?m)^BUILD_OSS = (\d+)\s*$') { throw "$f に BUILD_OSS = <数> がない" }
+          $build = [int]$Matches[1] + 285
+          if ($build -gt 65535) { throw "BUILD $build が 16 bit を超える" }
+          # ローカルMSIも数値のBUILDを持つ。将来のCIはその公開番号より大きくする。
+          if ($s -notmatch '(?m)^BUILD = (BUILD_OSS|\d+)\s*$') { throw "$f に BUILD の数値または BUILD_OSS がない" }
+          if ($Matches[1] -ne 'BUILD_OSS' -and [int]$Matches[1] -ge $build) { $build = [int]$Matches[1] + 1 }
+          if ($build -gt 65535) { throw "BUILD $build が 16 bit を超える" }
+          $s = $s -replace '(?m)^BUILD = (BUILD_OSS|\d+)\s*$', "BUILD = $build"
+          [IO.File]::WriteAllText((Resolve-Path $f), $s)
+          # 先頭 2 つを mozc/VERSION に合わせる(3.34 のままだと Rust 版 v5.5.x の上に入らない)。
+          python -X utf8 kotori/mozc/tools/set_msi_version.py $f --version-file kotori/mozc/VERSION
+          if ($LASTEXITCODE -ne 0) { throw "MSI の版の先頭 2 つを書けない" }
+          $out = New-TemporaryFile
+          python mozc-src/src/build_tools/mozc_version.py --template_path $f --output $out --target_platform=Windows
+          $got = (Select-String -Path $out -Pattern '^BUILD=(\d+)').Matches[0].Groups[1].Value
+          Write-Host "版の BUILD: $got"
+          if ($got -ne "$build") { throw "Mozc が読んだ BUILD($got)が書いた値($build)と違う" }
+      - name: 初期変換の連語データを固定区間から再現する
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          python -X utf8 training/collocations/stage.py --baseline ../mozc-src/src/data/dictionary_oss/collocation.txt --out target/kotori/fast-collocations-v1
+          if ($LASTEXITCODE -ne 0) { throw '連語データを再現できない' }
+          foreach ($name in @('fast_collocations.txt', 'fast_collocations.json', 'NOTICE-fast-collocations.txt')) {
+            Copy-Item "target/kotori/fast-collocations-v1/$name" ../mozc-src/src/data/kotori/
+          }
+      - name: 最終比較した短文語彙と全帰属を配置する
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          python -X utf8 training/lexicon/stage_package.py --out ../mozc-src/src/data/kotori
+          if ($LASTEXITCODE -ne 0) { throw '固定語彙を取得・検証できない' }
+      - name: 新しい固有名詞の辞書を配置する
+        shell: pwsh
+        working-directory: kotori
+        run: |
+          python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ../mozc-src/src --out ../mozc-src/src/data/kotori
+          if ($LASTEXITCODE -ne 0) { throw '新しい固有名詞の辞書を取得・検証できない' }
+      - name: LLVM を VS 2026 (MSVC 14.52+) 対応版に合わせる
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path('mozc-src/src/build_tools/update_deps.py')
+          s = p.read_text(encoding='utf-8')
+          old = (
+              "LLVM_WIN = ArchiveInfo(\n"
+              "    url='https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.1/clang+llvm-20.1.1-x86_64-pc-windows-msvc.tar.xz',\n"
+              "    size=939286624,\n"
+              "    sha256='f8114cb674317e8a303731b1f9d22bf37b8c571b64f600abe528e92275ed4ace',\n"
+              ")"
+          )
+          new = (
+              "LLVM_WIN = ArchiveInfo(\n"
+              "    url='https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/clang+llvm-23.1.6-x86_64-pc-windows-msvc.tar.xz',\n"
+              "    size=901284676,\n"
+              "    sha256='16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2',\n"
+              ")"
+          )
+          assert old in s, 'LLVM_WIN 20.1.1 block not found in update_deps.py'
+          p.write_text(s.replace(old, new, 1), encoding='utf-8', newline='\n')
+          print('Updated LLVM_WIN to 23.1.6')
+          PY
+      - name: rules_cc の clang の版の読み方を LLVM 23 に合わせる
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path('mozc-src/src/bazel/rules_cc_windows_cc_configure.bzl.patch')
+          s = p.read_text(encoding='utf-8')
+          header = (
+              "--- cc/private/toolchain/windows_cc_configure.bzl\n"
+              "+++ cc/private/toolchain/windows_cc_configure.bzl\n"
+          )
+          hunk = r'''@@ -617,10 +617,10 @@ def _get_clang_version(repository_ctx, clang_cl):
+               result = repository_ctx.execute([clang_cl, "-v"])
+               first_line = result.stderr.strip().splitlines()[0].strip()
+
+          -    # The first line of stderr should look like "[vendor ]clang version X.X.X"
+          +    # The first line of stderr should look like "[vendor ]clang version X.X.X[ vendor]"
+               if result.return_code != 0 or first_line.find("clang version ") == -1:
+                   auto_configure_fail("Failed to get clang version by running \"%s -v\"" % clang_cl)
+          -    return first_line.split(" ")[-1]
+          +    return first_line[first_line.find("clang version ") + len("clang version "):].split(" ")[0]
+
+           def _get_clang_dir(repository_ctx, llvm_path, clang_version):
+               """Get the clang installation directory."""
+          '''
+          assert s.startswith(header), 'rules_cc_windows_cc_configure.bzl.patch header changed'
+          assert '@@ -920,11 +920,13 @@' in s, 'existing rules_cc hunk changed'
+          assert '_get_clang_version' not in s, 'clang version fix already present'
+          p.write_text(header + hunk + s[len(header):], encoding='utf-8', newline='\n')
+          print(p.read_text(encoding='utf-8'))
+          PY
+      - uses: actions/cache/restore@v4
+        with:
+          path: mozc-src/src/third_party_cache
+          key: mozc-update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mozc-src/src/build_tools/update_deps.py') }}
+      - name: 依存を取得する
+        shell: cmd
+        working-directory: .\mozc-src\src
+        run: python build_tools/update_deps.py
+      - uses: actions/cache/restore@v4
+        with:
+          path: D:\bazel-disk-cache
+          key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-
+      - name: 記録を差し込んで作る
+        shell: cmd
+        working-directory: .\mozc-src\src
+        env:
+          ANDROID_NDK_HOME: ""
+        run: |
+          python -X utf8 ..\..\kotori\mozc\tools\tip_trace_patch.py . || exit /b 1
+          bazelisk build //win32/tip:mozc_tip64 //server:mozc_server --config release_build --define=asteria_name_lexicon=true --disk_cache=D:\bazel-disk-cache || exit /b 1
+      - name: 出来たものを集める
+        shell: pwsh
+        working-directory: .\mozc-src\src
+        run: |
+          New-Item -ItemType Directory ../../try | Out-Null
+          Get-ChildItem bazel-bin/win32/tip, bazel-bin/server -File | Where-Object Name -match '\.(dll|exe)$' | ForEach-Object { Write-Host "$($_.FullName) $($_.Length)" }
+          Copy-Item bazel-bin/win32/tip/mozc_tip64.dll, bazel-bin/server/mozc_server.exe ../../try/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: try
+          path: try
+
+  apps:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        apps: ['notepad,edit,richedit,excel_like', 'wpf,edge,edge_editable', 'chrome,firefox', 'vscode,console,explorer']
+    env:
+      KOTORI_DISPOSABLE_RUNNER: github-hosted
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: MSI を取ってくる
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name Asteria64.msi --dir installer
+          if ($LASTEXITCODE -ne 0) { throw 'MSI を取得できない' }
+          gh run download ${{ github.run_id }} --repo ${{ github.repository }} --name try --dir try
+          if ($LASTEXITCODE -ne 0) { throw '差し替える部品を取得できない' }
+          python -m pip install --quiet pillow
+      - name: VS Code を用意する
+        if: contains(matrix.apps, 'vscode')
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://update.code.visualstudio.com/latest/win32-x64-archive/stable -OutFile vscode.zip
+          Expand-Archive vscode.zip -DestinationPath vscode
+          "VSCODE_EXE=$(Resolve-Path vscode/Code.exe)" >> $env:GITHUB_ENV
+      - name: アプリに入力する
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          APPS: ${{ matrix.apps }}
+        run: python -u mozc/tools/app_matrix.py --msi installer/Asteria64.msi --replace try --out app-matrix --apps $env:APPS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-matrix-${{ strategy.job-index }}
+          path: |
+            app-matrix/*.json
+            app-matrix/*.md
+            app-matrix/*.png
+            app-matrix/*.txt

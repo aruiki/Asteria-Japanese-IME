@@ -14,6 +14,7 @@ import ctypes.wintypes as w
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -815,11 +816,22 @@ def ime_ready(a):
     raise Failed(f"日本語入力にならない: {seen!r}")
 
 
+TRACE = Path(os.environ.get("USERPROFILE", ".")) / "AppData/LocalLow/Asteria/tip-trace.txt"
+
+
+def mark(text):
+    """キーの記録(tip_trace_patch.py)に、どの操作かの見出しを入れる。"""
+    TRACE.parent.mkdir(parents=True, exist_ok=True)
+    with open(TRACE, "a", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
 def run_case(a, case, folder):
     """1 回で通れば終わり。外れたら 3 回まで試し、いつも外れるのか、たまに外れるのかを分ける。"""
     row = {"case": case.__name__, "about": case.__doc__, "attempts": []}
     for attempt in range(3):
         started = time.monotonic()
+        mark(f"== {a.name} {case.__name__} {attempt}")
         try:
             if a.other.text():
                 a.other.focus()
@@ -976,7 +988,7 @@ def failed(r):
                 any(c["result"] != "ok" for c in r["cases"]))
 
 
-def prepare(msi, out):
+def prepare(msi, out, replace=None):
     net, bench = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319", ROOT / "eval" / "imebench"
     csc = [str(net / "csc.exe"), "/nologo", "/platform:x64", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll"]
     wpf = [f"/r:{net / 'WPF' / n}" for n in ("PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll")]
@@ -987,6 +999,15 @@ def prepare(msi, out):
     if msi:
         print(f"導入: {msi}", flush=True)
         run(["msiexec", "/i", str(msi), "/qn", "/norestart", "/L*v", str(out / "install.log")], ok=(0, 3010), timeout=900)
+    if replace:
+        # 試す部品に差し替える。使用中の DLL は上書きできないので、名前を変えてから置く。
+        for f in replace.iterdir():
+            old = Path(r"C:\Program Files (x86)\Asteria") / f.name
+            need(old.is_file(), f"差し替える先がない: {old}")
+            subprocess.run(["taskkill", "/F", "/IM", f.name], capture_output=True)
+            old.rename(old.with_suffix(".old"))
+            shutil.copyfile(f, old)
+            print(f"差し替えた: {f.name} {f.stat().st_size}", flush=True)
     # 新しく開くアプリの入力方式を Asteria にする(利用者が既定にしたのと同じ)。
     run(["powershell", "-NoProfile", "-Command",
          f"$l = New-WinUserLanguageList ja-JP; $l[0].InputMethodTips.Clear(); $l[0].InputMethodTips.Add('{TIP}');"
@@ -998,6 +1019,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--msi", type=Path, help="入れてから試す。付けなければ、入っているものを試す")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--replace", type=Path, help="入れた後に差し替える部品(DLL・EXE)のフォルダ")
     ap.add_argument("--apps", default=",".join([*APPS, *SPECIAL]))
     ap.add_argument("--cases", default=",".join(c.__name__ for c in CASES))
     args = ap.parse_args()
@@ -1006,7 +1028,7 @@ def main():
     os.environ["ASTERIA_DISPOSABLE_WINDOWS"] = "1"
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    prepare(args.msi and args.msi.resolve(), out)
+    prepare(args.msi and args.msi.resolve(), out, args.replace)
     desk = Desk()
     shot(out / "desktop.png")
     cases = [c for c in CASES if c.__name__ in args.cases.split(",")]
@@ -1022,6 +1044,8 @@ def main():
         results[-1]["seconds"] = round(time.monotonic() - started)
         (out / "apps.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "apps.md").write_text(report(results), encoding="utf-8")
+    if TRACE.is_file():
+        shutil.copyfile(TRACE, out / "tip-trace.txt")
     print(report(results))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
