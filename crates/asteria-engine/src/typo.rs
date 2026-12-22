@@ -14,6 +14,8 @@ use asteria_lattice::{
 };
 use asteria_lm::rerank::{CancelToken, Scorer};
 
+use crate::knobs;
+
 /// 直すのを試すキーの数の範囲(短すぎると仮説が多すぎ、長すぎると時間がかかる)。
 const MIN_KEYS: usize = 4;
 const MAX_KEYS: usize = 48;
@@ -35,10 +37,7 @@ const LEFTOVER_SENTENCES: usize = 3;
 /// 同じ読みの 2 番目以降の文に付ける減点(順位 1 つにつき、自然対数)。AI がはっきり好むときだけ辞書の 1 位から外す
 /// (付けないと「くすりを飲む」「郵貯銀行」のように、読みは合っていて書き方だけが外れた)。
 fn rank_penalty() -> f64 {
-    std::env::var("ASTERIA_ENGINE_TYPO_RANK_PENALTY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1.0)
+    knobs::number("ASTERIA_ENGINE_TYPO_RANK_PENALTY", 1.0)
 }
 /// ラティスのコストを対数確率(自然対数)に直す係数(Mozc のコストは約 -500 × log)。
 const COST_PER_NAT: f64 = 500.0;
@@ -68,10 +67,7 @@ impl Default for TypoFixer {
 }
 
 fn default_margin() -> f64 {
-    std::env::var("ASTERIA_ENGINE_TYPO_MARGIN")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0)
+    knobs::number("ASTERIA_ENGINE_TYPO_MARGIN", 0.0)
 }
 
 /// 直した結果。
@@ -368,15 +364,15 @@ impl TypoFixer {
         let (readings, sentences) = crate::effort::typo_budget();
         let normal = expand(
             normal,
-            env_usize("ASTERIA_ENGINE_TYPO_READINGS", readings),
-            env_usize("ASTERIA_ENGINE_TYPO_SENTENCES", sentences),
+            knobs::number("ASTERIA_ENGINE_TYPO_READINGS", readings),
+            knobs::number("ASTERIA_ENGINE_TYPO_SENTENCES", sentences),
         );
         let leftover = if raw_has_letters {
             expand(leftover, LEFTOVER_READINGS, LEFTOVER_SENTENCES)
         } else {
             Vec::new()
         };
-        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+        if knobs::timing() {
             eprintln!(
                 "[prep-time] keys={} hyps={n_hyps} kept={n_normal} hyps_ms={:.1} lattice_ms={:.1} expand_ms={:.1}",
                 typed.len(),
@@ -425,7 +421,7 @@ impl TypoFixer {
             return None;
         }
         let base = f64::from(lm[0]);
-        if std::env::var_os("ASTERIA_ENGINE_TIME").is_some() {
+        if knobs::timing() {
             eprintln!(
                 "[typo-time] hyps={n_hyps} texts={} cpu={:.1} llm={:.1} leftover={leftover}",
                 texts.len(),
@@ -433,7 +429,7 @@ impl TypoFixer {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
-        if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+        if knobs::trace() {
             eprintln!("[typo] typed={typed} hyps={n_hyps} base={base:.2} {typed_surface}");
             for (i, (penalty, f)) in pool.iter().enumerate() {
                 eprintln!(
@@ -490,11 +486,4 @@ fn worker_threads() -> usize {
         .unwrap_or(1)
         .saturating_sub(2)
         .clamp(1, 4)
-}
-
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
 }

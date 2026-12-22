@@ -9,6 +9,7 @@ use asteria_dict::{Dictionary, EnglishLexicon};
 use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice, RomajiEnglishLookup};
 use asteria_lm::rerank::{CancelToken, Scorer};
 
+use crate::knobs;
 use crate::typo::TypoFixer;
 
 const MIN_LETTERS: usize = 3;
@@ -28,10 +29,7 @@ impl Default for EnglishFixer {
     fn default() -> Self {
         Self {
             lookup: RomajiEnglishLookup::default(),
-            margin: std::env::var("ASTERIA_ENGINE_ENGLISH_MARGIN")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(2.0),
+            margin: knobs::number("ASTERIA_ENGINE_ENGLISH_MARGIN", 2.0),
         }
     }
 }
@@ -193,7 +191,7 @@ impl EnglishFixer {
             }
         }
         let (best, score) = best?;
-        if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+        if knobs::trace() {
             eprintln!(
                 "[english] keys={keys} best={best} gain={:.2} chosen={chosen}",
                 score - base
