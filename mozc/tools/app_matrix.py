@@ -159,6 +159,7 @@ class Desk:
 
 class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
+    off_key = "ime_off"
     skip = ()  # このアプリでは意味のない操作
 
     def __init__(self, desk, out, name, top):
@@ -253,6 +254,8 @@ class Host(App):
 
 
 class Wpf(Host):
+    off_key = "kanji"
+
     def ime(self, on):
         # WPF は VK_IME_ON・VK_IME_OFF を知らず、IME に渡さない。日本語キーボードのキーで切り替える。
         self.d.press("hiragana" if on else "kanji", gap=0.4)
@@ -471,6 +474,16 @@ def enter_twice(a):
 def enter_twice_by_hand(a):
     """確定してすぐ、もう 1 回 Enter(改行・送信)。速い人の手の間(80 ms)"""
     return commit_then_newline(a, 0.08)
+
+
+def off_at_once(a):
+    """確定してすぐ日本語入力を切り、英字を打つ"""
+    ((keys, word),) = next_places(a, 1)
+    a.d.type(keys, gap=0.004)
+    for key in ("space", "enter", a.off_key):
+        a.d.press(key, gap=0)
+    a.d.type("abc", gap=0.03)
+    return word + "abc"
 
 
 def type_on_at_once(a):
@@ -754,7 +767,7 @@ def server_restart(a):
             return want
 
 
-CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, type_on_at_once, space_twice,
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, type_on_at_once, space_twice,
          cancel_at_once, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
          click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
          click_back, mode_per_app]
