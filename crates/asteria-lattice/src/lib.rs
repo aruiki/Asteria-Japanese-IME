@@ -4,24 +4,31 @@
 //! 未知語ノードで埋める(REQ-5-6)。読みを変えたときは、変わらない先頭部分で終わるノードと
 //! その Viterbi の結果を再利用する(REQ-5-7)。
 
+mod best_cost;
 mod candidates;
 pub mod multi_boundary;
+mod number_node;
+mod number_reading;
 pub mod reading_match;
 pub mod romaji_english;
 mod special;
 pub mod typo;
 
+use std::collections::HashMap;
+
 use asteria_dict::Dictionary;
+pub use best_cost::BestCost;
 pub use candidates::{
     segment_candidates, segment_with_boundaries, to_halfwidth_katakana, MAX_SEGMENT_CANDIDATES,
 };
 pub use multi_boundary::{generate_multi_boundary_sentences, SentenceHypothesis};
+use number_node::Numbers;
 pub use reading_match::{counter_arabic_variants, matches_reading};
 pub use romaji_english::RomajiEnglishLookup;
 pub use special::{special_candidates, DateTime};
 pub use typo::{
     kana_slip_hypotheses, kana_slip_log_ratio, posteriors, typo_log_prob, typo_log_ratio,
-    TypoChannel,
+    TypoChannel, TypoScorer,
 };
 
 /// ノードの最大の長さ(文字数)。これより長い辞書語は置かない。差分構築で探し直す範囲も
@@ -118,8 +125,9 @@ impl Lattice {
 
         // keep より後ろで終わるノードは、開始位置が keep - MAX_SPAN 以降にしかない。
         let from = keep.saturating_sub(MAX_SPAN);
+        let numbers = Numbers::new(dict);
         for start in from..self.reading.len() {
-            for node in self.candidates(dict, start) {
+            for node in self.candidates(dict, numbers, start) {
                 if node.end > keep {
                     self.push(node);
                 }
@@ -165,7 +173,7 @@ impl Lattice {
     }
 
     /// `start` から始まる辞書語と未知語のノード。
-    fn candidates(&self, dict: &Dictionary, start: usize) -> Vec<Node> {
+    fn candidates(&self, dict: &Dictionary, numbers: Option<Numbers>, start: usize) -> Vec<Node> {
         let limit = (start + MAX_SPAN).min(self.reading.len());
         let rest: String = self.reading[start..limit].iter().collect();
         let mut out = Vec::new();
@@ -179,6 +187,22 @@ impl Lattice {
                     lid: e.lid,
                     rid: e.rid,
                     cost: i32::from(e.cost),
+                    unknown: false,
+                });
+            }
+        }
+        for w in numbers
+            .map(|n| n.words(dict, &self.reading[start..limit]))
+            .unwrap_or_default()
+        {
+            for (surface, cost) in w.surfaces() {
+                out.push(Node {
+                    start,
+                    end: start + w.chars,
+                    surface,
+                    lid: w.lid,
+                    rid: w.rid,
+                    cost,
                     unknown: false,
                 });
             }
@@ -211,26 +235,12 @@ impl Lattice {
             .filter(|&i| self.nodes[i].node.end > keep)
             .collect();
         order.sort_by_key(|&i| self.nodes[i].node.start);
+        let mut before = Before::default();
         for i in order {
-            let (start, lid, cost) = {
-                let n = &self.nodes[i].node;
-                (n.start, n.lid, i64::from(n.cost))
-            };
-            let (best, prev) = if start == 0 {
-                (i64::from(dict.connection_cost(BOS_EOS_ID, lid)), None)
-            } else {
-                self.by_end[start]
-                    .iter()
-                    .filter(|&&p| self.nodes[p].best != i64::MAX)
-                    .map(|&p| {
-                        let c = self.nodes[p].best
-                            + i64::from(dict.connection_cost(self.nodes[p].node.rid, lid));
-                        (c, p)
-                    })
-                    .min_by(|a, b| self.compare(*a, *b))
-                    .map_or((i64::MAX, None), |(c, p)| (c, Some(p)))
-            };
-            if best != i64::MAX {
+            let n = &self.nodes[i].node;
+            let (start, lid, cost) = (n.start, n.lid, i64::from(n.cost));
+            let best_of = |p: usize| Some(self.nodes[p].best).filter(|&b| b != i64::MAX);
+            if let Some((best, prev)) = before.pick(self, dict, start, lid, best_of) {
                 self.nodes[i].best = best + cost;
                 self.nodes[i].prev = prev;
             }
@@ -271,6 +281,59 @@ impl Lattice {
         }
         path.reverse();
         Some((path, total))
+    }
+}
+
+/// 前向き Viterbi で、ある位置から始まる語の前に置くノードを選ぶ。
+///
+/// 選ぶ相手は「次の語の左の文脈 ID」だけで決まり、相手の側も右の文脈 ID ごとに一番良い 1 つしか選ばれない。
+/// 同じ位置から始まる語は数百あるが文脈 ID の種類は少ないので、どちらも使い回す。
+#[derive(Default)]
+struct Before {
+    start: Option<usize>,
+    /// 右の文脈 ID ごとの、一番良い (累積コスト, ノード)。
+    by_rid: Vec<(u16, i64, usize)>,
+    /// 左の文脈 ID → 一番良い (連接まで含む累積コスト, ノード)。
+    picked: HashMap<u16, Option<(i64, Option<usize>)>>,
+}
+
+impl Before {
+    /// `start` から始まり左の文脈 ID が `lid` の語の、直前までのコストと直前のノード(`None` は BOS)。
+    /// `start` は小さい順に渡す。`best_of` はノードの累積コスト(届かないノードは `None`)。
+    fn pick(
+        &mut self,
+        lattice: &Lattice,
+        dict: &Dictionary,
+        start: usize,
+        lid: u16,
+        best_of: impl Fn(usize) -> Option<i64>,
+    ) -> Option<(i64, Option<usize>)> {
+        if start == 0 {
+            return Some((i64::from(dict.connection_cost(BOS_EOS_ID, lid)), None));
+        }
+        if self.start != Some(start) {
+            self.start = Some(start);
+            self.picked.clear();
+            self.by_rid.clear();
+            self.by_rid
+                .extend(lattice.by_end[start].iter().filter_map(|&p| {
+                    let best = best_of(p)?;
+                    Some((lattice.nodes[p].node.rid, best, p))
+                }));
+            self.by_rid.sort_by(|a, b| {
+                let better = || lattice.compare((a.1, a.2), (b.1, b.2));
+                a.0.cmp(&b.0).then_with(better)
+            });
+            self.by_rid.dedup_by_key(|e| e.0);
+        }
+        let by_rid = &self.by_rid;
+        *self.picked.entry(lid).or_insert_with(|| {
+            by_rid
+                .iter()
+                .map(|&(rid, best, p)| (best + i64::from(dict.connection_cost(rid, lid)), p))
+                .min_by(|a, b| lattice.compare(*a, *b))
+                .map(|(cost, p)| (cost, Some(p)))
+        })
     }
 }
 
@@ -364,9 +427,9 @@ impl Lattice {
     }
 
     /// 同じコストの部分経路の順序を、ノードの中身で決めるための鍵。
-    fn order_key(&self, i: usize) -> (usize, usize, String, u16, u16) {
+    fn order_key(&self, i: usize) -> (usize, usize, &str, u16, u16) {
         let n = &self.nodes[i].node;
-        (n.start, n.end, n.surface.clone(), n.lid, n.rid)
+        (n.start, n.end, &n.surface, n.lid, n.rid)
     }
 }
 

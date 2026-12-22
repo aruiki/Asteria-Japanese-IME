@@ -246,6 +246,83 @@ fn handle_reports_load_failure() {
     ));
 }
 
+/// 決めた読みのときだけ panic する採点器。
+struct PanicOn(&'static str);
+
+impl Scorer for PanicOn {
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        assert_ne!(request.reading, self.0, "試験用の panic");
+        Some(vec![0.0; request.candidates.len()])
+    }
+}
+
+fn wait_loaded(h: &EngineHandle) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while h.status() == EngineStatus::Loading && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn panicky() -> EngineHandle {
+    let h = EngineHandle::spawn(|| {
+        Ok(Engine::new(
+            dict(),
+            Some(Box::new(PanicOn("テンキ"))),
+            ScoreWeights::default(),
+            DEFAULT_K,
+        ))
+    });
+    wait_loaded(&h);
+    h
+}
+
+#[test]
+fn one_panic_fails_only_that_request() {
+    let h = panicky();
+    let timeout = Duration::from_secs(5);
+    for _ in 0..4 {
+        assert!(matches!(
+            h.choose(req("テンキ"), timeout),
+            Err(ChooseError::Failed(_))
+        ));
+        // 次の変換はふつうに動く。間に成功が入れば、何度起きても止めない。
+        assert_eq!(h.status(), EngineStatus::Ready);
+        assert!(h.choose(req("キョウハテンキ"), timeout).is_ok());
+    }
+}
+
+#[test]
+fn repeated_panics_hand_over_to_the_fallback() {
+    let h = panicky();
+    for _ in 0..3 {
+        let _ = h.choose(req("テンキ"), Duration::from_secs(5));
+    }
+    // 呼ぶ側(Mozc)は、失敗の状態を見て自分の経路に切り替える。
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while h.status() == EngineStatus::Ready && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(matches!(h.status(), EngineStatus::Failed(_)));
+}
+
+#[test]
+fn panic_while_loading_is_reported_as_failure() {
+    let h = EngineHandle::spawn(|| panic!("試験用の panic"));
+    wait_loaded(&h);
+    assert!(matches!(h.status(), EngineStatus::Failed(_)));
+}
+
+#[test]
+fn an_old_timeout_does_not_cancel_the_newer_request() {
+    let g = Generation::new();
+    let old = g.advance();
+    let new = g.advance();
+    assert!(!g.cancel(old));
+    assert!(!g.token(new).is_cancelled());
+    assert!(g.cancel(new));
+    assert!(g.token(new).is_cancelled());
+}
+
 #[test]
 fn learn_without_history_is_noop() {
     let e = Engine::new(dict(), None, ScoreWeights::default(), DEFAULT_K);

@@ -1,0 +1,457 @@
+//! 1 回の変換の手順([`Engine::choose`])。
+//!
+//! 1. 集める([`Pool`]): 辞書のラティス・外の文(Mozc)・mitsume から文を集める。
+//! 2. 並べる: AI で採点して並べ、[`crate::rank`] の規則で直す。その間に、打ち間違いの直しの候補を作っておく。
+//! 3. 打ったキーから直す: ローマ字のまま打った英語の名前と、打ち間違い。
+//! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・カタカナ)。
+//!
+//! 3 と 4 は、どれも「今の 1 番目より、はっきり良い文があれば 1 番目に置く」([`Choices::promote`])。
+//! 足すときは、段を 1 つ書いて `choose` に並べる。
+
+use std::time::{Duration, Instant};
+
+use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
+use asteria_lm::rerank::CancelToken;
+
+use crate::rank::{self, RankedSurfaces};
+use crate::typo::TypoPlan;
+use crate::{
+    effort, hira_to_kata, knobs, review, AiOutcome, Choice, ChooseRequest, ChooseResult, Engine,
+    Source, TOP,
+};
+
+/// 要求を、段で使う形にしたもの。
+struct Input<'a> {
+    req: &'a ChooseRequest,
+    /// 読み(カタカナ)。
+    reading: String,
+    /// 読みの文字数。
+    len: usize,
+    /// 打ったキー(小文字)。なければ空。
+    typed: String,
+}
+
+impl<'a> Input<'a> {
+    fn new(req: &'a ChooseRequest) -> Self {
+        let reading = hira_to_kata(&req.reading);
+        Self {
+            len: reading.chars().count(),
+            reading,
+            typed: req
+                .keys
+                .iter()
+                .map(|k| k.key.as_str())
+                .collect::<String>()
+                .to_ascii_lowercase(),
+            req,
+        }
+    }
+
+    fn left(&self) -> &'a str {
+        &self.req.left_context
+    }
+}
+
+/// 集めた文 1 つ。
+struct Known {
+    surface: String,
+    segments: Vec<(usize, String)>,
+    source: Source,
+}
+
+/// 集めた文。同じ表記は先に足したもの(ラティス → 外の文 → mitsume の順)だけを持つ。
+#[derive(Default)]
+struct Pool {
+    known: Vec<Known>,
+    /// AI が採点する分(先頭から並べた順)。
+    head: RankedSurfaces,
+    /// 採点しない分。ラティスの順のまま、並べた文の後ろに付ける。
+    tail: RankedSurfaces,
+    /// mitsume の 1 番目。
+    mitsume_top: Option<String>,
+}
+
+impl Pool {
+    fn find(&self, surface: &str) -> Option<&Known> {
+        self.known.iter().find(|k| k.surface == surface)
+    }
+
+    /// 新しい表記なら足す。もうあるか空なら `false`。
+    fn add(&mut self, surface: &str, segments: Vec<(usize, String)>, source: Source) -> bool {
+        if surface.is_empty() || self.find(surface).is_some() {
+            return false;
+        }
+        self.known.push(Known {
+            surface: surface.to_owned(),
+            segments,
+            source,
+        });
+        true
+    }
+
+    /// 並べた順の表記を候補にする。集めた文にない表記は AI が作った文(読み全体で 1 文節)。
+    fn into_choices(self, ranked: RankedSurfaces, input: &Input) -> Choices {
+        let mut out = Choices(Vec::with_capacity(ranked.len() + self.tail.len()));
+        for (surface, _) in ranked.iter().chain(&self.tail) {
+            let (segments, source) = match self.find(surface) {
+                Some(k) => (k.segments.clone(), k.source),
+                None => (vec![(input.len, surface.clone())], Source::Generated),
+            };
+            let choice = Choice {
+                segments: segments
+                    .into_iter()
+                    .map(|(n, s)| (n, rank::symbols_like_reading(&s, &input.reading)))
+                    .collect(),
+                reading: input.reading.clone(),
+                source,
+            };
+            let surface = choice.surface();
+            if out.0.iter().all(|c| c.surface() != surface) {
+                out.0.push(choice);
+            }
+        }
+        out
+    }
+}
+
+/// 良い順の候補。
+struct Choices(Vec<Choice>);
+
+impl Choices {
+    /// `choice` を 1 番目に置く。同じ表記が下にあれば取り除く。
+    fn promote(&mut self, choice: Choice) {
+        let surface = choice.surface();
+        self.0.retain(|c| c.surface() != surface);
+        self.0.insert(0, choice);
+    }
+
+    /// 今の 1 番目の一部を書き換えた文(読み全体で 1 文節)を 1 番目に置く。読みと出どころは引き継ぐ。
+    fn promote_rewrite(&mut self, len: usize, text: String) {
+        if let Some(first) = self.0.first().cloned() {
+            self.promote(Choice {
+                segments: vec![(len, text)],
+                ..first
+            });
+        }
+    }
+}
+
+/// 段ごとの時間(`ASTERIA_ENGINE_TIME` のとき標準エラーに出す)。
+struct Clock {
+    start: Instant,
+    gathered: Duration,
+    ranked: Duration,
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// 見直しを 1 つ動かし、`ASTERIA_ENGINE_TIME` のときは時間を出す。
+fn timed<T>(name: &str, run: impl FnOnce() -> Option<T>) -> Option<T> {
+    let start = Instant::now();
+    let got = run();
+    if knobs::timing() {
+        eprintln!(
+            "[{name}-time] {:.1} changed={}",
+            ms(start.elapsed()),
+            got.is_some()
+        );
+    }
+    got
+}
+
+impl Engine {
+    /// 読みと前後の文から文の候補を良い順に返す。
+    pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
+        let start = Instant::now();
+        let input = Input::new(req);
+        let mut pool = self.gather(&input);
+        let gathered = start.elapsed();
+        let (ranked, ai, plan) = self.rank(&input, &mut pool, cancel);
+        let clock = Clock {
+            start,
+            gathered,
+            ranked: start.elapsed(),
+        };
+        let mut choices = pool.into_choices(ranked, &input);
+        // AI で並べ替えられたときだけ。打ち切られたら、残りの段はしない。
+        if ai == AiOutcome::Ranked {
+            if !input.typed.is_empty() && !cancel.is_cancelled() {
+                self.fix_typed(&input, plan, &mut choices, &clock, cancel);
+            }
+            self.review(&input, &mut choices, cancel);
+        }
+        ChooseResult {
+            choices: choices.0,
+            ai,
+        }
+    }
+
+    /// 段 1: 文を集める。
+    fn gather(&mut self, input: &Input) -> Pool {
+        let Self {
+            dict,
+            scorer,
+            mitsume,
+            k,
+            ..
+        } = self;
+        // AI なしは上位 10 件だけ(評価の `evaluate_item` と同じ件数。件数で境界の違う文の混ざり方が変わる)。
+        let scored = scorer.is_some();
+        let n = if scored { TOP.max(*k) } else { TOP };
+        // mitsume の変換は CPU で 10〜100 ms かかるので、ラティスを作る間に別のスレッドで回す。
+        let hiragana = asteria_common::kana::kata_to_hira(&input.reading);
+        let (hyps, made) = std::thread::scope(|scope| {
+            let job = mitsume
+                .as_mut()
+                .map(|m| scope.spawn(|| m.convert(input.left(), &hiragana)));
+            let mut lattice = Lattice::new(Config::default());
+            lattice.set_reading(dict, &input.reading);
+            let hyps = generate_multi_boundary_sentences(&lattice, dict, n);
+            let made = job.map(|j| j.join().unwrap_or_default());
+            (hyps, made.unwrap_or_default())
+        });
+
+        let mut pool = Pool::default();
+        let mut lattice: RankedSurfaces = Vec::with_capacity(hyps.len());
+        for h in hyps {
+            let surface = h.surface();
+            if pool.add(&surface, h.segments, Source::Lattice) {
+                lattice.push((surface, h.cost));
+            }
+        }
+        let head_len = if scored { (*k).min(lattice.len()) } else { 0 };
+        let base_cost = lattice.first().map_or(0, |c| c.1);
+        let mut extras: RankedSurfaces = Vec::new();
+        for e in &input.req.extra {
+            let surface = e.surface();
+            if pool.add(&surface, e.segments.clone(), Source::Extra) {
+                extras.push((surface, base_cost));
+            }
+        }
+        pool.mitsume_top = made.first().cloned().filter(|s| !s.is_empty());
+        // mitsume の 1 番目が辞書の文の下の方(AI が採点しない所)にあるときは、採点する所へ足す。
+        if let Some(top) = &pool.mitsume_top {
+            if lattice[head_len..].iter().any(|(s, _)| s == top) {
+                extras.push((top.clone(), base_cost));
+            }
+        }
+        for surface in made {
+            let segments = vec![(input.len, surface.clone())];
+            if pool.add(&surface, segments, Source::Generated) {
+                extras.push((surface, base_cost));
+            }
+        }
+        let window = scorer
+            .as_ref()
+            .and_then(|s| s.scored_window())
+            .unwrap_or(usize::MAX);
+        pool.tail = lattice.split_off(head_len);
+        pool.head = rank::place_extras(&lattice, extras, window);
+        pool
+    }
+
+    /// 段 2: AI で並べる。打ち間違いの直しの候補(CPU だけ)は、AI(GPU)が並べている間に別のスレッドで作る。
+    /// 打ってすぐ Space を押すと、直しの候補作りが Space の後の待ちに 70 ms ほど足されていた(2026-12-02)。
+    fn rank(
+        &mut self,
+        input: &Input,
+        pool: &mut Pool,
+        cancel: &CancelToken,
+    ) -> (RankedSurfaces, AiOutcome, Option<TypoPlan>) {
+        let head = std::mem::take(&mut pool.head);
+        // GPU のない PC(docs/adr/0096): 採点器の代わりに mitsume の 1 番目を答えにする。
+        let Some(scorer) = self.scorer.as_mut() else {
+            let Some(top) = &pool.mitsume_top else {
+                return (head, AiOutcome::NoScorer, None);
+            };
+            let mut ranked = head;
+            if let Some(at) = ranked.iter().position(|(s, _)| s == top) {
+                ranked[..=at].rotate_right(1);
+            }
+            return (ranked, AiOutcome::Ranked, None);
+        };
+        // 設定で「打ち間違いを補正する」を切ったときは、直しの候補を作らない(英語の名前は直す)。
+        let fixer = self
+            .typo
+            .as_ref()
+            .filter(|_| effort::typo_on() && !input.typed.is_empty());
+        let dict = &self.dict;
+        let weights = &self.weights;
+        std::thread::scope(|scope| {
+            let planning = fixer
+                .map(|f| scope.spawn(|| f.prepare(dict, &input.typed, &input.reading, cancel)));
+            let scored = if head.is_empty() {
+                None
+            } else {
+                rank::rank_surfaces_scored(
+                    scorer.as_mut(),
+                    weights,
+                    input.left(),
+                    &input.reading,
+                    &head,
+                    cancel,
+                )
+            };
+            let (ranked, ai) = match scored {
+                Some((ranked, scores)) => (settle(input, ranked, scores), AiOutcome::Ranked),
+                None => (head, AiOutcome::Failed),
+            };
+            let plan = planning.and_then(|h| h.join().ok().flatten());
+            (ranked, ai, plan)
+        })
+    }
+
+    /// 段 3: 打ったキーから、英語の名前と打ち間違いを直す(docs/adr/0093 の段 2c)。
+    fn fix_typed(
+        &mut self,
+        input: &Input,
+        plan: Option<TypoPlan>,
+        choices: &mut Choices,
+        clock: &Clock,
+        cancel: &CancelToken,
+    ) {
+        let (Some(fixer), Some(scorer), Some(first)) = (
+            self.typo.as_ref(),
+            self.scorer.as_mut(),
+            choices.0.first().map(Choice::surface),
+        ) else {
+            return;
+        };
+        let english = self.english.as_ref().and_then(|e| {
+            e.fix(
+                &self.dict,
+                fixer,
+                scorer.as_mut(),
+                &input.typed,
+                &input.reading,
+                &first,
+                input.left(),
+                cancel,
+            )
+        });
+        let t_english = clock.start.elapsed();
+        let fix = match english {
+            Some(surface) => Some((input.reading.clone(), surface)),
+            None => plan
+                .and_then(|p| {
+                    fixer.decide(
+                        p,
+                        scorer.as_mut(),
+                        &input.typed,
+                        &first,
+                        input.left(),
+                        cancel,
+                    )
+                })
+                .map(|f| (f.reading, f.surface)),
+        };
+        if knobs::timing() {
+            eprintln!(
+                "[engine] chars={} lattice={:.1} rank={:.1} english={:.1} typo={:.1} fixed={}",
+                input.len,
+                ms(clock.gathered),
+                ms(clock.ranked - clock.gathered),
+                ms(t_english - clock.ranked),
+                ms(clock.start.elapsed() - t_english),
+                fix.is_some()
+            );
+        }
+        if let Some((reading, surface)) = fix {
+            choices.promote(Choice {
+                segments: vec![(input.len, surface)],
+                reading,
+                source: Source::Corrected,
+            });
+        }
+    }
+
+    /// 段 4: 1 番目の文を見直す。前の見直しで 1 番目が変わったら、次はその文を見直す。
+    fn review(&mut self, input: &Input, choices: &mut Choices, cancel: &CancelToken) {
+        let Some(scorer) = self.scorer.as_mut() else {
+            return;
+        };
+        let scorer = scorer.as_mut();
+        // 文節を 1 か所ずつ、同じ読みの別の表記にした文と比べる(思考時間の「じっくり」)。
+        if review::review_enabled() && !cancel.is_cancelled() {
+            if let Some(first) = choices.0.first().cloned() {
+                let better = timed("review", || {
+                    review::review(
+                        &self.dict,
+                        scorer,
+                        &first.reading,
+                        &first.segments,
+                        input.left(),
+                        cancel,
+                    )
+                });
+                if let Some(segments) = better {
+                    choices.promote(Choice { segments, ..first });
+                }
+            }
+        }
+        // 同じ読みの語が文に何度も出るとき、前の語をまねた所を選び直す(#372)。
+        if review::repeated_enabled() && !cancel.is_cancelled() {
+            if let Some(first) = choices.0.first() {
+                let surface = first.surface();
+                let better = timed("repeat", || {
+                    review::review_repeated(
+                        &self.dict,
+                        scorer,
+                        &first.reading,
+                        &surface,
+                        input.left(),
+                        rank::same_sentence_context(input.left()),
+                        cancel,
+                    )
+                });
+                if let Some(text) = better {
+                    choices.promote_rewrite(input.len, text);
+                }
+            }
+        }
+        // カタカナの語を英語にした文(クラウドフレア → Cloudflare)と比べる(思考時間の「じっくり」)。
+        if review::katakana_enabled() && !cancel.is_cancelled() {
+            if let (Some(lexicon), Some(first)) =
+                (self.katakana_english.as_ref(), choices.0.first())
+            {
+                let surface = first.surface();
+                let better =
+                    review::review_katakana(lexicon, scorer, &surface, input.left(), cancel);
+                if let Some(text) = better {
+                    choices.promote_rewrite(input.len, text);
+                }
+            }
+        }
+    }
+}
+
+/// AI の点数の順を、点数だけでは決められない所だけ規則で直す。
+fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> RankedSurfaces {
+    // 手がかりのない文で AI が寄りすぎる同音の字(治/直)を戻す。
+    rank::apply_homophone_bias(&mut ranked, &mut scores, input.left());
+    // 前の文がないときは、AI がはっきり上回らない限り辞書(Mozc)の 1 番目を残す(カード 99)。
+    let (true, Some(first)) = (input.left().is_empty(), input.req.extra.first()) else {
+        return ranked;
+    };
+    let incumbent = first.surface();
+    let before = knobs::trace_keep().then(|| {
+        let gap = ranked
+            .iter()
+            .position(|(s, _)| *s == incumbent)
+            .map(|p| scores[0] - scores[p]);
+        (ranked.first().map(|c| c.0.clone()).unwrap_or_default(), gap)
+    });
+    let kept = rank::keep_incumbent(&mut ranked, &mut scores, &incumbent, rank::keep_margins());
+    if !kept {
+        rank::incumbent_second(&mut ranked, &mut scores, &incumbent);
+    }
+    if let Some((top, gap)) = before {
+        eprintln!(
+            "[keep] 読み={} 辞書={incumbent} AI={top} 差={gap:?} 残した={kept}",
+            input.reading
+        );
+    }
+    ranked
+}
