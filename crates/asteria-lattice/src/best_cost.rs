@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use asteria_dict::Dictionary;
 
+use crate::number_node::Numbers;
 use crate::{Config, BOS_EOS_ID, MAX_SPAN, MAX_UNKNOWN_SPAN};
 
 /// ある位置から始まる語。表記の違いは見ないので、長さと文脈 ID が同じ語は一番安いものだけを持つ。
@@ -23,6 +24,7 @@ struct Word {
 pub struct BestCost<'d> {
     dict: &'d Dictionary,
     config: Config,
+    numbers: Option<Numbers>,
     /// ある位置から後ろの読み(最大 [`MAX_SPAN`] 文字)→ そこから始まる語(lid の順)。
     words: HashMap<String, Vec<Word>>,
 }
@@ -32,6 +34,7 @@ impl<'d> BestCost<'d> {
         Self {
             dict,
             config,
+            numbers: Numbers::new(dict),
             words: HashMap::new(),
         }
     }
@@ -48,11 +51,11 @@ impl<'d> BestCost<'d> {
                 continue;
             }
             let rest: String = reading[start..n.min(start + MAX_SPAN)].iter().collect();
-            let (dict, config) = (self.dict, self.config);
+            let (dict, config, numbers) = (self.dict, self.config, self.numbers);
             let words = self
                 .words
                 .entry(rest)
-                .or_insert_with_key(|rest| words_at(dict, config, rest));
+                .or_insert_with_key(|rest| words_at(dict, config, numbers, rest));
             // 前の語とのつながりは、同じ lid の語で使い回す。
             let mut joined: Option<(u16, i64)> = None;
             for w in words.iter() {
@@ -89,7 +92,7 @@ fn cheapest_by_rid(mut ends: Vec<(u16, i64)>) -> Vec<(u16, i64)> {
 }
 
 /// `rest` の先頭から始まる辞書の語と未知語。
-fn words_at(dict: &Dictionary, config: Config, rest: &str) -> Vec<Word> {
+fn words_at(dict: &Dictionary, config: Config, numbers: Option<Numbers>, rest: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     for m in dict.prefix_search(rest) {
         let chars = m.reading_chars();
@@ -98,6 +101,15 @@ fn words_at(dict: &Dictionary, config: Config, rest: &str) -> Vec<Word> {
             rid: e.rid,
             chars,
             cost: i32::from(e.cost),
+        }));
+    }
+    if let Some(numbers) = numbers.filter(|_| Numbers::may_start(rest.chars())) {
+        let rest: Vec<char> = rest.chars().collect();
+        words.extend(numbers.words(dict, &rest).into_iter().map(|w| Word {
+            lid: w.lid,
+            rid: w.rid,
+            chars: w.chars,
+            cost: w.cost,
         }));
     }
     let limit = MAX_UNKNOWN_SPAN.min(rest.chars().count());
