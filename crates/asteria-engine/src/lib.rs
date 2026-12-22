@@ -14,6 +14,7 @@
 
 pub mod effort;
 mod english;
+mod knobs;
 pub mod mitsume;
 pub(crate) mod review;
 mod scorer;
