@@ -100,6 +100,10 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は `capture_window.py` で見る。
    実機の確認項目は `docs/ACCEPTANCE.md`。
 
+main に入れた後の「Mozc (Windows)」が MSI を作ったら、公開の実行(2)の前に、その実行の番号で
+`gh workflow run app-matrix.yml -f run_id=<番号>` を回し、アプリの表(文字の消失・二重入力・クリックのずれ・入力モード)に × がないことを見る。
+キーとマウスを送る道具なので、普段の PC では動かさない(道具の側でも止まる)。
+
 検証済みCI成果物を再利用する場合はADR0044に従う。全CIと同じMSIの導入・実入力・削除が成功し、
 main統合後の差分が文書だけ、前の版よりProductVersionが大きく、成果物ハッシュが一致する場合に限る。
 CIのソースhead・checkout commit・run IDと公開用commitを残し、CI artifactのMSIを改変せずに公開する。
