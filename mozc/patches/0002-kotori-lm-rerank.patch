@@ -22028,7 +22028,7 @@ index 40a10582d..afd9f8593 100644
          ":engine_converter",
          ":engine_converter_interface",
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..a0200900e 100644
+index fd03a6c0c..11989b8ad 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -44,8 +44,10 @@
@@ -22170,7 +22170,7 @@ index fd03a6c0c..a0200900e 100644
  }
  
 +bool EngineConverter::KotoriTopIsReading() const {
-+  if (!config_->asteria_skip_reading_top()) return false;
++  if (!config_->asteria_space_skips_reading_top()) return false;
 +  if (segments_.conversion_segments_size() == 0) return false;
 +  for (const Segment& segment : segments_.conversion_segments()) {
 +    if (segment.candidates_size() == 0) return false;
@@ -23356,7 +23356,7 @@ index f8e3b43ec..096205d6f 100644
    virtual void Reset() = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..25b057e32 100644
+index 808058c64..b8fc5d01d 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -49,6 +49,7 @@
@@ -23379,7 +23379,7 @@ index 808058c64..25b057e32 100644
 +    // Asteria: Mozc の入力中の候補を確かめるため、Mozc と同じ出し方にする(既定は続きの予測だけ。docs/adr/0081)。
 +    config_->set_kotori_suggest_completions_only(false);
 +    // Asteria: Mozc の変換の試験は 1 番目がひらがなのものが多いので、Space で 2 番目へ進めない(既定はオン)。
-+    config_->set_asteria_skip_reading_top(false);
++    config_->set_asteria_space_skips_reading_top(false);
      request_ = std::make_shared<Request>();
  
      table_ = std::make_shared<composer::Table>();
@@ -23450,7 +23450,7 @@ index 808058c64..25b057e32 100644
 +  for (const bool skip : {false, true}) {
 +    for (const bool top_is_reading : {false, true}) {
 +      SCOPED_TRACE(skip * 2 + top_is_reading);
-+      config_->set_asteria_skip_reading_top(skip);
++      config_->set_asteria_space_skips_reading_top(skip);
 +      auto mock = std::make_shared<MockConverter>();
 +      EngineConverter converter(mock, request_, config_);
 +      composer_->Reset();
@@ -24823,7 +24823,7 @@ index ec0faf7e7..a75b28272 100644
  
    std::unique_ptr<config::Config> default_config;
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index abbf55d68..97c9e46d1 100644
+index abbf55d68..1e309b139 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -30,12 +30,63 @@
@@ -25978,7 +25978,7 @@ index abbf55d68..97c9e46d1 100644
 +  kotoriLmModelComboBox_->setCurrentIndex(
 +      static_cast<int>(config.kotori_lm_model()));
 +  kotoriLmPredictCheckBox_->setChecked(config.kotori_lm_predict());
-+  kotoriShareInputModeCheckBox_->setChecked(config.kotori_share_input_mode());
++  kotoriShareInputModeCheckBox_->setChecked(config.asteria_share_input_mode());
 +  kotoriLmCorrectionCheckBox_->setChecked(config.kotori_lm_correction());
 +  kotoriAiTypoCorrectionCheckBox_->setChecked(config.kotori_ai_typo_correction());
 +  kotoriLiveConversionCheckBox_->setChecked(config.kotori_live_conversion());
@@ -26013,7 +26013,7 @@ index abbf55d68..97c9e46d1 100644
 +  config->set_kotori_lm_model(static_cast<config::Config::KotoriLmModel>(
 +      kotoriLmModelComboBox_->currentIndex()));
 +  config->set_kotori_lm_predict(kotoriLmPredictCheckBox_->isChecked());
-+  config->set_kotori_share_input_mode(
++  config->set_asteria_share_input_mode(
 +      kotoriShareInputModeCheckBox_->isChecked());
 +  config->set_kotori_lm_correction(kotoriLmCorrectionCheckBox_->isChecked());
 +  config->set_kotori_ai_typo_correction(kotoriAiTypoCorrectionCheckBox_->isChecked());
@@ -26884,7 +26884,7 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..8d86023e5
+index 000000000..9f9fb941f
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
 @@ -0,0 +1,741 @@
@@ -26961,7 +26961,7 @@ index 000000000..8d86023e5
 +    {"auto_conversion_key", 0, 15},
 +    {"shift_key_mode_switch", 0, 2},
 +    {"use_mode_indicator", 0, 0},
-+    {"kotori_share_input_mode", 0, 0},
++    {"asteria_share_input_mode", 0, 0},
 +    // 予測
 +    {"use_history_suggest", 0, 0},
 +    {"use_dictionary_suggest", 0, 0},
@@ -26987,7 +26987,7 @@ index 000000000..8d86023e5
 +    {"asteria_use_integrated_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
 +    {"asteria_settings_theme", 0, 2},
-+    {"asteria_skip_reading_top", 0, 0},
++    {"asteria_space_skips_reading_top", 0, 0},
 +    {"kotori_recent_conversions", 0, 0},
 +    {"kotori_lm_model_path", 0, 1024},  // 文字列の長さの上限
 +};
@@ -30455,7 +30455,7 @@ index 000000000..af30c139a
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..094c4e334
+index 000000000..bbe55c8ea
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1550 @@
@@ -30735,7 +30735,7 @@ index 000000000..094c4e334
 +            { type: 'switch', key: 'use_spelling_correction', label: '読みの覚え違いを候補に出す' },
 +            { type: 'switch', key: 'use_local_usage_dictionary', label: '言葉の使い分けを候補の横に出す' },
 +            {
-+              type: 'switch', key: 'asteria_skip_reading_top', label: '1 番目がひらがなのままなら、Space で 2 番目を選ぶ',
++              type: 'switch', key: 'asteria_space_skips_reading_top', label: '1 番目がひらがなのままなら、Space で 2 番目を選ぶ',
 +              desc: '打った読みと同じ候補で止まらず、1 回目の Space で次の候補へ進みます。',
 +            },
 +          ],
@@ -30767,7 +30767,7 @@ index 000000000..094c4e334
 +              type: 'switch', key: 'use_mode_indicator', label: '入力モード(あ・A)をカーソルの近くに出す',
 +            },
 +            {
-+              type: 'switch', key: 'kotori_share_input_mode', label: '入力モードをすべてのアプリで共有する',
++              type: 'switch', key: 'asteria_share_input_mode', label: '入力モードをすべてのアプリで共有する',
 +            },
 +          ],
 +        },
@@ -31940,11 +31940,11 @@ index 000000000..094c4e334
 +      use_emoticon_conversion: true, use_date_conversion: true, use_emoji_conversion: true,
 +      use_number_conversion: true, use_calculator: true, use_t13n_conversion: true, use_zip_code_conversion: true,
 +      use_spelling_correction: true, auto_switch_composition_mode: true, use_auto_conversion: false,
-+      auto_conversion_key: 13, shift_key_mode_switch: 1, use_mode_indicator: true, kotori_share_input_mode: true,
++      auto_conversion_key: 13, shift_key_mode_switch: 1, use_mode_indicator: true, asteria_share_input_mode: false,
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_skip_reading_top: true,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false,
 +      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -32530,7 +32530,7 @@ index b0c1e6cf6..d26d16a67 100644
    required CommandType type = 1;
  
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..b7143107e 100644
+index 7d735374e..2dd28b8f5 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -32542,7 +32542,7 @@ index 7d735374e..b7143107e 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,86 @@ message Config {
+@@ -360,6 +360,91 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -32574,8 +32574,7 @@ index 7d735374e..b7143107e 100644
 +  optional bool kotori_lm_correction = 205 [default = true];
 +  // Kotori: 変換候補の末尾の文字種メニューを表示しない。F6〜F10は維持。
 +  optional bool kotori_hide_character_types = 206 [default = true];
-+  // Kotori: 最後に使った入力モード(オン/オフと、ひらがな・カタカナ等)を全アプリで共有する
-+  // (カード 84)。パスワード欄などで入力の種類から強制された状態は共有しない。
++  // Kotori: 使わない(既定オンだったころの入力モードの共有)。既定をオフにしたので 224 に移した。
 +  optional bool kotori_share_input_mode = 207 [default = true];
 +  // Kotori: ライブ変換。入力中、AI の変換結果を未確定の文字として表示する(docs/adr/0077)。
 +  // Enter で表示どおりに確定し、Space で候補を出す。既定はオフ。
@@ -32619,12 +32618,18 @@ index 7d735374e..b7143107e 100644
 +  optional uint32 asteria_candidate_theme = 219 [default = 0];
 +  // Asteria: 設定画面の配色。値の意味は asteria_candidate_theme と同じ。
 +  optional uint32 asteria_settings_theme = 221 [default = 0];
-+  // Asteria: Space で 1 番目の候補が打った読みのまま(ひらがな)なら、そこで止まらずに 2 番目を選ぶ
-+  // (2026-12-21 の利用者の指示。文字が変わらない Space 1 回分の空振りをなくす)。
++  // Asteria: 使わない(既定オンだったころの「ひらがなの 1 番目を Space で飛ばす」)。既定をオフに戻したので 225 に移した。
 +  optional bool asteria_skip_reading_top = 222 [default = true];
 +  // Asteria 5.12.4: 全角・半角の表を、英数字は半角の既定に移したか。前の既定(英数字も全角)のまま保存された
 +  // 表を一度だけ新しい既定に置き換えるための印(config_handler.cc)。
 +  optional bool asteria_character_form_v2 = 223 [default = false];
++  // Asteria: 最後に使った入力モード(オン/オフと、ひらがな・カタカナ等)を全アプリで共有する
++  // (カード 84)。既定はオフで、入力モードはアプリごとに保つ(2026-12-22 の利用者の指示)。
++  // パスワード欄などで入力の種類から強制された状態は共有しない。
++  optional bool asteria_share_input_mode = 224 [default = false];
++  // Asteria: Space で 1 番目の候補が打った読みのまま(ひらがな)なら、そこで止まらずに 2 番目を選ぶ
++  // (2026-12-21 に既定オンで入れ、2026-12-22 の利用者の指示で既定オフに戻した)。
++  optional bool asteria_space_skips_reading_top = 225 [default = false];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -53874,7 +53879,7 @@ index 4718077e2..9532e7021 100644
        if (is_passed) {
          std::cout << "[ PASSED ] " << filepath << std::endl;
 diff --git a/src/session/session_handler_scenario_test.cc b/src/session/session_handler_scenario_test.cc
-index 1bce7497e..2cd0d4df6 100644
+index 1bce7497e..ffa49ba75 100644
 --- a/src/session/session_handler_scenario_test.cc
 +++ b/src/session/session_handler_scenario_test.cc
 @@ -44,9 +44,12 @@
@@ -53899,7 +53904,7 @@ index 1bce7497e..2cd0d4df6 100644
 +    config::Config config = config::ConfigHandler::DefaultConfig();
 +    config.set_kotori_suggest_completions_only(false);
 +    // Asteria: 場面の台本は Mozc の動き(1 番目がひらがなでも Space で止まる)で書かれている。
-+    config.set_asteria_skip_reading_top(false);
++    config.set_asteria_space_skips_reading_top(false);
 +    // Asteria: 場面の台本は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。
 +    config::ConfigHandler::SetMozcCharacterFormRules(&config);
 +    config::ConfigHandler::SetConfig(config);
@@ -54162,7 +54167,7 @@ index 4d3669e06..d436673f7 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..cca5017de 100644
+index 012d822a5..6026abb16 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -27,6 +27,8 @@
@@ -54208,7 +54213,7 @@ index 012d822a5..cca5017de 100644
 +    config::Config config = session->context().GetConfig();
 +    config.set_kotori_suggest_completions_only(false);
 +    // Asteria: Mozc の試験は 1 番目がひらがなの変換が多いので、Space で 2 番目へ進めない(既定はオン)。
-+    config.set_asteria_skip_reading_top(false);
++    config.set_asteria_space_skips_reading_top(false);
 +    // Asteria: Mozc の試験は、英数字を打っている間は全角の表(Mozc の既定)で書かれている。
 +    config::ConfigHandler::SetMozcCharacterFormRules(&config);
 +    session->SetConfig(config);
@@ -54228,7 +54233,7 @@ index 012d822a5..cca5017de 100644
 +    Session session(engine);
 +    InitSessionToPrecomposition(&session);
 +    config::Config config = session.context().GetConfig();
-+    config.set_asteria_skip_reading_top(skip);
++    config.set_asteria_space_skips_reading_top(skip);
 +    session.SetConfig(config);
 +
 +    commands::Command command;
@@ -54308,7 +54313,7 @@ index 012d822a5..cca5017de 100644
    InitSessionToPrecomposition(&session);
 +  config::Config config;
 +  config.set_use_cascading_window(true);  // このテストは副候補欄を含む出力を検証。
-+  config.set_asteria_skip_reading_top(false);  // Asteria: Mozc の動きを確かめる。
++  config.set_asteria_space_skips_reading_top(false);  // Asteria: Mozc の動きを確かめる。
 +  session.SetConfig(config);
    commands::Command command;
  
@@ -54317,7 +54322,7 @@ index 012d822a5..cca5017de 100644
    config::Config config;
    config.set_numpad_character_form(config::Config::NUMPAD_DIRECT_INPUT);
    // Update KeyEventTransformer
-+  config.set_asteria_skip_reading_top(false);  // Asteria: Mozc の動きを確かめる。
++  config.set_asteria_space_skips_reading_top(false);  // Asteria: Mozc の動きを確かめる。
    session.SetConfig(config);
  
    // Undo requires capability DELETE_PRECEDING_TEXT.
@@ -55429,14 +55434,14 @@ index ada11a64a..386a52361 100644
  REVISION = 100
  
 diff --git a/src/win32/base/config_snapshot.cc b/src/win32/base/config_snapshot.cc
-index 2a28811ff..f876e4425 100644
+index 2a28811ff..befc40cb5 100644
 --- a/src/win32/base/config_snapshot.cc
 +++ b/src/win32/base/config_snapshot.cc
 @@ -50,6 +50,7 @@ struct StaticConfigSnapshot {
    bool use_kana_input;
    bool use_keyboard_to_change_preedit_method;
    bool use_mode_indicator;
-+  bool kotori_share_input_mode;
++  bool asteria_share_input_mode;
    size_t num_direct_mode_keys;
    KeyInformation direct_mode_keys[kMaxDirectModeKeys];
  };
@@ -55444,7 +55449,7 @@ index 2a28811ff..f876e4425 100644
    snapshot.use_keyboard_to_change_preedit_method =
        config->use_keyboard_to_change_preedit_method();
    snapshot.use_mode_indicator = config->use_mode_indicator();
-+  snapshot.kotori_share_input_mode = config->kotori_share_input_mode();
++  snapshot.asteria_share_input_mode = config->asteria_share_input_mode();
  
    const auto& direct_mode_keys =
        KeyInfoUtil::ExtractSortedDirectModeKeys(*config);
@@ -55454,7 +55459,7 @@ index 2a28811ff..f876e4425 100644
        use_keyboard_to_change_preedit_method(false),
 -      use_mode_indicator(false) {}
 +      use_mode_indicator(false),
-+      kotori_share_input_mode(false) {}
++      asteria_share_input_mode(false) {}
  
  // static
  bool ConfigSnapshot::Get(Info* info) {
@@ -55462,12 +55467,12 @@ index 2a28811ff..f876e4425 100644
    info->use_keyboard_to_change_preedit_method =
        cached_snapshot.use_keyboard_to_change_preedit_method;
    info->use_mode_indicator = cached_snapshot.use_mode_indicator;
-+  info->kotori_share_input_mode = cached_snapshot.kotori_share_input_mode;
++  info->asteria_share_input_mode = cached_snapshot.asteria_share_input_mode;
    info->direct_mode_keys.resize(cached_snapshot.num_direct_mode_keys);
    for (size_t i = 0; i < cached_snapshot.num_direct_mode_keys; ++i) {
      info->direct_mode_keys[i] = cached_snapshot.direct_mode_keys[i];
 diff --git a/src/win32/base/config_snapshot.h b/src/win32/base/config_snapshot.h
-index 2393c119e..6431e18b6 100644
+index 2393c119e..2a1505027 100644
 --- a/src/win32/base/config_snapshot.h
 +++ b/src/win32/base/config_snapshot.h
 @@ -43,6 +43,8 @@ class ConfigSnapshot {
@@ -55475,7 +55480,7 @@ index 2393c119e..6431e18b6 100644
      bool use_keyboard_to_change_preedit_method;
      bool use_mode_indicator;
 +    // Kotori: 入力モードを全アプリで共有する(カード 84)。
-+    bool kotori_share_input_mode;
++    bool asteria_share_input_mode;
      std::vector<KeyInformation> direct_mode_keys;
      Info();
    };
@@ -56485,10 +56490,10 @@ index 684d46e93..b03135e3a 100644
  }  // namespace
 diff --git a/src/win32/tip/tip_shared_input_mode.cc b/src/win32/tip/tip_shared_input_mode.cc
 new file mode 100644
-index 000000000..facd24d48
+index 000000000..5816477d4
 --- /dev/null
 +++ b/src/win32/tip/tip_shared_input_mode.cc
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,121 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "win32/tip/tip_shared_input_mode.h"
@@ -56563,10 +56568,33 @@ index 000000000..facd24d48
 +  if (change.password_field) {
 +    return false;
 +  }
++  // Asteria: 入力モードを自分で決めるアプリとは戻し合わない(#373)。
++  if (change.app_controls_input_mode) {
++    return false;
++  }
 +  if (change.ms_since_focus_event > kSharedModeFocusGuardMs) {
 +    return false;
 +  }
 +  return change.restores_since_focus_event < kSharedModeMaxRestoresPerFocus;
++}
++
++bool IsAppControlledChange(const TipModeChange& change) {
++  if (change.written_by_tip || IsUserToggle(change)) {
++    return false;
++  }
++  if (!change.has_keyboard_focus) {
++    return false;
++  }
++  // 入力欄の種類やパスワード欄で決まるモードは、その欄だけのもの。
++  if (change.overridden_by_input_scope || change.password_field) {
++    return false;
++  }
++  return change.ms_since_focus_event > kSharedModeFocusGuardMs;
++}
++
++bool ShouldApplySharedInputModeOnFocus(bool focus_within_app,
++                                       bool app_controls_input_mode) {
++  return !(focus_within_app && app_controls_input_mode);
 +}
 +
 +int32_t EncodeSharedModeDecision(const TipModeChange& change, bool published,
@@ -56579,7 +56607,8 @@ index 000000000..facd24d48
 +         (change.has_keyboard_focus ? 4 : 0) |
 +         (change.overridden_by_input_scope ? 8 : 0) |
 +         (change.password_field ? 16 : 0) | (published ? 32 : 0) |
-+         (restored ? 64 : 0) | (centis(change.ms_since_user_action) << 8) |
++         (restored ? 64 : 0) | (change.app_controls_input_mode ? 128 : 0) |
++         (centis(change.ms_since_user_action) << 8) |
 +         (centis(change.ms_since_focus_event) << 16);
 +}
 +
@@ -56588,10 +56617,10 @@ index 000000000..facd24d48
 +}  // namespace mozc
 diff --git a/src/win32/tip/tip_shared_input_mode.h b/src/win32/tip/tip_shared_input_mode.h
 new file mode 100644
-index 000000000..dd0e0c62f
+index 000000000..43a6b53a2
 --- /dev/null
 +++ b/src/win32/tip/tip_shared_input_mode.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,114 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +// Kotori: アプリをまたいで入力モードを 1 つに保つための判断(カード 84)。
@@ -56654,6 +56683,9 @@ index 000000000..dd0e0c62f
 +  uint64_t ms_since_focus_event = UINT64_MAX;
 +  // 直前のフォーカスの変化の後に、共有の値へ戻した回数。
 +  int restores_since_focus_event = 0;
++  // Asteria: このアプリが入力欄の中で自分で IME を切り替えたことがあるか(IsAppControlledChange)。
++  // Excel の「データの入力規則」のように、セルごとにオン/オフを決めるアプリ(#373)。
++  bool app_controls_input_mode = false;
 +};
 +
 +// 利用者の操作から、この時間内に TIP が書いた変化だけを利用者の選択とみなす。
@@ -56677,9 +56709,22 @@ index 000000000..dd0e0c62f
 +                                  const TipSharedInputMode& current,
 +                                  const TipSharedInputMode& shared);
 +
++// Asteria: アプリが入力欄の中で自分で IME を切り替えた変化か(#373)。フォーカスが変わってから
++// しばらく経ってからの、利用者でも TIP でもない変化。新しい窓・欄の既定値でオフにされるのは
++// フォーカスの直後なので含まない。Excel はセルを移るたびに(フォーカスの変化なしに)入力規則の
++// オン/オフを書く。
++bool IsAppControlledChange(const TipModeChange& change);
++
++// Asteria: フォーカスの変化の後に共有の値を当てはめるか(#373)。入力モードを自分で決める
++// アプリの中で入力欄を移ったときは、アプリの指定に任せる(Excel はセルの編集を始めると
++// 入力欄が替わる。そこで共有の値を当てはめると、オフのセルで日本語になっていた)。
++// アプリを切り替えたとき(スレッドのフォーカス・TIP の起動)は当てはめる。
++bool ShouldApplySharedInputModeOnFocus(bool focus_within_app,
++                                       bool app_controls_input_mode);
++
 +// 最後の判断の記録(診断用)。グローバル compartment に置き、外から読めるようにする。
 +// 下位から written_by_tip, toggle_key_down, has_keyboard_focus,
-+// overridden_by_input_scope, password_field, published, restored の各 1 ビット、
++// overridden_by_input_scope, password_field, published, restored, app_controls_input_mode の各 1 ビット、
 +// 8 ビット目から利用者の操作からの時間(10 ミリ秒単位、最大 255)、16 ビット目から
 +// フォーカスの変化からの時間(同じ)。
 +int32_t EncodeSharedModeDecision(const TipModeChange& change, bool published,
@@ -56692,10 +56737,10 @@ index 000000000..dd0e0c62f
 +#endif  // MOZC_WIN32_TIP_TIP_SHARED_INPUT_MODE_H_
 diff --git a/src/win32/tip/tip_shared_input_mode_test.cc b/src/win32/tip/tip_shared_input_mode_test.cc
 new file mode 100644
-index 000000000..e42474a6d
+index 000000000..f5128e598
 --- /dev/null
 +++ b/src/win32/tip/tip_shared_input_mode_test.cc
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,241 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "win32/tip/tip_shared_input_mode.h"
@@ -56868,6 +56913,69 @@ index 000000000..e42474a6d
 +  change.restores_since_focus_event = kSharedModeMaxRestoresPerFocus;
 +  EXPECT_FALSE(ShouldRestoreSharedInputMode(change, Mode(false, kHiragana),
 +                                            Mode(true, kHiragana)));
++}
++
++// Excel の「データの入力規則」: セルを移ると、フォーカスの変化なしに Excel がオン/オフを書く(#373)。
++TipModeChange ExcelCellRule() {
++  TipModeChange change;
++  change.written_by_tip = false;
++  change.ms_since_user_action = 5000;  // 矢印キー・Enter は TIP を通らない
++  change.has_keyboard_focus = true;
++  change.ms_since_focus_event = 10000;
++  return change;
++}
++
++TEST(TipSharedInputModeTest, AppSwitchingModeInsideFieldControlsInputMode) {
++  EXPECT_TRUE(IsAppControlledChange(ExcelCellRule()));
++  // その変化は全体の値に書かない。
++  EXPECT_FALSE(ShouldPublishSharedInputMode(ExcelCellRule()));
++}
++
++TEST(TipSharedInputModeTest, ResetRightAfterFocusIsNotAppControl) {
++  // 新しい窓・欄の既定値でオフにされるのはフォーカスの直後。アプリの指定とはみなさない。
++  EXPECT_FALSE(IsAppControlledChange(ResetAfterFocus()));
++  TipModeChange change = ExcelCellRule();
++  change.ms_since_focus_event = kSharedModeFocusGuardMs;
++  EXPECT_FALSE(IsAppControlledChange(change));
++}
++
++TEST(TipSharedInputModeTest, UserOrBackgroundChangeIsNotAppControl) {
++  EXPECT_FALSE(IsAppControlledChange(UserToggle()));
++  TipModeChange hotkey = ExcelCellRule();
++  hotkey.toggle_key_down = true;
++  EXPECT_FALSE(IsAppControlledChange(hotkey));
++  TipModeChange background = ExcelCellRule();
++  background.has_keyboard_focus = false;
++  EXPECT_FALSE(IsAppControlledChange(background));
++  TipModeChange password = ExcelCellRule();
++  password.password_field = true;
++  EXPECT_FALSE(IsAppControlledChange(password));
++}
++
++TEST(TipSharedInputModeTest, DoesNotFightAppThatControlsInputMode) {
++  // Excel でオフのセルを編集して Enter で次のセルへ移ると、入力欄が替わった直後に Excel が
++  // オンにする。以前はそれを全体の値(オフ)に戻し、日本語に戻らなかった(#373)。
++  TipModeChange change = ResetAfterFocus();
++  change.app_controls_input_mode = true;
++  EXPECT_FALSE(ShouldRestoreSharedInputMode(change, Mode(true, kHiragana),
++                                            Mode(false, kHiragana)));
++  EXPECT_FALSE(ShouldRestoreSharedInputMode(change, Mode(false, kHiragana),
++                                            Mode(true, kHiragana)));
++}
++
++TEST(TipSharedInputModeTest, AppliesSharedModeOnFocusUnlessAppControlsIt) {
++  // アプリを切り替えたときは、いつも最後に使ったモードで始める。
++  EXPECT_TRUE(ShouldApplySharedInputModeOnFocus(false, false));
++  EXPECT_TRUE(ShouldApplySharedInputModeOnFocus(false, true));
++  // 同じアプリの中で欄を移ったときは、そのアプリが自分で決めるなら任せる。
++  EXPECT_TRUE(ShouldApplySharedInputModeOnFocus(true, false));
++  EXPECT_FALSE(ShouldApplySharedInputModeOnFocus(true, true));
++}
++
++TEST(TipSharedInputModeTest, DecisionRecordKeepsAppControl) {
++  TipModeChange change = ExcelCellRule();
++  change.app_controls_input_mode = true;
++  EXPECT_EQ(EncodeSharedModeDecision(change, false, false) & 128, 128);
 +}
 +
 +}  // namespace
@@ -57151,7 +57259,7 @@ index af4753385..c95fb194f 100644
      return false;
    }
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index beaef1a55..645da9b5f 100644
+index beaef1a55..1bb16515a 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -31,6 +31,7 @@
@@ -57208,7 +57316,7 @@ index beaef1a55..645da9b5f 100644
      }
  
 +    // Kotori: 新しく入力を始めたアプリも、最後に使った入力モードで始める(カード 84)。
-+    KotoriOnFocusEvent();
++    KotoriOnFocusEvent(/*focus_within_app=*/false);
 +
      // Copy the initial mode.
      DWORD native_mode = 0;
@@ -57220,7 +57328,7 @@ index beaef1a55..645da9b5f 100644
 +    // Kotori: 同じアプリの中で入力欄を移ったときも、最後に使った入力モードに合わせる。
 +    // 入力欄ごとに IME の状態を持つアプリ(IMM32 の入力コンテキスト)は、新しい欄で
 +    // オフに戻すため(カード 84)。
-+    KotoriOnFocusEvent();
++    KotoriOnFocusEvent(/*focus_within_app=*/true);
      OnDocumentMgrChanged(focused);
      return S_OK;
    }
@@ -57229,7 +57337,7 @@ index beaef1a55..645da9b5f 100644
    STDMETHODIMP OnSetThreadFocus() override {
      EnsureKanaLockUnlocked();
 +    // Kotori: アプリを切り替えたら、最後に使った入力モードに合わせる(カード 84)。
-+    KotoriOnFocusEvent();
++    KotoriOnFocusEvent(/*focus_within_app=*/false);
  
      // A temporary workaround for b/24793812.  When previous attempt to
      // establish conection failed, retry again as if this was the first attempt.
@@ -57329,14 +57437,14 @@ index beaef1a55..645da9b5f 100644
    void UpdateLangbar(bool enabled, uint32_t mozc_mode) override {
      langbar_.UpdateMenu(enabled, mozc_mode);
    }
-@@ -1002,6 +1063,225 @@ class TipTextServiceImpl
+@@ -1002,6 +1063,252 @@ class TipTextServiceImpl
      return static_cast<TipTextServiceImpl*>(::TlsGetValue(g_tls_index));
    }
  
 +  // Kotori: 入力モードを全アプリで共有する(カード 84)。
 +  static bool KotoriShareInputModeEnabled() {
 +    ConfigSnapshot::Info snapshot;
-+    return ConfigSnapshot::Get(&snapshot) && snapshot.kotori_share_input_mode;
++    return ConfigSnapshot::Get(&snapshot) && snapshot.asteria_share_input_mode;
 +  }
 +
 +  // キーボードの入力を受けているスレッドか。裏のアプリが自分で変えたモードは共有しない。
@@ -57357,8 +57465,15 @@ index beaef1a55..645da9b5f 100644
 +    // Windows が IME の切り替えとして扱うキーだけを見る。英数・カタカナ/ひらがな・変換などは
 +    // TIP が処理する(written_by_tip で分かる)うえ、離した通知が来ずに押されたままに見える
 +    // ことがある(2026-11-10 の実機でカタカナ/ひらがなキー)。
++    // Asteria: VK_DBE_SBCSCHAR・VK_DBE_DBCSCHAR(0xF3・0xF4)は見ない(#373)。日本語キーボードでは
++    // Windows がこの 2 つを IME の状態の表示に使い、オフなら 0xF3、オンなら 0xF4 を常に
++    // 「押されている」状態にする(2026-12-22 の実機)。見ていたため、アプリが書いた変化まで
++    // 利用者の切り替えとして全体に書いていた。日本語キーボードの 半角/全角 は TIP が処理する
++    // (written_by_tip で分かる)。
 +    constexpr int kToggleKeys[] = {
-+        VK_KANJI, VK_DBE_SBCSCHAR, VK_DBE_DBCSCHAR, VK_IME_ON, VK_IME_OFF,
++        VK_KANJI,
++        VK_IME_ON,
++        VK_IME_OFF,
 +    };
 +    for (const int key : kToggleKeys) {
 +      if ((::GetKeyState(key) & 0x8000) != 0) {
@@ -57402,9 +57517,23 @@ index beaef1a55..645da9b5f 100644
 +
 +  // アプリの起動・切り替え、入力欄の移動。共有の値を当てはめ、直後に OS やアプリが新しい
 +  // 窓・欄の既定値(オフ)で上書きしたら戻せるように時刻を覚える。
-+  void KotoriOnFocusEvent() {
-+    kotori_last_focus_event_ = ::GetTickCount64();
++  // focus_within_app: 同じアプリの中で入力欄が替わった(ITfThreadMgrEventSink::OnSetFocus)。
++  // アプリの切り替え(スレッドのフォーカス)の直後に来たものは、切り替えの一部として扱う。
++  void KotoriOnFocusEvent(bool focus_within_app) {
++    const ULONGLONG now = ::GetTickCount64();
++    if (!focus_within_app) {
++      kotori_last_thread_focus_event_ = now;
++    } else if (now - kotori_last_thread_focus_event_ <=
++               kSharedModeFocusGuardMs) {
++      focus_within_app = false;
++    }
++    kotori_last_focus_event_ = now;
 +    kotori_restores_since_focus_ = 0;
++    // Asteria: 入力モードを自分で決めるアプリの中で欄を移ったときは、アプリに任せる(#373)。
++    if (!ShouldApplySharedInputModeOnFocus(focus_within_app,
++                                           kotori_app_controls_input_mode_)) {
++      return;
++    }
 +    // Asteria: その場では当てはめず、メッセージループに戻ってから当てはめる(#308)。アプリをクリックで
 +    // 前に出したときは、Windows がそのクリックの「押す」を処理している最中にここが呼ばれる。
 +    // ここで compartment と IMM の状態を書くと、同じ「押す」がもう一度読まれてダブルクリックに
@@ -57467,6 +57596,12 @@ index beaef1a55..645da9b5f 100644
 +    change.password_field = KotoriFocusedPasswordField();
 +    change.ms_since_focus_event = now - kotori_last_focus_event_;
 +    change.restores_since_focus_event = kotori_restores_since_focus_;
++    // Asteria: アプリが入力欄の中で自分で切り替えたら、このアプリは入力モードを自分で決めると
++    // 覚える(#373)。以後、このアプリの中ではアプリの指定を戻さない。
++    if (IsAppControlledChange(change)) {
++      kotori_app_controls_input_mode_ = true;
++    }
++    change.app_controls_input_mode = kotori_app_controls_input_mode_;
 +
 +    const std::optional<TipSharedInputMode> shared =
 +        TipStatus::GetSharedInputMode(thread_mgr_.get());
@@ -57555,7 +57690,7 @@ index beaef1a55..645da9b5f 100644
    HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
      // nullptr document is not an error.
      if (document_mgr != nullptr) {
-@@ -1332,6 +1612,7 @@ class TipTextServiceImpl
+@@ -1332,6 +1639,7 @@ class TipTextServiceImpl
      if (!::IsWindow(task_window_handle_)) {
        return S_FALSE;
      }
@@ -57563,7 +57698,7 @@ index beaef1a55..645da9b5f 100644
      ::DestroyWindow(task_window_handle_);
      task_window_handle_ = nullptr;
      return S_OK;
-@@ -1349,6 +1630,10 @@ class TipTextServiceImpl
+@@ -1349,6 +1657,10 @@ class TipTextServiceImpl
          self->OnUpdateUI();
          return 0;
        }
@@ -57574,7 +57709,7 @@ index beaef1a55..645da9b5f 100644
      }
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
-@@ -1452,6 +1737,16 @@ class TipTextServiceImpl
+@@ -1452,6 +1764,20 @@ class TipTextServiceImpl
    // Stores the flag passed to ActivateEx.
    DWORD activate_flags_;
  
@@ -57583,6 +57718,10 @@ index beaef1a55..645da9b5f 100644
 +  // Kotori: 最後にフォーカスが変わった時刻と、その後に共有の値へ戻した回数。
 +  ULONGLONG kotori_last_focus_event_ = 0;
 +  int kotori_restores_since_focus_ = 0;
++  // Asteria: アプリの切り替え(スレッドのフォーカス・起動)の時刻と、このアプリが入力モードを
++  // 自分で決めるか(#373)。
++  ULONGLONG kotori_last_thread_focus_event_ = 0;
++  bool kotori_app_controls_input_mode_ = false;
 +  // Kotori: 共有の値を当てはめている間(その変更通知では書きも戻しもしない)。
 +  bool kotori_applying_shared_mode_ = false;
 +  // Asteria: フォーカスの変化の後に共有の値を当てはめるタイマー(スレッドのタイマー。#308)。
@@ -57591,7 +57730,7 @@ index beaef1a55..645da9b5f 100644
    // Represents the cookie ID for the thread manager.
    DWORD thread_mgr_cookie_;
  
-@@ -1481,6 +1776,8 @@ class TipTextServiceImpl
+@@ -1481,6 +1807,8 @@ class TipTextServiceImpl
    PreservedKeyMap preserved_key_map_;
    std::unique_ptr<TipThreadContext> thread_context_;
    HWND task_window_handle_;
