@@ -895,7 +895,10 @@ def run_app(name, desk, out, cases):
         for x in (a.other, a):
             x.start()
             ime_ready(x)
-        result["tip_loaded"] = str(desk.pid(a.hwnd)) in [r[1] for r in tasklist("/M", "mozc_tip64*")]
+        loaded = tasklist("/M", "mozc_tip64*")
+        # コマンドの窓は、窓の持ち主として中で動くプログラムを返す。部品を読み込むのは、窓を描く conhost.exe のほう。
+        result["tip_loaded"] = (any(r[0].lower() == "conhost.exe" for r in loaded) if name == "console"
+                                else str(desk.pid(a.hwnd)) in [r[1] for r in loaded])
         before = asteria_pids()
         for case in [c for c in cases if c.__name__ not in a.skip]:
             row = run_case(a, case, out)
@@ -1039,7 +1042,7 @@ def main():
     ap.add_argument("--msi", type=Path, help="入れてから試す。付けなければ、入っているものを試す")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--apps", default=",".join([*APPS, *SPECIAL]))
-    ap.add_argument("--cases", default=",".join(c.__name__ for c in CASES))
+    ap.add_argument("--cases", default=",".join(c.__name__ for c in CASES), help="打つ操作。同じものを並べると、その回数だけ打つ")
     args = ap.parse_args()
     if not disposable():
         raise SystemExit("キーとマウスを送るので、使い捨ての Windows(GitHub Actions・Windows Sandbox)でだけ動かす")
@@ -1049,7 +1052,8 @@ def main():
     prepare(args.msi and args.msi.resolve(), out)
     desk = Desk()
     shot(out / "desktop.png")
-    cases = [c for c in CASES if c.__name__ in args.cases.split(",")]
+    named = {c.__name__: c for c in CASES}
+    cases = [named[n] for n in args.cases.split(",")]  # 同じ操作を並べれば、その回数だけ打つ(まれな外れを探すとき)。
     results = []
     for name in args.apps.split(","):
         started = time.monotonic()
