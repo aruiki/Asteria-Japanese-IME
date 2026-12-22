@@ -20,6 +20,7 @@ pub mod mitsume;
 mod rank;
 pub(crate) mod review;
 mod scorer;
+mod short;
 mod typo;
 mod worker;
 

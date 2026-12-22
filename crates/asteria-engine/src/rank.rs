@@ -325,6 +325,15 @@ pub fn symbols_like_reading(surface: &str, reading: &str) -> String {
         .collect()
 }
 
+/// `lead` の文を、その順で先頭へ動かす。ほかの順は変えない。`ranked` にない文は飛ばす。
+pub(crate) fn put_first(ranked: &mut RankedSurfaces, lead: &[String]) {
+    for top in lead.iter().rev() {
+        if let Some(at) = ranked.iter().position(|(s, _)| s == top) {
+            ranked[..=at].rotate_right(1);
+        }
+    }
+}
+
 /// 採点器が採点する先頭の `window` 件に、外から渡す文が入るように並べる(ADR 0093 の段 2)。
 ///
 /// 外の文(Mozc の文など)をラティスの候補の後ろに置くと、採点器が先頭の数件しか採点しないとき、
