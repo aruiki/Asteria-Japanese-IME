@@ -56603,7 +56603,7 @@ index d8dbb0b66..b09553ee6 100644
      ],
  )
 diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
-index 35ffb0911..8c061dc36 100644
+index 35ffb0911..d69e79f0e 100644
 --- a/src/win32/tip/tip_edit_session.cc
 +++ b/src/win32/tip/tip_edit_session.cc
 @@ -33,6 +33,7 @@
@@ -56779,7 +56779,57 @@ index 35ffb0911..8c061dc36 100644
    if (new_output.has_callback() &&
        new_output.callback().has_session_command() &&
        new_output.callback().session_command().has_type()) {
-@@ -743,6 +878,40 @@ bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
+@@ -615,6 +750,32 @@ class AsyncSetTextEditSessionImpl final
+   wil::com_ptr_nothrow<ITfRange> range_;
+ };
+ 
++// Asteria: Windows やアプリが日本語入力を直接切ったとき(Alt+半角/全角、そのキーを送る道具など。キーの処理を通らない)。
++// 入力中の文字を確定し、サーバーも切る。そのままだと、続けて打った英字が消え、後から届く返事で日本語入力がまた入る。
++void KotoriTurnOff(TipTextService* text_service, ITfContext* context) {
++  TipPrivateContext* private_context = text_service->GetPrivateContext(context);
++  if (private_context == nullptr ||
++      !private_context->last_output().has_preedit()) {
++    return;
++  }
++  // 半角/全角キーを押したら、確定を待つ必要があるか。
++  commands::KeyEvent key;
++  key.set_special_key(commands::KeyEvent::OFF);
++  Output output;
++  if (!private_context->GetClient()->TestSendKey(key, &output)) {
++    return;
++  }
++  if (output.callback().session_command().type() ==
++          SessionCommand::KOTORI_REFRESH_SUGGESTION &&
++      TipEditSession::KotoriFinishCommitSync(text_service, context) !=
++          TipEditSession::KotoriFinishCommit::kDone) {
++    return;
++  }
++  SessionCommand command;
++  command.set_type(SessionCommand::TURN_OFF_IME);
++  OnSessionCommandAsync(text_service, context, command);
++}
++
+ }  // namespace
+ 
+ bool TipEditSession::OnOutputReceivedSync(TipTextService* text_service,
+@@ -709,9 +870,13 @@ bool TipEditSession::OnOpenCloseChangedAsync(TipTextService* text_service) {
+   if (FAILED(document_manager->GetBase(&context))) {
+     return false;
+   }
+-  return OnUpdateOnOffModeAsync(
+-      text_service, context.get(),
+-      TipStatus::IsOpen(text_service->GetThreadManager()));
++  const bool open = TipStatus::IsOpen(text_service->GetThreadManager());
++  if (!open && text_service->GetThreadContext()
++                   ->GetInputModeManager()
++                   ->GetEffectiveOpenClose()) {
++    KotoriTurnOff(text_service, context.get());
++  }
++  return OnUpdateOnOffModeAsync(text_service, context.get(), open);
+ }
+ 
+ bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
+@@ -743,6 +908,40 @@ bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
    }
  }
  

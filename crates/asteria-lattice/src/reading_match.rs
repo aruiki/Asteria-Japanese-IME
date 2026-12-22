@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use asteria_dict::Dictionary;
 
+use crate::number_reading::{ascii_digit, digit_run, kanji_digit_ends, kanji_run, number_ends};
 use crate::{to_hiragana, MAX_SPAN};
 
 fn to_katakana_char(c: char) -> char {
@@ -75,6 +76,19 @@ fn is_alnum_or_unit(c: char) -> bool {
         )
 }
 
+/// `at` の数字のまとまりが、英字か「/」の隣にあるか。
+fn beside_letters(chars: &[char], at: usize) -> bool {
+    let joined = |c: &char| is_letter(*c) || matches!(c, '/' | '／');
+    let inside = |c: &char| ascii_digit(*c).is_some() || matches!(c, '.' | ',');
+    let before = chars[..at].iter().rev().find(|c| !inside(c));
+    let after = chars[at..].iter().find(|c| !inside(c));
+    before.is_some_and(joined) || after.is_some_and(joined)
+}
+
+fn is_letter(c: char) -> bool {
+    c.is_ascii_alphabetic() || ('Ａ'..='Ｚ').contains(&c) || ('ａ'..='ｚ').contains(&c)
+}
+
 fn same_kana_or_punct(a: char, b: char) -> bool {
     let ha = to_hiragana_char(a);
     let hb = to_hiragana_char(b);
@@ -133,7 +147,23 @@ pub fn matches_reading(dict: &Dictionary, reading: &str, text: &str) -> bool {
         if i < t_len && j < r_len && same_kana_or_punct(t_chars[i], r_chars[j]) {
             push(i + 1, j + 1, &mut stack);
         }
-        if i < t_len && is_alnum_or_unit(t_chars[i]) {
+        // 数字は、読みのとおりの数のときだけ通す。英字の隣(「PS5」「100m」)と「/」の隣(「1/2」)は、読み方が
+        // 決まらないので、ほかの記号と同じにする。
+        let digits = i < t_len && ascii_digit(t_chars[i]).is_some();
+        let free = !digits || beside_letters(&t_chars, i);
+        if digits && !free {
+            let (number, end) = digit_run(&t_chars, i);
+            if j < r_len && ascii_digit(r_chars[j]).is_some() {
+                let (typed, stop) = digit_run(&r_chars, j);
+                if typed == number {
+                    push(end, stop, &mut stack);
+                }
+            }
+            for stop in number_ends(&r_chars, j, &number) {
+                push(end, stop, &mut stack);
+            }
+        }
+        if i < t_len && is_alnum_or_unit(t_chars[i]) && free {
             for k in 1..=10 {
                 if j + k <= r_len {
                     push(i + 1, j + k, &mut stack);
@@ -183,17 +213,20 @@ pub fn matches_reading(dict: &Dictionary, reading: &str, text: &str) -> bool {
                     push(i + surf.chars().count(), j + *rc, &mut stack);
                 }
             }
-            // 「一〜九」を含む数詞は漢数字/算用数字が混在する読み（みっかい→3回/三回）を許容する。
-            if is_kanji(t_chars[i])
-                && matches!(
-                    t_chars[i],
-                    '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
-                )
-            {
-                for k in 1..=4 {
-                    if j + k <= r_len {
-                        push(i + 1, j + k, &mut stack);
+            // 漢数字は、数としての読み(「二」= ふつ・ふた)も通す。読みが算用数字のときは、同じ数だけを通す。
+            for stop in kanji_digit_ends(&r_chars, j, t_chars[i]) {
+                push(i + 1, stop, &mut stack);
+            }
+            if let Some((value, end)) = kanji_run(&t_chars, i) {
+                if ascii_digit(r_chars[j]).is_some() {
+                    let (typed, stop) = digit_run(&r_chars, j);
+                    if typed.parse() == Ok(value) {
+                        push(end, stop, &mut stack);
                     }
+                }
+                // 「一九九一年」のように、位を書かない漢数字。
+                for stop in number_ends(&r_chars, j, &value.to_string()) {
+                    push(end, stop, &mut stack);
                 }
             }
         }
@@ -317,6 +350,23 @@ mod tests {
         assert!(!matches_reading(&dict, "カギ", "限"));
         assert!(matches_reading(&dict, "ジュウジ", "10時"));
         assert!(!matches_reading(&dict, "ジュウジ", "時"));
+        // 読みと違う数は通さない。
+        assert!(!matches_reading(&dict, "ジュウジ", "11時"));
+        assert!(!matches_reading(&dict, "ジュウゴジ", "16時"));
+        assert!(!matches_reading(&dict, "ジュウゴジ", "5時"));
+        assert!(matches_reading(&dict, "ジュウゴジ", "15時"));
+        assert!(matches_reading(&dict, "ジュウゴジ", "十五時"));
+        assert!(!matches_reading(&dict, "ジュウゴジ", "十四時"));
+        assert!(matches_reading(&dict, "ジュウゴジ", "一五時"));
+        // 桁の多い数(前は 1 桁に 1 文字以上の読みを求めていて、「1000」を落としていた)。
+        assert!(matches_reading(&dict, "センジ", "1000時"));
+        assert!(matches_reading(&dict, "サンゼンジ", "3,000時"));
+        // 数字で打った読みは、同じ数だけ。
+        assert!(matches_reading(&dict, "15ジ", "１５時"));
+        assert!(matches_reading(&dict, "15ジ", "十五時"));
+        assert!(!matches_reading(&dict, "15ジ", "16時"));
+        // 英字の隣の数字は、読み方が決まらない。
+        assert!(matches_reading(&dict, "ピーエスファイブ", "PS5"));
         assert!(matches_reading(&dict, "ヨガケ", "夜駆け"));
         assert!(matches_reading(&dict, "シエンジアイ", "支援試合"));
         assert!(!matches_reading(&dict, "ガギ", "鍵"));
