@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
-VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, end=0x23, convert=0x1C, ime_on=0x16,
+VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, left=0x25, end=0x23, convert=0x1C, ime_on=0x16,
           ime_off=0x1A, kanji=0x19, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71)
 
 
@@ -260,7 +260,8 @@ class Wpf(Host):
 
 class Console(App):
     """コマンドの窓。1 行ずつ読むプログラムを動かし、受け取った行を見る。"""
-    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app")
+    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app",
+            "edit_after_commit")
 
     def launch(self):
         self.file = Path(tempfile.mkdtemp()) / "lines.txt"
@@ -421,13 +422,20 @@ def at_once(a):
 PLACES = [w.split(":") for w in (
     "oosaka:大阪 kyouto:京都 nagoya:名古屋 yokohama:横浜 sapporo:札幌 fukuoka:福岡 hiroshima:広島 sendai:仙台 nagasaki:長崎 "
     "koube:神戸 kumamoto:熊本 okinawa:沖縄 niigata:新潟 shizuoka:静岡 aomori:青森 kagoshima:鹿児島 okayama:岡山 "
-    "nara:奈良 ehime:愛媛 toyama:富山 fukushima:福島 yamagata:山形 miyazaki:宮崎 kagawa:香川").split()]
+    "tottori:鳥取 ehime:愛媛 toyama:富山 fukushima:福島 yamagata:山形 miyazaki:宮崎 kagawa:香川").split()]
+
+
+def next_places(a, n):
+    a.words = getattr(a, "words", [])
+    if len(a.words) < n:
+        a.words = list(PLACES)
+    words, a.words = a.words[:n], a.words[n:]
+    return words
 
 
 def commit_then_newline(a, gap):
     """「Space → Enter(確定) → Enter(改行)」を 4 つの言葉で。Enter が消えると、行がつながる。"""
-    a.words = getattr(a, "words", None) or list(PLACES)
-    words, a.words = a.words[:4], a.words[4:]
+    words = next_places(a, 4)
     for keys, _ in words:
         a.d.type(keys, gap=0.004)
         for key in ("space", "enter", "enter"):
@@ -449,6 +457,18 @@ def enter_twice(a):
 def enter_twice_by_hand(a):
     """確定してすぐ、もう 1 回 Enter(改行・送信)。速い人の手の間(80 ms)"""
     return commit_then_newline(a, 0.08)
+
+
+def edit_after_commit(a):
+    """確定してすぐ、左矢印 → 次の言葉(1 つ前に入る)"""
+    (keys1, first), (keys2, second) = next_places(a, 2)
+    a.d.type(keys1, gap=0.004)
+    for key in ("space", "enter", "left"):
+        a.d.press(key, gap=0)
+    a.d.type(keys2, gap=0.004)
+    for key in ("space", "enter"):
+        a.d.press(key, gap=0)
+    return first[:-1] + second + first[-1]
 
 
 def fast_typing(a):
@@ -681,7 +701,7 @@ def server_restart(a):
             return want
 
 
-CASES = [convert, at_once, enter_twice, enter_twice_by_hand, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
          click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
          click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
