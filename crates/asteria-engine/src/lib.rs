@@ -833,6 +833,40 @@ impl Engine {
                 }
             }
         }
+        // Asteria: 同じ読みの語が文に何度も出るとき、前の文の語をまねたときの見直し(#372)。場所ごとに表記を選び直す。
+        if ai == AiOutcome::Ranked && review::repeated_enabled() && !cancel.is_cancelled() {
+            if let (Some(scorer), Some(first)) = (self.scorer.as_mut(), choices.first().cloned()) {
+                let t = std::time::Instant::now();
+                let surface = first.surface();
+                let reviewed = review::review_repeated(
+                    &self.dict,
+                    scorer.as_mut(),
+                    &first.reading,
+                    &surface,
+                    &req.left_context,
+                    same_sentence_context(&req.left_context),
+                    cancel,
+                );
+                if timing {
+                    eprintln!(
+                        "[repeat-time] {:.1} changed={}",
+                        t.elapsed().as_secs_f64() * 1000.0,
+                        reviewed.is_some()
+                    );
+                }
+                if let Some(text) = reviewed {
+                    choices.retain(|c| c.surface() != text);
+                    choices.insert(
+                        0,
+                        Choice {
+                            segments: vec![(reading_len, text)],
+                            reading: first.reading.clone(),
+                            source: first.source,
+                        },
+                    );
+                }
+            }
+        }
         // カタカナの見直し: 1 番目の文のカタカナの語を英語にした文(クラウドフレア → Cloudflare)と比べる。
         if ai == AiOutcome::Ranked && review::katakana_enabled() && !cancel.is_cancelled() {
             if let (Some(scorer), Some(lexicon), Some(first)) = (

@@ -383,6 +383,186 @@ fn typo_reading_rejects_leftover_letters() {
     );
 }
 
+/// 同じ読みの語が 3 回出る文(#372)の辞書。
+fn kaki_dict() -> Arc<Dictionary> {
+    let mut b = DictBuilder::new();
+    for (r, s, cost) in [
+        ("カキ", "柿", 1000),
+        ("カキ", "牡蠣", 1200),
+        ("カキ", "下記", 1300),
+        ("カキ", "夏季", 1400),
+        ("カキ", "花器", 2000),
+        ("カキ", "書き", 900),
+        ("カキ", "書", 1500),
+        ("ハシ", "橋", 1000),
+    ] {
+        b.add(r, s, 1, 1, cost, 0).unwrap();
+    }
+    b.set_connection(2, 2, vec![0; 4]).unwrap();
+    b.set_pos_classes(vec![PosClass::Content, PosClass::Content]);
+    Arc::new(Dictionary::from_bytes(b.build().unwrap()).unwrap())
+}
+
+/// 表に書いた文だけ点を付ける採点器(ほかの文は 0)。
+struct TableScorer(&'static [(&'static str, f32)]);
+
+impl Scorer for TableScorer {
+    fn lm_scores(
+        &mut self,
+        _left_context: &str,
+        candidates: &[String],
+        _cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        Some(
+            candidates
+                .iter()
+                .map(|c| {
+                    self.0
+                        .iter()
+                        .find(|(t, _)| *t == c.as_str())
+                        .map_or(0.0, |(_, s)| *s)
+                })
+                .collect(),
+        )
+    }
+
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        Some(
+            request
+                .candidates
+                .iter()
+                .map(|c| {
+                    self.0
+                        .iter()
+                        .find(|(t, _)| *t == c.as_str())
+                        .map_or(0.0, |(_, s)| *s)
+                })
+                .collect(),
+        )
+    }
+
+    fn score_and_generate(
+        &mut self,
+        request: &RerankRequest,
+        cancel: &CancelToken,
+    ) -> Option<GenerationResult> {
+        let scores = self.score(request, cancel)?;
+        Some(GenerationResult {
+            is_generated: vec![false; request.candidates.len()],
+            candidates: request.candidates.clone(),
+            scores,
+            includes_llm: true,
+            pure_lm_ranking: true,
+        })
+    }
+}
+
+#[test]
+fn repeated_reading_is_reviewed_place_by_place() {
+    let d = kaki_dict();
+    let words = crate::review::repeated_words(&d, "カキカキカキ", "牡蠣牡蠣牡蠣", "");
+    assert_eq!(words.len(), 1);
+    assert_eq!(words[0].0, "牡蠣");
+    // 「書き」の頭の字「書」は試さない。
+    assert!(!words[0].1.contains(&"書".to_owned()));
+    assert!(words[0].1.contains(&"花器".to_owned()));
+    // 1 か所ずつ直すと点が上がる(1 回目は 1 か所目、2 回目は 3 か所目)。
+    let mut scorer = TableScorer(&[
+        ("柿牡蠣牡蠣", 3.0),
+        ("牡蠣牡蠣花器", 2.0),
+        ("柿牡蠣花器", 6.0),
+    ]);
+    let got = crate::review::review_repeated(
+        &d,
+        &mut scorer,
+        "カキカキカキ",
+        "牡蠣牡蠣牡蠣",
+        "",
+        "",
+        &no_cancel(),
+    );
+    assert_eq!(got.as_deref(), Some("柿牡蠣花器"));
+}
+
+#[test]
+fn word_copied_from_earlier_in_sentence_is_reviewed_without_it() {
+    let d = kaki_dict();
+    // 「、」の前で先に変換した「柿」をまねた。前の文なしで比べると「牡蠣」がはっきり自然。
+    let words = crate::review::repeated_words(&d, "カキ", "柿", "甘い柿を食べた後、");
+    assert_eq!(words.len(), 1);
+    struct NoContextPrefers;
+    impl Scorer for NoContextPrefers {
+        fn lm_scores(
+            &mut self,
+            left_context: &str,
+            candidates: &[String],
+            _c: &CancelToken,
+        ) -> Option<Vec<f32>> {
+            Some(
+                candidates
+                    .iter()
+                    .map(|c| match (left_context.is_empty(), c.as_str()) {
+                        (true, "牡蠣") => 5.0,
+                        (false, "柿") => 5.0,
+                        _ => 0.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score(&mut self, r: &RerankRequest, _c: &CancelToken) -> Option<Vec<f32>> {
+            Some(
+                r.candidates
+                    .iter()
+                    .map(|c| match (r.left_context.is_empty(), c.as_str()) {
+                        (true, "牡蠣") => 5.0,
+                        (false, "柿") => 5.0,
+                        _ => 0.0,
+                    })
+                    .collect(),
+            )
+        }
+        fn score_and_generate(
+            &mut self,
+            r: &RerankRequest,
+            c: &CancelToken,
+        ) -> Option<GenerationResult> {
+            let scores = self.score(r, c)?;
+            Some(GenerationResult {
+                is_generated: vec![false; r.candidates.len()],
+                candidates: r.candidates.clone(),
+                scores,
+                includes_llm: true,
+                pure_lm_ranking: true,
+            })
+        }
+    }
+    let got = crate::review::review_repeated(
+        &d,
+        &mut NoContextPrefers,
+        "カキ",
+        "柿",
+        "甘い柿を食べた後、",
+        "甘い柿を食べた後、",
+        &no_cancel(),
+    );
+    assert_eq!(got.as_deref(), Some("牡蠣"));
+}
+
+#[test]
+fn repeated_review_leaves_single_or_fixed_words_alone() {
+    let d = kaki_dict();
+    // 1 回しか出ず、前の文にもない語は対象にしない(普段の見直しに任せる)。
+    assert!(crate::review::repeated_words(&d, "カキハシ", "牡蠣橋", "").is_empty());
+    // 別の表記がない語は、何度出ても選び直さない。
+    assert!(crate::review::repeated_words(&d, "ハシハシ", "橋橋", "").is_empty());
+    // はっきり自然な文がなければ、そのまま。
+    let mut scorer = TableScorer(&[("柿柿", 1.0), ("柿牡蠣", 1.5)]);
+    assert_eq!(
+        crate::review::review_repeated(&d, &mut scorer, "カキカキ", "柿柿", "", "", &no_cancel()),
+        None
+    );
+}
+
 /// 英字が残る文を低く採点する(残った子音の試験)。
 struct DislikesLetters;
 
