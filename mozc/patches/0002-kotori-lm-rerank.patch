@@ -51863,7 +51863,7 @@ index eda5d517e..2c99a39c7 100644
    if (run_level == mozc::RunLevel::RESTRICTED) {
      MOZC_VLOG(1) << "Mozc server starts with timeout mode";
 diff --git a/src/session/BUILD.bazel b/src/session/BUILD.bazel
-index 2da5b8d46..33054733a 100644
+index 2da5b8d46..d469485b0 100644
 --- a/src/session/BUILD.bazel
 +++ b/src/session/BUILD.bazel
 @@ -44,6 +44,60 @@ load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
@@ -51938,7 +51938,7 @@ index 2da5b8d46..33054733a 100644
          "//base:util",
          "//composer",
          "//composer:key_event_util",
-@@ -79,9 +136,12 @@ mozc_cc_test(
+@@ -79,9 +136,13 @@ mozc_cc_test(
      srcs = ["session_test.cc"],
      shard_count = 8,
      deps = [
@@ -51947,11 +51947,12 @@ index 2da5b8d46..33054733a 100644
          ":keymap",
 +        ":kotori_usage_stats",
          ":session",
++        "//base:clock_mock",
 +        "//base:kotori_live",
          "//base:vlog",
          "//base/strings:assign",
          "//base/strings:unicode",
-@@ -531,18 +591,27 @@ mozc_cc_test(
+@@ -531,18 +592,27 @@ mozc_cc_test(
      data = [
          "//data/test/session/scenario:scenario_files",
      ],
@@ -51979,7 +51980,7 @@ index 2da5b8d46..33054733a 100644
          "//request:request_test_util",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -678,3 +747,18 @@ mozc_cc_test(
+@@ -678,3 +748,18 @@ mozc_cc_test(
          "@com_google_absl//absl/strings",
      ],
  )
@@ -52995,7 +52996,7 @@ index 000000000..b07588a38
 +}  // namespace
 +}  // namespace mozc::session
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 8186b0a8d..35de7b6d1 100644
+index 8186b0a8d..5bf0394cd 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -44,6 +44,7 @@
@@ -53033,7 +53034,7 @@ index 8186b0a8d..35de7b6d1 100644
  // Return true if the specified key event consists of any modifier key only.
  bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
    if (key.has_key_code()) {
-@@ -280,6 +294,28 @@ void Session::EnsureIMEIsOn() {
+@@ -280,6 +294,26 @@ void Session::EnsureIMEIsOn() {
  }
  
  bool Session::SendCommand(commands::Command* command) {
@@ -53047,8 +53048,7 @@ index 8186b0a8d..35de7b6d1 100644
 +        kotori_following_composer_->GetStringForPreedit();
 +    kotori_conversion_pending_ = false;
 +    kotori_commit_pending_ = false;
-+    kotori_following_keys_.clear();
-+    kotori_following_composer_.reset();
++    KotoriClearFollowingKeys();
 +    CommitStringDirectly(key, value, command);
 +    return true;
 +  }
@@ -53056,13 +53056,12 @@ index 8186b0a8d..35de7b6d1 100644
 +      commands::SessionCommand::KOTORI_REFRESH_SUGGESTION) {
 +    kotori_conversion_pending_ = false;
 +    kotori_commit_pending_ = false;
-+    kotori_following_keys_.clear();
-+    kotori_following_composer_.reset();
++    KotoriClearFollowingKeys();
 +  }
    UpdateTime();
    UpdatePreferences(command);
    if (!command->input().has_command()) {
-@@ -305,6 +341,8 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -305,6 +339,8 @@ bool Session::SendCommand(commands::Command* command) {
          result = CompositionModeFullKatakana(command);
          break;
        case commands::HALF_ASCII:
@@ -53071,7 +53070,7 @@ index 8186b0a8d..35de7b6d1 100644
          result = CompositionModeHalfASCII(command);
          break;
        case commands::FULL_ASCII:
-@@ -386,6 +424,9 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -386,6 +422,9 @@ bool Session::SendCommand(commands::Command* command) {
      case commands::SessionCommand::UPDATE_COMPOSITION:
        result = UpdateComposition(command);
        break;
@@ -53081,7 +53080,7 @@ index 8186b0a8d..35de7b6d1 100644
      case commands::SessionCommand::REQUEST_NWP: {
        ConversionPreferences conversion_preferences =
            context_->converter().conversion_preferences();
-@@ -412,6 +453,7 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -412,6 +451,7 @@ bool Session::SendCommand(commands::Command* command) {
  }
  
  bool Session::TestSendKey(commands::Command* command) {
@@ -53089,7 +53088,7 @@ index 8186b0a8d..35de7b6d1 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -444,8 +486,7 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -444,8 +484,7 @@ bool Session::TestSendKey(commands::Command* command) {
    // Precomposition
    if (state == ImeContext::PRECOMPOSITION) {
      keymap::PrecompositionState::Commands key_command;
@@ -53099,7 +53098,7 @@ index 8186b0a8d..35de7b6d1 100644
      const bool result =
          is_suggestion ? keymap->GetCommandZeroQuerySuggestion(key, &key_command)
                        : keymap->GetCommandPrecomposition(key, &key_command);
-@@ -503,11 +544,51 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -503,11 +542,54 @@ bool Session::TestSendKey(commands::Command* command) {
      return DoNothing(command);
    }
  
@@ -53116,12 +53115,14 @@ index 8186b0a8d..35de7b6d1 100644
  }
  
 +bool Session::KotoriKeyIsForAppAfterCommit(const commands::Input& input) const {
-+  if (!kotori_conversion_pending_ || !kotori_commit_pending_) {
++  if (!kotori_conversion_pending_) {
 +    return false;
 +  }
-+  if (kotori_following_composer_ && !kotori_following_composer_->Empty() &&
-+      !kotori_following_committed_) {
-+    return false;  // 次の文字を打ち始めている。キーはその文字への操作。
++  // 列のキーまで済んだ後に、入力中の文字が残らないときだけ。残るなら、キーはその文字への操作。
++  if (!kotori_following_committed_ &&
++      !(kotori_commit_pending_ && (kotori_following_composer_ == nullptr ||
++                                   kotori_following_composer_->Empty()))) {
++    return false;
 +  }
 +  const commands::KeyEvent& key = input.key();
 +  if (!key.has_key_code() && !key.has_special_key() && !key.has_key_string()) {
@@ -53134,6 +53135,7 @@ index 8186b0a8d..35de7b6d1 100644
 +  // TestSendKey の PRECOMPOSITION と同じ分け方。半角の空白はアプリが入れる。
 +  switch (action) {
 +    case keymap::PrecompositionState::NONE:
++    case keymap::PrecompositionState::REVERT:
 +      return true;
 +    case keymap::PrecompositionState::INSERT_SPACE:
 +      return !IsFullWidthInsertSpace(input) && IsPureSpaceKey(key);
@@ -53151,7 +53153,7 @@ index 8186b0a8d..35de7b6d1 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -538,10 +619,166 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,10 +620,228 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
  
@@ -53229,6 +53231,9 @@ index 8186b0a8d..35de7b6d1 100644
 +      command->mutable_output()->Clear();
 +      Commit(command);
 +      KotoriReplayFollowingKeys(command, committed_context);
++    } else if (!kotori_conversion_pending_ && !kotori_following_keys_.empty()) {
++      // Asteria: 待つ間に押した「次の候補」など。出た変換に、押した順に当てる。
++      KotoriReplayFollowingKeys(command, context_->client_context());
 +    }
 +    return true;
 +  }
@@ -53244,6 +53249,12 @@ index 8186b0a8d..35de7b6d1 100644
 +  KotoriScheduleRefresh(command, kotori_refresh_count_,
 +      context_->converter().KotoriIsAwaitingAi());
 +  return true;
++}
++
++void Session::KotoriClearFollowingKeys() {
++  kotori_following_keys_.clear();
++  kotori_following_composer_.reset();
++  kotori_following_committed_ = false;
 +}
 +
 +bool Session::KotoriQueueFollowingKey(
@@ -53285,9 +53296,8 @@ index 8186b0a8d..35de7b6d1 100644
 +
 +void Session::KotoriReplayFollowingKeys(
 +    commands::Command* command, const commands::Context& committed_context) {
-+  auto following = std::move(kotori_following_keys_);
-+  kotori_following_keys_.clear();
-+  kotori_following_composer_.reset();
++  const auto following = std::move(kotori_following_keys_);
++  KotoriClearFollowingKeys();
 +  commands::Result result = command->output().result();
 +  for (const auto& input : following) {
 +    commands::Command next;
@@ -53311,14 +53321,68 @@ index 8186b0a8d..35de7b6d1 100644
 +    }
 +    *command->mutable_output() = next.output();
 +  }
-+  *command->mutable_output()->mutable_result() = std::move(result);
++  if (!result.value().empty()) {
++    *command->mutable_output()->mutable_result() = std::move(result);
++  }
 +  command->mutable_output()->set_consumed(true);
++}
++
++bool Session::KotoriSendKeyWhileConverting(
++    commands::Command* command, keymap::CompositionState::Commands action) {
++  // 予測(Tab)は、候補を見てから選ぶもの。確定を受け取った後のキーは、変換への操作ではない。
++  if (kotori_prediction_pending_ || kotori_commit_pending_ ||
++      kotori_following_committed_) {
++    return false;
++  }
++  // 続けて打った文字は、待っている変換を確定してから入る。
++  if (action == keymap::CompositionState::INSERT_CHARACTER) {
++    kotori_commit_pending_ = true;
++    return KotoriQueueFollowingKey(command, action);
++  }
++  keymap::ConversionState::Commands conversion_action;
++  if (!context_->GetKeyMapManager().GetCommandConversion(
++          command->input().key(), &conversion_action)) {
++    return false;
++  }
++  // 急いで 2 回押した Space は「次の候補」。反応がないので押し直した Space まで数えると、候補が飛ぶ。
++  constexpr absl::Duration kQuickMove = absl::Milliseconds(400);
++  switch (conversion_action) {
++    case keymap::ConversionState::CONVERT_NEXT:
++    case keymap::ConversionState::CONVERT_PREV:
++    case keymap::ConversionState::CONVERT_NEXT_PAGE:
++    case keymap::ConversionState::CONVERT_PREV_PAGE:
++      if (Clock::GetAbslTime() - kotori_convert_at_ > kQuickMove) {
++        OutputComposition(command);
++        KotoriScheduleRefresh(command, 0, true);
++        command->mutable_output()->set_consumed(true);
++        return true;
++      }
++      return KotoriQueueFollowingKey(command, action);
++    case keymap::ConversionState::SEGMENT_FOCUS_LEFT:
++    case keymap::ConversionState::SEGMENT_FOCUS_RIGHT:
++    case keymap::ConversionState::SEGMENT_FOCUS_FIRST:
++    case keymap::ConversionState::SEGMENT_FOCUS_LAST:
++    case keymap::ConversionState::SEGMENT_WIDTH_EXPAND:
++    case keymap::ConversionState::SEGMENT_WIDTH_SHRINK:
++    case keymap::ConversionState::COMMIT_SEGMENT:
++      return KotoriQueueFollowingKey(command, action);
++    case keymap::ConversionState::CANCEL:
++      // 変換だけをやめ、打った読みは残す(文字も消さない)。計算は続けるので、また Space を押せばすぐ出る。
++      kotori_conversion_pending_ = false;
++      kotori_skip_reading_top_ = false;
++      kotori_space_at_.reset();
++      command->mutable_output()->set_consumed(true);
++      OutputComposition(command);
++      return true;
++    default:
++      return false;
++  }
 +}
 +
  bool Session::UpdateCompositionInternal(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
-@@ -604,7 +841,9 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
+@@ -604,7 +904,9 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
      case keymap::DirectInputState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::DirectInputState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -53329,7 +53393,7 @@ index 8186b0a8d..35de7b6d1 100644
      case keymap::DirectInputState::NONE:
        return EchoBackAndClearUndoContext(command);
      case keymap::DirectInputState::RECONVERT:
-@@ -617,7 +856,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -617,7 +919,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    keymap::PrecompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -53338,7 +53402,7 @@ index 8186b0a8d..35de7b6d1 100644
            ? keymap->GetCommandZeroQuerySuggestion(command->input().key(),
                                                    &key_command)
            : keymap->GetCommandPrecomposition(command->input().key(),
-@@ -648,7 +887,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -648,7 +950,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::INSERT_FULL_SPACE:
        return InsertSpaceFullWidth(command);
      case keymap::PrecompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -53349,7 +53413,7 @@ index 8186b0a8d..35de7b6d1 100644
      case keymap::PrecompositionState::REVERT:
        return Revert(command);
      case keymap::PrecompositionState::UNDO:
-@@ -667,7 +908,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -667,7 +971,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::PrecompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -53360,7 +53424,7 @@ index 8186b0a8d..35de7b6d1 100644
      case keymap::PrecompositionState::COMPOSITION_MODE_SWITCH_KANA_TYPE:
        return CompositionModeSwitchKanaType(command);
  
-@@ -709,7 +952,7 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -709,14 +1015,46 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
    keymap::CompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -53369,14 +53433,20 @@ index 8186b0a8d..35de7b6d1 100644
            ? keymap->GetCommandSuggestion(command->input().key(), &key_command)
            : keymap->GetCommandComposition(command->input().key(), &key_command);
  
-@@ -717,6 +960,29 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+   if (!result) {
++    // Asteria: ↑(前の候補)のように、変換中にだけ役があるキー。
++    if (kotori_conversion_pending_ &&
++        KotoriSendKeyWhileConverting(command, keymap::CompositionState::NONE)) {
++      return true;
++    }
      return DoNothing(command);
    }
  
 +  if (kotori_conversion_pending_) {
-+    if (kotori_commit_pending_ &&
-+        (key_command != keymap::CompositionState::COMMIT ||
-+         !kotori_following_keys_.empty())) {
++    // 並んでいるキーがあれば、順番を守って後ろに並べる。
++    if (!kotori_following_keys_.empty() ||
++        (kotori_commit_pending_ &&
++         key_command != keymap::CompositionState::COMMIT)) {
 +      return KotoriQueueFollowingKey(command, key_command);
 +    }
 +    if (key_command == keymap::CompositionState::COMMIT ||
@@ -53385,6 +53455,9 @@ index 8186b0a8d..35de7b6d1 100644
 +      command->mutable_output()->set_consumed(true);
 +      OutputComposition(command);
 +      KotoriScheduleRefresh(command, 0, true);
++      return true;
++    }
++    if (KotoriSendKeyWhileConverting(command, key_command)) {
 +      return true;
 +    }
 +    if (key_command != keymap::CompositionState::CONVERT &&
@@ -53399,7 +53472,7 @@ index 8186b0a8d..35de7b6d1 100644
    switch (key_command) {
      case keymap::CompositionState::INSERT_CHARACTER:
        return InsertCharacter(command);
-@@ -821,7 +1087,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -821,7 +1159,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::CompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -53410,7 +53483,7 @@ index 8186b0a8d..35de7b6d1 100644
  
      case keymap::CompositionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -836,7 +1104,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -836,7 +1176,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return CompositionModeFullASCII(command);
  
      case keymap::CompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -53421,7 +53494,7 @@ index 8186b0a8d..35de7b6d1 100644
  
      case keymap::CompositionState::NONE:
        return DoNothing(command);
-@@ -966,7 +1236,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -966,7 +1308,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::ConversionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -53432,7 +53505,7 @@ index 8186b0a8d..35de7b6d1 100644
  
      case keymap::ConversionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -1026,7 +1298,8 @@ bool Session::IMEOn(commands::Command* command) {
+@@ -1026,7 +1370,8 @@ bool Session::IMEOn(commands::Command* command) {
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
    if (command->input().has_key() && command->input().key().has_mode()) {
@@ -53442,7 +53515,7 @@ index 8186b0a8d..35de7b6d1 100644
                           context_->mutable_composer());
    }
    OutputMode(command);
-@@ -1062,8 +1335,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
+@@ -1062,8 +1407,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -53455,7 +53528,7 @@ index 8186b0a8d..35de7b6d1 100644
    }
    OutputMode(command);
    return true;
-@@ -1087,8 +1362,10 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
+@@ -1087,8 +1434,10 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -53468,7 +53541,7 @@ index 8186b0a8d..35de7b6d1 100644
    }
    OutputMode(command);
    return true;
-@@ -1388,9 +1665,11 @@ bool Session::CommitCandidate(commands::Command* command) {
+@@ -1388,9 +1737,11 @@ bool Session::CommitCandidate(commands::Command* command) {
    } else {
      // No candidate is focused.
      size_t consumed_key_size = 0;
@@ -53480,7 +53553,7 @@ index 8186b0a8d..35de7b6d1 100644
        if (consumed_key_size < context_->composer().GetLength()) {
          // partial suggestion was committed.
          context_->mutable_composer()->DeleteRange(0, consumed_key_size);
-@@ -1523,6 +1802,10 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1523,6 +1874,10 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    const std::string composition = context_->composer().GetQueryForConversion();
    bool should_commit = (context_->state() == ImeContext::CONVERSION);
@@ -53491,7 +53564,7 @@ index 8186b0a8d..35de7b6d1 100644
  
    if (context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
-@@ -1780,10 +2063,30 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1780,10 +2135,30 @@ bool Session::CommitInternal(commands::Command* command,
  
    PushUndoContext();
  
@@ -53522,7 +53595,7 @@ index 8186b0a8d..35de7b6d1 100644
      context_->mutable_converter()->Commit(context_->composer(),
                                            command->input().context());
    }
-@@ -1795,6 +2098,16 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1795,6 +2170,16 @@ bool Session::CommitInternal(commands::Command* command,
    }
  
    Output(command);
@@ -53539,7 +53612,7 @@ index 8186b0a8d..35de7b6d1 100644
    // Copy the previous output for Undo.
    *context_->mutable_output() = command->output();
    return true;
-@@ -1827,6 +2140,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
+@@ -1827,6 +2212,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
    return true;
  }
  
@@ -53565,7 +53638,7 @@ index 8186b0a8d..35de7b6d1 100644
  bool Session::CommitFirstSuggestion(commands::Command* command) {
    if (!(context_->state() == ImeContext::COMPOSITION ||
          context_->state() == ImeContext::PRECOMPOSITION)) {
-@@ -1841,9 +2173,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
+@@ -1841,9 +2245,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
  
    constexpr int kFirstIndex = 0;
    size_t committed_key_size = 0;
@@ -53577,7 +53650,7 @@ index 8186b0a8d..35de7b6d1 100644
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
  
-@@ -1973,9 +2307,22 @@ bool SuppressSuggestion(const commands::Input& input) {
+@@ -1973,9 +2379,22 @@ bool SuppressSuggestion(const commands::Input& input) {
  }  // namespace
  
  bool Session::Suggest(const commands::Input& input) {
@@ -53587,13 +53660,13 @@ index 8186b0a8d..35de7b6d1 100644
 +  const bool completions_only = context_->GetConfig().kotori_suggest_completions_only() &&
 +                                !context_->GetRequest().mixed_conversion();
 +  if (suppressed && !completions_only) {
-     return false;
-   }
++    return false;
++  }
 +  const bool result = SuggestInternal(input);
 +  if (suppressed) {
 +    context_->mutable_converter()->KotoriHideSuggestionDisplay();
-+    return false;
-+  }
+     return false;
+   }
 +  return result;
 +}
 +
@@ -53601,7 +53674,7 @@ index 8186b0a8d..35de7b6d1 100644
  
    // |request_suggestion| is not supposed to always ensure suppressing
    // suggestion since this field is used for performance improvement
-@@ -2158,6 +2505,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
+@@ -2158,6 +2577,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
    return true;
  }
  
@@ -53627,7 +53700,7 @@ index 8186b0a8d..35de7b6d1 100644
  bool Session::CompositionModeSwitchKanaType(commands::Command* command) {
    if (context_->state() != ImeContext::PRECOMPOSITION) {
      return DoNothing(command);
-@@ -2371,14 +2737,55 @@ bool Session::Convert(commands::Command* command) {
+@@ -2371,14 +2809,58 @@ bool Session::Convert(commands::Command* command) {
      }
    }
  
@@ -53655,6 +53728,9 @@ index 8186b0a8d..35de7b6d1 100644
 +  if (context_->mutable_converter()->KotoriPrepareConversion(
 +          context_->composer(), context_->client_context(), preferences) ==
 +      EngineConverterInterface::KotoriAiStatus::kPending) {
++    if (!kotori_conversion_pending_) {
++      kotori_convert_at_ = Clock::GetAbslTime();
++    }
 +    kotori_conversion_pending_ = true;
 +    kotori_pending_preferences_ = preferences;
 +    OutputComposition(command);
@@ -53687,7 +53763,7 @@ index 8186b0a8d..35de7b6d1 100644
    Output(command);
    return true;
  }
-@@ -2389,16 +2796,7 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
+@@ -2389,16 +2871,7 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
    ConversionPreferences preferences =
        context_->converter().conversion_preferences();
    preferences.use_history = false;
@@ -53705,7 +53781,7 @@ index 8186b0a8d..35de7b6d1 100644
  }
  
  bool Session::CommitIfPassword(commands::Command* command) {
-@@ -2676,7 +3074,7 @@ bool Session::ConvertCancel(commands::Command* command) {
+@@ -2676,7 +3149,7 @@ bool Session::ConvertCancel(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -53714,7 +53790,7 @@ index 8186b0a8d..35de7b6d1 100644
    if (Suggest(command->input())) {
      Output(command);
    } else {
-@@ -2691,8 +3089,20 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2691,8 +3164,20 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
  
    command->mutable_output()->set_consumed(true);
@@ -53737,7 +53813,7 @@ index 8186b0a8d..35de7b6d1 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2738,6 +3148,13 @@ void Session::OutputComposition(commands::Command* command) const {
+@@ -2738,6 +3223,13 @@ void Session::OutputComposition(commands::Command* command) const {
    OutputMode(command);
    context_->converter().FillPreedit(
        context_->composer(), command->mutable_output()->mutable_preedit());
@@ -53751,7 +53827,7 @@ index 8186b0a8d..35de7b6d1 100644
  }
  
  void Session::OutputKey(commands::Command* command) const {
-@@ -2865,8 +3282,26 @@ void Session::TransformInput(commands::Input* input) {
+@@ -2865,8 +3357,26 @@ void Session::TransformInput(commands::Input* input) {
    }
  }
  
@@ -53779,7 +53855,7 @@ index 8186b0a8d..35de7b6d1 100644
        command->input().context().input_field_type());
    Output(command);
 diff --git a/src/session/session.h b/src/session/session.h
-index a9903ecd3..de4811521 100644
+index a9903ecd3..a03fa06c5 100644
 --- a/src/session/session.h
 +++ b/src/session/session.h
 @@ -35,6 +35,7 @@
@@ -53824,7 +53900,7 @@ index a9903ecd3..de4811521 100644
  
    // Let client launch config dialog
    bool LaunchConfigDialog(mozc::commands::Command* command);
-@@ -275,6 +289,38 @@ class Session {
+@@ -275,6 +289,44 @@ class Session {
   private:
    friend class SessionTestPeer;
  
@@ -53839,10 +53915,16 @@ index a9903ecd3..de4811521 100644
 +  // Enter後の次の打鍵は、前の変換を取り消さず順番を保って配送する。
 +  std::deque<commands::Input> kotori_following_keys_;
 +  std::unique_ptr<composer::Composer> kotori_following_composer_;
-+  // Asteria: 後から打った文字も確定する所まで受け取ったか(このあとのキーは、もう入力中の文字への操作ではない)。
++  // Asteria: 列の最後が確定か(このあとのキーは、もう入力中の文字への操作ではない)。
 +  bool kotori_following_committed_ = false;
++  // Asteria: 変換を頼んだ時刻。待ち始めてすぐの 2 回目の Space だけを「次の候補」と読む。
++  absl::Time kotori_convert_at_ = absl::InfinitePast();
++  // Asteria: 変換の結果を待つ間の打鍵を、結果が出た後に押したのと同じに扱う。扱ったら true。
++  bool KotoriSendKeyWhileConverting(commands::Command* command,
++                                    keymap::CompositionState::Commands action);
 +  // Asteria: 確定を待っている間に来た key が、確定の後ならアプリに渡るキー(改行・送信の Enter など)か。
 +  bool KotoriKeyIsForAppAfterCommit(const commands::Input& input) const;
++  void KotoriClearFollowingKeys();
 +  bool KotoriQueueFollowingKey(commands::Command* command,
 +                               keymap::CompositionState::Commands action);
 +  void KotoriReplayFollowingKeys(commands::Command* command,
@@ -54216,19 +54298,20 @@ index 4d3669e06..d436673f7 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..4b6a77d43 100644
+index 012d822a5..aedc679f0 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
-@@ -27,6 +27,8 @@
+@@ -27,6 +27,9 @@
  // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  
 +#include "base/clock.h"
++#include "base/clock_mock.h"
 +#include "session/kotori_usage_stats.h"
  #include "session/session.h"
  
  #include <cstddef>
-@@ -43,12 +45,14 @@
+@@ -43,12 +46,14 @@
  #include "absl/strings/str_cat.h"
  #include "absl/strings/str_format.h"
  #include "absl/strings/string_view.h"
@@ -54243,7 +54326,7 @@ index 012d822a5..4b6a77d43 100644
  #include "config/config_handler.h"
  #include "converter/attribute.h"
  #include "converter/candidate.h"
-@@ -413,6 +417,9 @@ void SwitchCompositionMode(commands::CompositionMode mode, Session* session) {
+@@ -413,6 +418,9 @@ void SwitchCompositionMode(commands::CompositionMode mode, Session* session) {
  class SessionTest : public testing::TestWithTempUserProfile {
   protected:
    void SetUp() override {
@@ -54253,7 +54336,7 @@ index 012d822a5..4b6a77d43 100644
      mobile_request_ = std::make_unique<Request>();
      request_test_util::FillMobileRequest(mobile_request_.get());
  
-@@ -552,6 +559,15 @@ class SessionTest : public testing::TestWithTempUserProfile {
+@@ -552,6 +560,15 @@ class SessionTest : public testing::TestWithTempUserProfile {
    void InitSessionWithRequest(Session* session,
                                const commands::Request& request) {
      session->SetRequest(request);
@@ -54269,7 +54352,7 @@ index 012d822a5..4b6a77d43 100644
      auto table = std::make_shared<composer::Table>();
      table->InitializeWithRequestAndConfig(
          request, config::ConfigHandler::DefaultConfig());
-@@ -1219,12 +1235,44 @@ TEST_F(SessionTest, ConvertPrev) {
+@@ -1219,12 +1236,44 @@ TEST_F(SessionTest, ConvertPrev) {
    session.ConvertPrev(&command);
  }
  
@@ -54314,7 +54397,7 @@ index 012d822a5..4b6a77d43 100644
  
    commands::Command command;
    InsertCharacterChars("watasinonamaehanakanodesu", &session, &command);
-@@ -2098,6 +2146,9 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2098,6 +2147,9 @@ TEST_F(SessionTest, UpdatePreferences) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session);
@@ -54324,7 +54407,7 @@ index 012d822a5..4b6a77d43 100644
    commands::Command command;
    InsertCharacterChars("aiueo", &session, &command);
    Segments segments;
-@@ -2109,6 +2160,7 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2109,6 +2161,7 @@ TEST_F(SessionTest, UpdatePreferences) {
        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
  
    SetSendKeyCommand("SPACE", &command);
@@ -54332,7 +54415,7 @@ index 012d822a5..4b6a77d43 100644
    command.mutable_input()->mutable_config()->set_use_cascading_window(false);
    session.SendKey(&command);
    SetSendKeyCommand("SPACE", &command);
-@@ -2121,6 +2173,7 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2121,6 +2174,7 @@ TEST_F(SessionTest, UpdatePreferences) {
    session.ConvertCancel(&command);
  
    SetSendKeyCommand("SPACE", &command);
@@ -54340,7 +54423,7 @@ index 012d822a5..4b6a77d43 100644
    command.mutable_input()->mutable_config()->set_use_cascading_window(true);
    session.SendKey(&command);
    SetSendKeyCommand("SPACE", &command);
-@@ -2138,13 +2191,12 @@ TEST_F(SessionTest, UpdatePreferences) {
+@@ -2138,13 +2192,12 @@ TEST_F(SessionTest, UpdatePreferences) {
    command.Clear();
    session.ConvertCancel(&command);
  
@@ -54356,7 +54439,7 @@ index 012d822a5..4b6a77d43 100644
  
    // On KOTOERI keymap, EISU key does "ToggleAlphanumericMode".
    SetSendKeyCommand("EISU", &command);
-@@ -2291,6 +2343,10 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
+@@ -2291,6 +2344,10 @@ TEST_F(SessionTest, OutputAllCandidateWords) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session);
@@ -54367,7 +54450,7 @@ index 012d822a5..4b6a77d43 100644
    commands::Command command;
  
    Segments segments;
-@@ -3393,6 +3449,7 @@ TEST_F(SessionTest, ClearUndoContextAfterDirectInputAfterConversion) {
+@@ -3393,6 +3450,7 @@ TEST_F(SessionTest, ClearUndoContextAfterDirectInputAfterConversion) {
    config::Config config;
    config.set_numpad_character_form(config::Config::NUMPAD_DIRECT_INPUT);
    // Update KeyEventTransformer
@@ -54375,7 +54458,7 @@ index 012d822a5..4b6a77d43 100644
    session.SetConfig(config);
  
    // Undo requires capability DELETE_PRECEDING_TEXT.
-@@ -3799,6 +3856,9 @@ TEST_F(SessionTest, Issue1816861) {
+@@ -3799,6 +3857,9 @@ TEST_F(SessionTest, Issue1816861) {
    candidate = segment->add_candidate();
    candidate->value = "陰謀説";
  
@@ -54385,7 +54468,7 @@ index 012d822a5..4b6a77d43 100644
    EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
        .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
  
-@@ -6218,6 +6278,8 @@ TEST_F(SessionTest, Issue2223762) {
+@@ -6218,6 +6279,8 @@ TEST_F(SessionTest, Issue2223762) {
  }
  
  TEST_F(SessionTest, Issue2223755) {
@@ -54394,7 +54477,7 @@ index 012d822a5..4b6a77d43 100644
    // This is a unittest against http://b/2223755.
    // - F6 and F7 convert space to half-width.
  
-@@ -6230,9 +6292,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6230,9 +6293,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -54408,7 +54491,7 @@ index 012d822a5..4b6a77d43 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6249,9 +6313,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6249,9 +6314,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -54422,7 +54505,7 @@ index 012d822a5..4b6a77d43 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6708,9 +6774,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
+@@ -6708,9 +6775,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
      command.mutable_input()->mutable_key()->set_mode(commands::HALF_ASCII);
      EXPECT_TRUE(session.IMEOn(&command));
      EXPECT_TRUE(command.output().has_mode());
@@ -54435,7 +54518,7 @@ index 012d822a5..4b6a77d43 100644
    }
  }
  
-@@ -7165,7 +7232,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7165,7 +7233,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterChars("123.", &session, &command);
  
@@ -54445,7 +54528,7 @@ index 012d822a5..4b6a77d43 100644
    }
  
    // Don't trigger auto conversion for the ".."
-@@ -7190,7 +7258,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7190,7 +7259,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterString("１２３。", "123.", &session, &command);
  
@@ -54455,7 +54538,7 @@ index 012d822a5..4b6a77d43 100644
    }
  
    // Don't trigger auto conversion for "." only.
-@@ -7878,6 +7947,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
+@@ -7878,6 +7948,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session, *mobile_request_);
@@ -54465,7 +54548,7 @@ index 012d822a5..4b6a77d43 100644
  
    Segments segments;
    Segment* segment = segments.add_segment();
-@@ -9144,6 +9216,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
+@@ -9144,6 +9217,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
    }
  }
  
@@ -54532,7 +54615,7 @@ index 012d822a5..4b6a77d43 100644
  TEST_F(SessionTest, CursorKeysInPasswordMode) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -9805,6 +9937,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
+@@ -9805,6 +9938,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
  TEST_F(SessionTest, SuppressSuggestion) {
    Session session(*mock_data_engine_);
    InitSessionToPrecomposition(&session);
@@ -54544,7 +54627,7 @@ index 012d822a5..4b6a77d43 100644
  
    commands::Command command;
    SendKey("a", &session, &command);
-@@ -9972,6 +10109,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
+@@ -9972,6 +10110,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
    }
  }
  
@@ -54578,7 +54661,7 @@ index 012d822a5..4b6a77d43 100644
  TEST_F(SessionTest, MakeSureIMEOn) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -10494,5 +10658,989 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
+@@ -10494,5 +10659,1054 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
              "わたしのなまえはなかのです");
  }
  
@@ -55046,8 +55129,9 @@ index 012d822a5..4b6a77d43 100644
 +  kotori::g_live_next_ms = 0;
 +}
 +
-+TEST_F(SessionTest, KotoriAiFirstCancelAndEditInvalidatePendingResult) {
-+  for (const bool cancel : {false, true}) {
++// Asteria: 結果を待つ間の Esc・BackSpace は、変換が出た後と同じく、変換だけをやめて読みを残す。
++TEST_F(SessionTest, KotoriAiFirstCancelKeepsReading) {
++  for (const auto key : {commands::KeyEvent::ESCAPE, commands::KeyEvent::BACKSPACE}) {
 +    MockEngine engine;
 +    auto converter = CreateEngineConverterMock(&engine);
 +    Session session(engine);
@@ -55059,26 +55143,89 @@ index 012d822a5..4b6a77d43 100644
 +    pending.set_kotori_ai_status(Segments::KotoriAiStatus::kPending);
 +    EXPECT_CALL(*converter, StartPrediction(_, _))
 +        .WillRepeatedly(DoAll(SetArgPointee<1>(pending), Return(true)));
-+    ConversionRequest::KotoriInputGeneration old;
 +    EXPECT_CALL(*converter, StartConversion(_, _))
-+        .WillOnce([&](const ConversionRequest& request, Segments* segments) {
-+          old = request.kotori_input_generation();
-+          *segments = pending;
++        .WillRepeatedly(DoAll(SetArgPointee<1>(pending), Return(true)));
++    commands::Command command;
++    InsertCharacterChars("aiueo", &session, &command);
++    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
++    ASSERT_TRUE(SendSpecialKey(key, &session, &command));
++    EXPECT_EQ(GetComposition(command), "あいうえお");
++    EXPECT_FALSE(command.output().has_result());
++    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
++    // 遅れて来た取り直しで、やめた変換を出さない。
++    ASSERT_TRUE(SendCommand(commands::SessionCommand::KOTORI_REFRESH_SUGGESTION,
++                            &session, &command));
++    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
++    // 2 回目は、いつもどおり読みに効く。
++    ASSERT_TRUE(SendSpecialKey(key, &session, &command));
++    EXPECT_EQ(GetComposition(command),
++              key == commands::KeyEvent::ESCAPE ? "" : "あいうえ");
++  }
++}
++
++// Asteria: 結果を待つ間に打ったキーは、変換が出た後に押したのと同じ結果になる。
++TEST_F(SessionTest, AsteriaKeysWhileConvertingActAfterResult) {
++  struct Case {
++    std::vector<absl::string_view> keys;
++    absl::Duration gap;
++    absl::string_view result;
++    absl::string_view composition;
++    absl::string_view name;
++  };
++  const Case cases[] = {
++      {{"k", "a"}, absl::Milliseconds(80), "阿伊宇江於", "か", "typing"},
++      {{"Space"}, absl::Milliseconds(80), "", "亜伊", "space_twice"},
++      {{"Space", "Enter"}, absl::Milliseconds(80), "亜伊", "", "space_twice_enter"},
++      {{"Down", "Space", "Up", "Enter"}, absl::Milliseconds(80), "亜伊", "", "moves"},
++      {{"Space", "k", "a"}, absl::Milliseconds(80), "亜伊", "か", "space_twice_typing"},
++      // 反応がないので押し直した Space では、候補を飛ばさない。
++      {{"Space", "Space", "Enter"}, absl::Seconds(1), "阿伊宇江於", "", "impatient"},
++  };
++  for (const Case& c : cases) {
++    SCOPED_TRACE(c.name);
++    ScopedClockMock clock(absl::FromUnixSeconds(1000));
++    MockEngine engine;
++    auto converter = CreateEngineConverterMock(&engine);
++    Session session(engine);
++    InitSessionToPrecomposition(&session);
++    Segments pending;
++    auto* segment = pending.add_segment();
++    segment->set_key("あいうえお");
++    AddCandidate("あいうえお", "あいうえお", segment);
++    pending.set_kotori_ai_status(Segments::KotoriAiStatus::kPending);
++    Segments ready;
++    segment = ready.add_segment();
++    segment->set_key("あいうえお");
++    for (const absl::string_view value : {"阿伊宇江於", "亜伊", "藍"}) {
++      AddCandidate("あいうえお", value, segment);
++    }
++    segment->mutable_candidate(0)->kotori_ai_evaluated = true;
++    ready.set_kotori_ai_status(Segments::KotoriAiStatus::kReady);
++    EXPECT_CALL(*converter, StartPrediction(_, _))
++        .WillRepeatedly(DoAll(SetArgPointee<1>(pending), Return(true)));
++    bool finished = false;
++    EXPECT_CALL(*converter, StartConversion(_, _))
++        .WillRepeatedly([&](const ConversionRequest&, Segments* segments) {
++          *segments = finished ? ready : pending;
 +          return true;
 +        });
 +    commands::Command command;
 +    InsertCharacterChars("aiueo", &session, &command);
 +    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
-+    EXPECT_TRUE(old.IsCurrent());
-+    if (cancel) {
-+      ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ESCAPE, &session, &command));
-+    } else {
-+      InsertCharacterChars("a", &session, &command);
-+      EXPECT_EQ(GetComposition(command), "あいうえおあ");
++    for (const absl::string_view key : c.keys) {
++      clock->Advance(c.gap);
++      ASSERT_TRUE(SendKey(key, &session, &command));
++      EXPECT_TRUE(command.output().consumed());
++      EXPECT_FALSE(command.output().has_result());
++      EXPECT_FALSE(command.output().has_candidate_window());
++      EXPECT_TRUE(command.output().has_callback());
 +    }
-+    EXPECT_FALSE(old.IsCurrent());
-+    EXPECT_FALSE(command.output().has_result());
-+    EXPECT_NE(session.context().state(), ImeContext::CONVERSION);
++    finished = true;
++    ASSERT_TRUE(SendCommand(commands::SessionCommand::KOTORI_REFRESH_SUGGESTION,
++                            &session, &command));
++    EXPECT_EQ(command.output().has_result(), !c.result.empty());
++    EXPECT_EQ(command.output().result().value(), c.result);
++    EXPECT_EQ(GetComposition(command), c.composition);
 +  }
 +}
 +
@@ -55234,6 +55381,7 @@ index 012d822a5..4b6a77d43 100644
 +  EXPECT_TRUE(asks_to_finish("Enter"));
 +  EXPECT_TRUE(asks_to_finish("Tab"));
 +  EXPECT_TRUE(asks_to_finish("Right"));
++  EXPECT_TRUE(asks_to_finish("Backspace"));
 +  EXPECT_TRUE(asks_to_finish("Ctrl s"));
 +  EXPECT_FALSE(asks_to_finish("k"));      // 次の文字は、待たずに受け取る。
 +  EXPECT_FALSE(asks_to_finish("Shift"));  // まだ何のキーか決まらない。
