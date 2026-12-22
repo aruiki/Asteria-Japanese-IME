@@ -37,6 +37,19 @@ impl Generation {
         self.0.load(Ordering::SeqCst)
     }
 
+    /// `generation` がまだ今の世代なら打ち切る。もう新しい世代が始まっていれば何もしない
+    /// (時間切れになった古い要求が、後から来た要求まで打ち切らないように)。打ち切ったら `true`。
+    pub fn cancel(&self, generation: u64) -> bool {
+        self.0
+            .compare_exchange(
+                generation,
+                generation + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
     /// `generation` の推論を打ち切るべきかを調べる印を作る。
     pub fn token(&self, generation: u64) -> CancelToken {
         CancelToken {

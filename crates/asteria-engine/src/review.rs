@@ -5,7 +5,9 @@
 //! 見ていない候補を足すので、同じモデルでも外れを直せる。はっきり自然なときだけ入れ替える。
 
 use asteria_dict::Dictionary;
-use asteria_lm::rerank::{CancelToken, Scorer};
+use asteria_lm::rerank::{CancelToken, RerankRequest, Scorer};
+
+use crate::knobs;
 
 /// 文節ごとに試す別の表記の数。
 const PER_SEGMENT: usize = 3;
@@ -14,10 +16,7 @@ const MAX_TEXTS: usize = 12;
 
 /// 入れ替えるのに要る差(自然対数)。評価で変えられる(ASTERIA_ENGINE_REVIEW_MARGIN)。
 pub fn review_margin() -> f64 {
-    std::env::var("ASTERIA_ENGINE_REVIEW_MARGIN")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1.0)
+    knobs::number("ASTERIA_ENGINE_REVIEW_MARGIN", 1.0)
 }
 
 /// 見直しをするか。思考時間が「じっくり」のときにする(ASTERIA_ENGINE_REVIEW=1 / 0 で上書き)。調整用では打ち間違い 202 → 206/241 で
@@ -28,8 +27,20 @@ pub fn review_enabled() -> bool {
 }
 
 fn has_kanji(s: &str) -> bool {
-    s.chars()
-        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || c == '々')
+    s.chars().any(is_kanji)
+}
+
+/// 点数の列の先頭(今の文)より `margin` を超えて良いもののうち、一番良いものの番号と点。同点は先のもの。
+fn clearly_better(scores: &[f32], margin: f64) -> Option<(usize, f64)> {
+    let base = f64::from(*scores.first()?);
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &s) in scores.iter().enumerate().skip(1) {
+        let s = f64::from(s);
+        if s - base > margin && best.map_or(true, |(_, b)| s > b) {
+            best = Some((i, s));
+        }
+    }
+    best
 }
 
 /// 文節(読みの文字数, 表記)の並びと読みから、1 か所だけ入れ替えた文節の並びを作る。
@@ -253,27 +264,21 @@ pub fn review_repeated(
         let mut next = Vec::new();
         for (i, start, tries) in ranges {
             let base = f64::from(lp[start]);
-            let mut best: Option<(f64, usize)> = None;
-            for (j, &s) in lp[start + 1..start + 1 + tries.len()].iter().enumerate() {
-                let s = f64::from(s);
-                if s - base > margin && best.map_or(true, |(b, _)| s > b) {
-                    best = Some((s, j));
-                }
-            }
-            if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+            let best = clearly_better(&lp[start..=start + tries.len()], margin);
+            if knobs::trace() {
                 eprintln!(
                     "[repeat] base={base:.2} {} tries={} best={}",
                     texts[start],
                     tries.len(),
-                    best.map_or(String::new(), |(s, j)| format!(
+                    best.map_or(String::new(), |(j, s)| format!(
                         "{} (+{:.2})",
-                        texts[start + 1 + j],
+                        texts[start + j],
                         s - base
                     ))
                 );
             }
-            if let Some((_, j)) = best {
-                let (k, alt) = &tries[j];
+            if let Some((j, _)) = best {
+                let (k, alt) = &tries[j - 1];
                 parts[i].chosen[*k] = alt.clone();
                 changed = true;
                 if parts[i].places.len() >= 2 {
@@ -393,10 +398,7 @@ fn clauses(surface: &str, reading: &str) -> (Vec<String>, Vec<String>) {
 
 /// 同じ読みの語の見直しで入れ替えるのに要る差(自然対数、LLM)。ASTERIA_ENGINE_REPEAT_MARGIN で変えられる。
 fn repeat_margin() -> f64 {
-    std::env::var("ASTERIA_ENGINE_REPEAT_MARGIN")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2.0)
+    knobs::number("ASTERIA_ENGINE_REPEAT_MARGIN", 2.0)
 }
 
 /// 同じ読みの語の見直しで、場所ごとに試す別の表記の数、1 回に比べる文の数、繰り返す回数の上限。
@@ -428,7 +430,7 @@ pub fn review(
     texts.extend(alts.iter().map(|s| join(s)));
     // 1 回目と同じ採点(変換用の AI と LLM の和)で比べる。LLM だけで比べると、前の文がない短い文で
     // 早く → 速く、厚い本 → 熱い本 のように正しい表記まで入れ替えた(2026-12-02)。
-    let request = asteria_lm::rerank::RerankRequest {
+    let request = RerankRequest {
         left_context: left_context.to_owned(),
         reading: reading.to_owned(),
         candidates: texts.clone(),
@@ -438,27 +440,20 @@ pub fn review(
         return None;
     }
     let base = f64::from(lp[0]);
-    let margin = review_margin();
-    let mut best: Option<(f64, usize)> = None;
-    for (i, &s) in lp.iter().enumerate().skip(1) {
-        let s = f64::from(s);
-        if s - base > margin && best.map_or(true, |(b, _)| s > b) {
-            best = Some((s, i));
-        }
-    }
-    if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+    let best = clearly_better(&lp, review_margin());
+    if knobs::trace() {
         eprintln!(
             "[review] base={base:.2} {} alts={} best={}",
             texts[0],
             alts.len(),
-            best.map_or(String::new(), |(s, i)| format!(
+            best.map_or(String::new(), |(i, s)| format!(
                 "{} (+{:.2})",
                 texts[i],
                 s - base
             ))
         );
     }
-    best.map(|(_, i)| alts[i - 1].clone())
+    best.map(|(i, _)| alts[i - 1].clone())
 }
 
 /// 表記の終わりのかな(送りがな)。
@@ -482,10 +477,7 @@ pub fn katakana_enabled() -> bool {
 
 /// 英語にするのに要る差(自然対数)。英語の名前と同じ 2.0(ASTERIA_ENGINE_KATAKANA_MARGIN)。
 fn katakana_margin() -> f64 {
-    std::env::var("ASTERIA_ENGINE_KATAKANA_MARGIN")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2.0)
+    knobs::number("ASTERIA_ENGINE_KATAKANA_MARGIN", 2.0)
 }
 
 fn is_katakana(c: char) -> bool {
@@ -589,23 +581,17 @@ pub fn review_katakana(
         return None;
     }
     let base = f64::from(lp[0]);
-    let mut best: Option<(f64, usize)> = None;
-    for (k, &s) in lp.iter().enumerate().skip(1) {
-        let s = f64::from(s);
-        if s - base > katakana_margin() && best.map_or(true, |(b, _)| s > b) {
-            best = Some((s, k));
-        }
-    }
-    if std::env::var_os("ASTERIA_ENGINE_TYPO_DEBUG").is_some() {
+    let best = clearly_better(&lp, katakana_margin());
+    if knobs::trace() {
         eprintln!(
             "[katakana] base={base:.2} {surface} tries={} best={}",
             texts.len(),
-            best.map_or(String::new(), |(s, k)| format!(
+            best.map_or(String::new(), |(k, s)| format!(
                 "{} (+{:.2})",
                 all[k],
                 s - base
             ))
         );
     }
-    best.map(|(_, k)| all[k].clone())
+    best.map(|(k, _)| all[k].clone())
 }
