@@ -182,6 +182,9 @@ class App:
     def flush(self):
         """中身を外から読めるようにする(コンソールは Enter で行を渡すまで読めない)。"""
 
+    def lines(self):
+        return [line for line in self.text().split("\n") if line]
+
     def settled(self, seconds=0.6):
         """文字が seconds 秒変わらなくなってから読む。"""
         last, since = self.text(), time.monotonic()
@@ -270,6 +273,14 @@ class Console(App):
 
     def text(self):
         return self.file.read_text(encoding="utf-8").replace("\n", "")[self.base:]
+
+    def lines(self):
+        seen, out = 0, []
+        for line in self.file.read_text(encoding="utf-8").split("\n"):
+            if line and seen >= self.base:
+                out.append(line)
+            seen += len(line)
+        return out
 
     def clear(self):
         for _ in range(3):
@@ -404,6 +415,40 @@ def at_once(a):
         a.d.press("space", gap=0)
         a.d.press("enter", gap=0)
     return "東京" * 5
+
+
+# 前に変換した読みは待たずに出るので、毎回ちがう言葉を使う。
+PLACES = [w.split(":") for w in (
+    "oosaka:大阪 kyouto:京都 nagoya:名古屋 yokohama:横浜 sapporo:札幌 fukuoka:福岡 hiroshima:広島 sendai:仙台 nagasaki:長崎 "
+    "koube:神戸 kumamoto:熊本 okinawa:沖縄 niigata:新潟 shizuoka:静岡 aomori:青森 kagoshima:鹿児島 okayama:岡山 "
+    "nara:奈良 ehime:愛媛 toyama:富山 fukushima:福島 yamagata:山形 miyazaki:宮崎 kagawa:香川").split()]
+
+
+def commit_then_newline(a, gap):
+    """「Space → Enter(確定) → Enter(改行)」を 4 つの言葉で。Enter が消えると、行がつながる。"""
+    a.words = getattr(a, "words", None) or list(PLACES)
+    words, a.words = a.words[:4], a.words[4:]
+    for keys, _ in words:
+        a.d.type(keys, gap=0.004)
+        for key in ("space", "enter", "enter"):
+            a.d.press(key, gap=gap)
+    a.d.type("kana")
+    a.d.press("enter")
+    a.flush()
+    want = [w for _, w in words] + ["かな"]
+    wait(lambda: a.lines() == want, 5)
+    need(a.lines() == want, f"期待 {want} / 実際 {a.lines()}")
+    return a.settled()
+
+
+def enter_twice(a):
+    """確定してすぐ、もう 1 回 Enter(改行・送信)。間を空けない"""
+    return commit_then_newline(a, 0)
+
+
+def enter_twice_by_hand(a):
+    """確定してすぐ、もう 1 回 Enter(改行・送信)。速い人の手の間(80 ms)"""
+    return commit_then_newline(a, 0.08)
 
 
 def fast_typing(a):
@@ -636,7 +681,7 @@ def server_restart(a):
             return want
 
 
-CASES = [convert, at_once, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, fast_typing, go_on_typing, backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return,
          click_while_typing, latin_and_back, toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction,
          click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
