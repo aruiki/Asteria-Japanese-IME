@@ -38,6 +38,19 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| s | 失敗 |", md)
 
 
+    def test_counts_meaning_errors_apart_from_notation(self):
+        def classify(top1, expected):
+            return "notation" if top1 == "書" else "meaning"
+        variants = [("a", "x", []), ("b", "y", [])]
+        results = {("a", "s"): result([False, False], ["書", "誤"]),
+                   ("b", "s"): result([True, True], ["正", "正"])}
+        md = ab_suite.report(self.args(), variants, results, ["s"], classify)
+        self.assertIn("| s | 0/2 | 2/2 |", md)
+        self.assertIn("| s | 1 | 0 |", md)
+        self.assertIn("- 直った(書き方だけ) [s] 正 | a: 書 → b: 正", md)
+        self.assertIn("- 直った [s] 正 | a: 誤 → b: 正", md)
+
+
 class HelpersTest(unittest.TestCase):
     def test_resolve_exe_accepts_snapshot_folder_or_file(self):
         with tempfile.TemporaryDirectory() as d:

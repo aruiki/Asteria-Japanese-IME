@@ -12,6 +12,7 @@ mod number_reading;
 pub mod reading_match;
 pub mod romaji_english;
 mod special;
+mod spelled;
 pub mod typo;
 
 use std::collections::HashMap;
