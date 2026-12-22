@@ -1,0 +1,60 @@
+name: App matrix
+
+# 本物のアプリ(メモ帳・ブラウザーなど)に日本語を打ち、文字の消失・二重入力・モードの取り違えがないかを見る。
+# 使い捨てのランナーにだけ導入する。公開はしない。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 試す MSI を作った「Mozc (Windows)」の実行の番号
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/app-matrix.yml
+      - mozc/tools/app_matrix.py
+      - eval/imebench/AppHosts.cs
+      - eval/imebench/ExcelLikeProbe.cs
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  apps:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        apps: ['notepad,edit,richedit,excel_like', 'wpf,edge,edge_editable', 'chrome,firefox']
+    env:
+      KOTORI_DISPOSABLE_RUNNER: github-hosted
+      # 既定は v5.12.6 の公開に使った実行。
+      RUN_ID: ${{ inputs.run_id || '50995979232' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: MSI を取ってくる
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name Asteria64.msi --dir installer
+          if ($LASTEXITCODE -ne 0) { throw 'MSI を取得できない' }
+          python -m pip install --quiet pillow
+      - name: アプリに入力する
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          APPS: ${{ matrix.apps }}
+        run: python -u mozc/tools/app_matrix.py --msi installer/Asteria64.msi --out app-matrix --apps $env:APPS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-matrix-${{ strategy.job-index }}
+          path: |
+            app-matrix/*.json
+            app-matrix/*.md
+            app-matrix/*.png
+            app-matrix/*.txt
