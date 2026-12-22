@@ -7,6 +7,7 @@
 mod best_cost;
 mod candidates;
 pub mod multi_boundary;
+mod number_reading;
 pub mod reading_match;
 pub mod romaji_english;
 mod special;
