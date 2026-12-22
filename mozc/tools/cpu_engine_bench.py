@@ -31,11 +31,15 @@ def main():
     ap.add_argument("--engine", type=Path, help="差し替える DLL。付けなければ公開版のまま")
     ap.add_argument("--sets", type=Path, nargs="+", required=True)
     ap.add_argument("--each", type=int, default=100, help="1 セットから試す問の数(均等に選ぶ)")
+    ap.add_argument("--gap", type=int, default=35, help="キーの間隔(ms)")
+    ap.add_argument("--pause", type=int, default=0, help="打ち終えてから Space までの間(ms)")
+    ap.add_argument("--env", action="append", default=[], help="変換サーバーに渡す環境変数(名前=値)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if not am.disposable():
         raise SystemExit("キーを送るので、使い捨ての Windows でだけ動かす")
     os.environ["ASTERIA_DISPOSABLE_WINDOWS"] = "1"
+    os.environ.update(e.split("=", 1) for e in args.env)  # 変換サーバーは、入力する窓から起動されて引き継ぐ。
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     am.prepare(args.msi.resolve(), out)
@@ -58,7 +62,7 @@ def main():
         for i, (it, romaji) in enumerate(items[::step][: args.each]):
             key = f"{path.stem}#{i}"
             asked[key] = it["expected_output"]
-            lines.append(f"{key}\t{romaji}\t35\t0\t150")
+            lines.append(f"{key}\t{romaji}\t{args.gap}\t{args.pause}\t150")
     (out / "in.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     started = time.monotonic()
     subprocess.run([str(probe), am.CLSID, am.PROFILE, str(out / "in.tsv"), str(out / "out.tsv")], timeout=3000, check=True)
