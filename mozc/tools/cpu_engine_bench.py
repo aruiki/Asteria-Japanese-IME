@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--sets", type=Path, nargs="+", required=True)
     ap.add_argument("--each", type=int, default=100, help="1 セットから試す問の数(均等に選ぶ)")
     ap.add_argument("--gap", type=int, default=35, help="キーの間隔(ms)")
-    ap.add_argument("--pause", type=int, default=0, help="打ち終えてから Space までの間(ms)")
+    ap.add_argument("--pause", type=int, nargs="+", default=[0], help="打ち終えてから Space までの間(ms)。複数なら順に使う")
     ap.add_argument("--env", action="append", default=[], help="変換サーバーに渡す環境変数(名前=値)")
     ap.add_argument("--variant", action="append", default=[], help="同じ機械で続けて測る設定(名前:環境変数=値,…)")
     ap.add_argument("--out", type=Path, required=True)
@@ -63,7 +63,7 @@ def main():
         for i, (it, romaji) in enumerate(items[::step][: args.each]):
             key = f"{path.stem}#{i}"
             asked[key] = it["expected_output"]
-            lines.append(f"{key}\t{romaji}\t{args.gap}\t{args.pause}\t150")
+            lines.append(f"{key}\t{romaji}\t{args.gap}\t{args.pause[len(asked) % len(args.pause)]}\t150")
     (out / "in.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     logs = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Asteria"
     for variant in args.variant or ["bench:"]:
