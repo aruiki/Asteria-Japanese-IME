@@ -18,7 +18,7 @@ on:
   # (setup_mozc_tree.ps1、差分だけなら数分)、結果を PR 本文に貼る。CI の MSI は main に入った後の確かめと公開に使う。
   # PR で回していたときは、Bazel の保存が効かず 1 回 1 時間半かかっていた。
   push:
-    branches: [main]
+    branches: [test/enter-build]
     paths:
       - .github/workflows/mozc-windows.yml
       - mozc/**
@@ -125,7 +125,7 @@ jobs:
       # MSI に同梱するモデル(docs/adr/0012、パッチ 0003)。変換の手順が同じなら前に作ったものを使う。
       # genmai-310M が変換の中心(全品質、docs/adr/0085)。small は打ち間違いの補正と GPU のない PC の長い読みに使う。
       - id: zenz
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             kotori/target/kotori/zenz-v2.5-small-q8_0.gguf
@@ -145,7 +145,7 @@ jobs:
           python training/genmai/convert.py training/genmai/models/genmai-310M target/kotori/genmai-310M-q8_0.gguf --outtype q8_0
       # 同梱する LLM(docs/adr/0016)。f16 にしてから llama.cpp の公式ビルドの llama-quantize で Q5_K_M にする。
       - id: llm
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: kotori/target/kotori/tinyswallow-1.5b-q5_k_m.gguf
           key: llm-tinyswallow-1.5b-q5_k_m-${{ hashFiles('kotori/training/llm/*') }}
@@ -305,7 +305,7 @@ jobs:
           p.write_text(header + hunk + s[len(header):], encoding='utf-8', newline='\n')
           print(p.read_text(encoding='utf-8'))
           PY
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: mozc-src/src/third_party_cache
           key: mozc-update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mozc-src/src/build_tools/update_deps.py') }}
@@ -315,7 +315,7 @@ jobs:
         run: python build_tools/update_deps.py
       # Qt のビルドは約 25 分かかる。Mozc のコミットと手順が同じなら、前に作ったものを使う。
       - id: qt
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: mozc-src/src/third_party/qt
           key: mozc-qt-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ hashFiles('mozc-src/src/build_tools/build_qt.py', 'mozc-src/src/build_tools/update_deps.py') }}
@@ -385,13 +385,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       # 後のテストや確認が落ちても、ビルドが通っていれば保存する(直して push したときに作り直さないため)。
-      - if: always() && steps.build.outcome == 'success'
+      - if: false
         uses: actions/cache/save@v4
         with:
           path: D:\bazel-disk-cache
           key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
       - name: 同じ ref の古い Bazel の保存を消す
-        if: always() && steps.build.outcome == 'success'
+        if: false
         # 消せなくてもビルドの結果には関係しない(上限に達したら古いものから GitHub が消す)。
         continue-on-error: true
         shell: pwsh
@@ -420,6 +420,7 @@ jobs:
   # 固定して AsteriaCuda64.msi にする。公開のときは下の publish が配布用のリポジトリに置く。
   cuda-addon:
     name: AsteriaCuda64.msi (x64)
+    if: false
     needs: build
     runs-on: windows-2025
     timeout-minutes: 30
@@ -459,6 +460,7 @@ jobs:
   # 固定)から AsteriaMitsume64.msi を作る。本体の MSI は上限(1.8 GiB、0086)に近いので分ける。
   mitsume-addon:
     name: AsteriaMitsume64.msi (x64)
+    if: false
     needs: build
     runs-on: windows-2025
     timeout-minutes: 45
@@ -468,7 +470,7 @@ jobs:
         with:
           persist-credentials: false
       - id: mitsume
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: target/mitsume
           key: mitsume-${{ hashFiles('training/mitsume/*') }}
