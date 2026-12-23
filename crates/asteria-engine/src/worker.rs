@@ -14,7 +14,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asteria_lm::rerank::Generation;
 
@@ -50,6 +50,8 @@ enum Job {
     Choose {
         request: ChooseRequest,
         generation: u64,
+        /// 呼ぶ側が答えをあきらめる時刻。
+        deadline: Instant,
         reply: mpsc::Sender<Result<ChooseResult, ChooseError>>,
     },
     Learn {
@@ -144,6 +146,7 @@ impl EngineHandle {
         if !self.send(Job::Choose {
             request,
             generation,
+            deadline: Instant::now() + timeout,
             reply,
         }) {
             return Err(ChooseError::Disconnected);
@@ -198,9 +201,10 @@ fn serve(
             Job::Choose {
                 request,
                 generation,
+                deadline,
                 reply,
             } => {
-                let cancel = generations.token(generation);
+                let cancel = generations.token(generation).until(deadline);
                 if cancel.is_cancelled() {
                     continue;
                 }

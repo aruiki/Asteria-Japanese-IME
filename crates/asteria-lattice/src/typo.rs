@@ -332,7 +332,7 @@ fn is_yoon_head(c: char) -> bool {
     )
 }
 
-/// かな単位の 1 箇所の書き分け誤り / 濁点ミス / 拗音抜け / 隣り合うかな入れ替えの対数比。
+/// かな単位の 1 箇所の書き分け誤り / 濁点ミス / 拗音抜け / 同じかなの重ね打ち / 隣り合うかな入れ替えの対数比。
 pub fn kana_slip_log_ratio(typed_reading: &str, intended_reading: &str, ch: TypoChannel) -> f64 {
     let a: Vec<char> = typed_reading.chars().collect();
     let b: Vec<char> = intended_reading.chars().collect();
@@ -372,6 +372,13 @@ pub fn kana_slip_log_ratio(typed_reading: &str, intended_reading: &str, ch: Typo
     {
         return slip;
     }
+    // 同じかなを 1 つ余分に打った(おりまます → おります)。キーで見ると 2 つ以上の余分になるが、1 回の誤りと見る。
+    if na == 1
+        && nb == 0
+        && ((head > 0 && a[head - 1] == a[head]) || a.get(head + 1) == Some(&a[head]))
+    {
+        return ch.insertion.ln() - ch.keep_prob().ln();
+    }
     if na == 2
         && nb == 2
         && a[head] == b[head + 1]
@@ -386,9 +393,6 @@ pub fn kana_slip_log_ratio(typed_reading: &str, intended_reading: &str, ch: Typo
 /// かな読みに対する 1 誤入力仮説候補と対数事前比を生成する。
 pub fn kana_slip_hypotheses(reading: &str, ch: TypoChannel) -> Vec<(String, f64)> {
     let chars: Vec<char> = reading.chars().collect();
-    if chars.is_empty() || chars.len() > 24 {
-        return Vec::new();
-    }
     let mut seen = HashSet::new();
     seen.insert(reading.to_owned());
     let mut out = Vec::new();
@@ -424,6 +428,18 @@ pub fn kana_slip_hypotheses(reading: &str, ch: TypoChannel) -> Vec<(String, f64)
                     if ratio.is_finite() {
                         out.push((s, ratio));
                     }
+                }
+            }
+        }
+        // 同じかなの重ね打ち
+        if chars.get(i + 1) == Some(&chars[i]) {
+            let mut next = chars.clone();
+            next.remove(i);
+            let s: String = next.into_iter().collect();
+            if seen.insert(s.clone()) {
+                let ratio = kana_slip_log_ratio(reading, &s, ch);
+                if ratio.is_finite() {
+                    out.push((s, ratio));
                 }
             }
         }
@@ -633,6 +649,12 @@ mod tests {
         let ch = TypoChannel::default();
         let hyps = kana_slip_hypotheses("ござまいせん", ch);
         assert!(hyps.iter().any(|(r, _)| r == "ございません"));
+
+        // 同じかなの重ね打ち。隣のかなと同じときだけ消す。
+        let hyps = kana_slip_hypotheses("おりまます", ch);
+        let doubled = hyps.iter().find(|(r, _)| r == "おります").unwrap();
+        assert!(doubled.1 < 0.0 && doubled.1.is_finite());
+        assert!(!hyps.iter().any(|(r, _)| r == "おまます" || r == "おりまま"));
 
         let hyps2 = kana_slip_hypotheses("しつちょう", ch);
         assert!(

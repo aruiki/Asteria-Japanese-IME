@@ -38,6 +38,12 @@ type ConvertFn =
     unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u32, *mut CandidateList) -> i32;
 type FreeFn = unsafe extern "C" fn(*mut CandidateList);
 
+/// 読みから文を作るもの(mitsume。試験では決まった文を返すもの)。
+pub trait Converter: Send {
+    /// 読み(ひらがな)と左の文脈から、良い順の文と点数(自然対数)を返す。失敗したら空。
+    fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)>;
+}
+
 /// 開いた mitsume。
 pub struct Mitsume {
     // 関数の指す先を生かしておくために持つ(最後に落とす)。
@@ -165,6 +171,12 @@ impl Mitsume {
         // SAFETY: convert が埋めた list を 1 回だけ返す。
         unsafe { (self.free)(&mut list) };
         out
+    }
+}
+
+impl Converter for Mitsume {
+    fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
+        Mitsume::convert(self, left_context, reading_hira)
     }
 }
 

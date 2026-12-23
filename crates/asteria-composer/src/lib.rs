@@ -12,6 +12,11 @@ use unicode_normalization::UnicodeNormalization;
 /// 既定の MS-IME 互換ローマ字表。
 pub const MS_IME_TABLE: &str = include_str!("../../../data/romaji/ms-ime.tsv");
 
+/// Mozc の表(`romanji-hiragana.tsv`)にだけある規則(`swi` → `すぃ`、`tch` → `っch`、`zh` → `←` など)。
+const MOZC_EXTRA_TABLE: &str = include_str!("../../../data/romaji/mozc-extra.tsv");
+/// MS-IME 互換表にだけある規則。Mozc では `yi` は `yい` になる。
+const NOT_IN_MOZC: [&str; 3] = ["yi", "fyi", "fye"];
+
 /// 規則表の読み込みエラー。
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum TableError {
@@ -37,6 +42,9 @@ pub struct RomajiTable {
     rules: HashMap<String, Rule>,
     /// いずれかの規則の入力の、真の接頭辞。
     prefixes: HashSet<String>,
+    /// どの規則にも当たらないとき、最後のキーの前までをまとめて英字のまま残すか(Mozc の当て方。`tssi` → `tsし`)。
+    /// しないときは、先頭の 1 文字だけを残して読み直す(`tssi` → `tっし`)。
+    keeps_run: bool,
 }
 
 impl RomajiTable {
@@ -75,7 +83,11 @@ impl RomajiTable {
                 prefixes.insert(input[..end].to_owned());
             }
         }
-        Ok(Self { rules, prefixes })
+        Ok(Self {
+            rules,
+            prefixes,
+            keeps_run: false,
+        })
     }
 
     /// 既定の MS-IME 互換表。
@@ -84,7 +96,21 @@ impl RomajiTable {
         Self::parse_tsv(MS_IME_TABLE).unwrap_or_else(|_| Self {
             rules: HashMap::new(),
             prefixes: HashSet::new(),
+            keeps_run: false,
         })
+    }
+
+    /// Mozc の表と当て方。製品の読みは Mozc が作るので、打ったキーから読みを組み立て直して画面の読みと比べるときは
+    /// こちらを使う。MS-IME 互換表のままだと、打ち間違いでできた並び(`swi`・`tss`・`zh`)の所で読みが食い違う。
+    pub fn mozc() -> Self {
+        // 同梱の表はテストで検証しているので、ここでは失敗しない。
+        let mut table = Self::parse_tsv(&format!("{MS_IME_TABLE}\n{MOZC_EXTRA_TABLE}"))
+            .unwrap_or_else(|_| Self::ms_ime());
+        table
+            .rules
+            .retain(|input, _| !NOT_IN_MOZC.contains(&input.as_str()));
+        table.keeps_run = true;
+        table
     }
 
     fn exact(&self, input: &str) -> Option<&Rule> {
@@ -93,6 +119,15 @@ impl RomajiTable {
 
     fn is_prefix(&self, input: &str) -> bool {
         self.prefixes.contains(input)
+    }
+
+    /// どの規則にも当たらなかった `len` 文字の保留のうち、そのまま確定する先頭の文字数。
+    fn unmatched(&self, len: usize) -> usize {
+        if self.keeps_run {
+            (len - 1).max(1)
+        } else {
+            1
+        }
     }
 
     /// 保留中の文字 `pending` から確定できるかなを `out` に足す。[`Composer`] の規則の当て方と同じで、
@@ -112,7 +147,11 @@ impl RomajiTable {
                     out.push_str(&rule.output);
                     pending.replace_range(..end, &rule.pending);
                 }
-                None => out.push(pending.remove(0)),
+                None => {
+                    for _ in 0..self.unmatched(pending.chars().count()) {
+                        out.push(pending.remove(0));
+                    }
+                }
             }
         }
     }
@@ -343,12 +382,14 @@ impl Composer {
             match hit {
                 Some((n, input, rule)) => self.apply(n, &input, &rule),
                 None => {
-                    // どの規則にも当たらない先頭の1文字は、そのまま確定する。
-                    let slot = self.pending.remove(0);
-                    self.insert_unit(Unit {
-                        kana: slot.ch.to_string(),
-                        keys: slot.keys,
-                    });
+                    // どの規則にも当たらない先頭の文字は、そのまま確定する。
+                    for _ in 0..self.table.unmatched(self.pending.len()) {
+                        let slot = self.pending.remove(0);
+                        self.insert_unit(Unit {
+                            kana: slot.ch.to_string(),
+                            keys: slot.keys,
+                        });
+                    }
                 }
             }
         }

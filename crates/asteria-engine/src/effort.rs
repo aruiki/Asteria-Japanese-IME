@@ -117,12 +117,12 @@ pub fn switch(env: &str, on_at: u8) -> bool {
     }
 }
 
-/// 打ち間違いで AI に比べさせる読みの数と、読みごとの文の数(子音が残らないとき)。
-pub fn typo_budget() -> (usize, usize) {
+/// 打ち間違いを直した文のうち、AI に比べさせる件数。
+pub fn typo_budget() -> usize {
     match level() {
-        FAST => (4, 1),
-        STANDARD => (crate::typo::MAX_AI, crate::typo::NORMAL_SENTENCES),
-        _ => (10, 3),
+        FAST => 4,
+        STANDARD => 8,
+        _ => 16,
     }
 }
 

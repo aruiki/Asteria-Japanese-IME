@@ -137,6 +137,15 @@ impl Lattice {
         self.score(dict, keep);
     }
 
+    /// 語を選びやすくする。コストを `bonus` の分だけ下げて、経路を求め直す。
+    /// 読みを差し替えても下げたままの語が残るので、続けて別の読みには使わない。
+    pub fn favor(&mut self, dict: &Dictionary, bonus: impl Fn(&Node) -> i32) {
+        for s in &mut self.nodes {
+            s.node.cost -= bonus(&s.node);
+        }
+        self.score(dict, 0);
+    }
+
     /// 終了位置が `keep` 以下のノードだけを残す。残るノードの経路もその範囲で閉じている。
     fn truncate(&mut self, keep: usize) {
         let mut remap = vec![None; self.nodes.len()];
