@@ -103,9 +103,16 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    高速化と mitsume の MSI は、材料(`mozc/cuda-addon`、`mozc/mitsume-addon`、`training/mitsume`)が変わらない限り、
    `mozc/bundle/parts.json` に書いた版で公開したものをそのまま使う(作り直すと、更新する人が全員約 940 MB を受け取り直す)。
    材料を変えて公開したら、`python mozc/tools/parts.py pin <MSI の名前> v<版>` で表を書き直す。
+   AI のモデルの MSI(`AsteriaModels64.msi`、docs/adr/0098)も同じ(材料は `mozc/models-addon` と `training/{zenz,genmai,llm}`)。
 3. **`python mozc/tools/check_release.py [タグ]` を回す**(`checksums.txt` と Setup.exe、配布用のリポジトリの MSI のハッシュ、大きさ(1.8 GiB 以下)、
    前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は `capture_window.py` で見る。
    実機の確認項目は `docs/ACCEPTANCE.md`。
+
+公開を確かめたら、自動更新で配り始める(docs/adr/0098)。ここまでは、手で入れる人にしか届かない。
+`python mozc/tools/sign_update.py make v<版> --percent 10 --msi <check_release が受け取った Asteria64.msi>` で
+署名した `update.txt` を作り、`python mozc/tools/sign_update.py publish update.txt` で置く。10 台に 1 台だけに入る。
+1 日待って不具合の報告がなければ、`--percent 100` で作り直して置く。不具合が見つかったら `sign_update.py stop`。
+秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
 
 main に入れた後の「Mozc (Windows)」が MSI を作ったら、公開の実行(2)の前に、その実行の番号で
 `gh workflow run app-matrix.yml -f run_id=<番号>` を回し、アプリの表(文字の消失・二重入力・クリックのずれ・入力モード)に × がないことを見る。

@@ -18,12 +18,22 @@ namespace Asteria.Setup
         [DllImport("input.dll", CharSet = CharSet.Unicode)]
         private static extern bool InstallLayoutOrTip(string list, uint flags);
 
+        /// <summary>
+        /// 自動更新(docs/adr/0098)か。SYSTEM の入力方式の一覧はログオン画面のものなので、触らない。利用者の一覧は、
+        /// 最初に手で入れたときに整えてあり、更新では変わらない。
+        /// </summary>
+        private static bool IsSystem()
+        {
+            using (var me = System.Security.Principal.WindowsIdentity.GetCurrent()) return me.IsSystem;
+        }
+
         /// <summary>現在のユーザーの入力方式へ Asteria を追加し、登録の消えた Rust 版(v5.5.x)があれば外す。</summary>
         public static string Ensure()
         {
             string result = "";
             try
             {
+                if (IsSystem()) return "skipped (system)";
                 if (!LegacyDllExists())
                 {
                     result += "legacy-removed=" + InstallLayoutOrTip(LegacyTip, ILOT_UNINSTALL) + " ";
@@ -55,6 +65,7 @@ namespace Asteria.Setup
         {
             try
             {
+                if (IsSystem()) return "skipped (system)";
                 return "current-removed=" + InstallLayoutOrTip(CurrentTip, ILOT_UNINSTALL);
             }
             catch (Exception e)

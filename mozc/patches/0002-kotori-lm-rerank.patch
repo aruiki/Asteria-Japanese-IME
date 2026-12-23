@@ -26666,10 +26666,10 @@ index 000000000..718f6b9f5
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..f07e68e99
+index 000000000..79e2e0c3d
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,642 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -26679,9 +26679,11 @@ index 000000000..f07e68e99
 +#include <QJsonArray>
 +#include <QJsonDocument>
 +#include <QJsonValue>
++#include <QFileInfo>
 +#include <QSettings>
 +#include <QSysInfo>
 +#include <QDateTime>
++#include <QDir>
 +#include <cmath>
 +#include <memory>
 +#include <string>
@@ -26960,6 +26962,11 @@ index 000000000..f07e68e99
 +  if (op == "status") return Status();
 +  if (op == "clear") return Clear(request.value("what").toString());
 +  if (op == "open") return Open(request.value("target").toString());
++  if (op == "checkUpdate") {
++    return host_->CheckForUpdate()
++               ? Ok()
++               : Fail(QString::fromUtf8("更新のプログラムを動かせませんでした。"));
++  }
 +  if (op == "diagnostics") return Diagnostics();
 +  if (op == "models") return Models();
 +  if (op == "recentConversions") return RecentConversions();
@@ -26975,6 +26982,10 @@ index 000000000..f07e68e99
 +  return Fail(QString::fromUtf8("知らない操作です: ") + op);
 +}
 +
++QString KotoriSettingsBridge::UpdateSettingsPath() const {
++  return QFileInfo(support_reminder_path_).absoluteDir().filePath("update.ini");
++}
++
 +QJsonObject KotoriSettingsBridge::Environment() {
 +  QSettings reminder(support_reminder_path_, QSettings::IniFormat);
 +  return QJsonObject{
@@ -26982,6 +26993,9 @@ index 000000000..f07e68e99
 +      {"gpu", QString::fromStdString(KotoriGpuSummary())},
 +      {"imeHotKeyDisabled", host_->GetImeHotKeyDisabled()},
 +      {"supportReminder", !reminder.value("disabled", false).toBool()},
++      {"autoUpdate", QSettings(UpdateSettingsPath(), QSettings::IniFormat)
++                         .value("enabled", true)
++                         .toBool()},
 +      {"keymapCustomized", !base_.custom_keymap_table().empty()},
 +      {"romanTableCustomized", !base_.custom_roman_table().empty()},
 +      {"highContrast", KotoriHighContrast()},
@@ -27055,6 +27069,11 @@ index 000000000..f07e68e99
 +    QSettings reminder(support_reminder_path_, QSettings::IniFormat);
 +    reminder.setValue("disabled", !env.value("supportReminder").toBool());
 +    reminder.sync();
++  }
++  if (env.contains("autoUpdate")) {
++    QSettings update(UpdateSettingsPath(), QSettings::IniFormat);
++    update.setValue("enabled", env.value("autoUpdate").toBool());
++    update.sync();
 +  }
 +  QJsonObject result = Ok();
 +  result["config"] = ConfigToJson(base_);
@@ -27295,10 +27314,10 @@ index 000000000..f07e68e99
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..cba4f7ce0
+index 000000000..5f27f2d3f
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,90 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -27341,6 +27360,9 @@ index 000000000..cba4f7ce0
 +    virtual std::string PresetKeymap(config::Config::SessionKeymap keymap) = 0;
 +    // 画面へ知らせる。どのスレッドから呼んでもよい。
 +    virtual void Notify(const QJsonObject &event) = 0;
++    // 新しい版があるかを今すぐ確かめ、あれば入れ始める(asteria_updater.exe、docs/adr/0098)。
++    // 終わりを待たない。結果は {"event": "update", "result": 終了コード} を Notify で知らせる。始められなければ false。
++    virtual bool CheckForUpdate() = 0;
 +    // この PC の GPU の専用メモリ(GiB)。GPU がなければ 0。
 +    virtual double GpuVramGb() = 0;
 +  };
@@ -27372,6 +27394,8 @@ index 000000000..cba4f7ce0
 +  QJsonObject DeleteModel(const QString &id);
 +  bool StoreConfig(const config::Config &config, QString *message);
 +  QJsonObject Environment();
++  // 自動更新の設定(update.ini)。応援のお願いの設定と同じフォルダー。asteria_updater.exe も読む。
++  QString UpdateSettingsPath() const;
 +
 +  client::ClientInterface *client_;
 +  Host *host_;
@@ -27386,10 +27410,10 @@ index 000000000..cba4f7ce0
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..111eabefb
+index 000000000..7a5958fe2
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,505 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -27449,12 +27473,18 @@ index 000000000..111eabefb
 +    return "preset " + std::to_string(keymap);
 +  }
 +  void Notify(const QJsonObject &event) override { events.push_back(event); }
++  bool CheckForUpdate() override {
++    ++update_checks;
++    return updater_works;
++  }
 +  double GpuVramGb() override { return vram; }
 +
 +  std::string keymap_input, keymap_output, roman_output;
 +  bool edit_roman = false;
 +  QString saved_diagnostics;
 +  int support_opened = 0;
++  int update_checks = 0;
++  bool updater_works = true;
 +  bool hotkey_disabled = false;
 +  bool hotkey_writable = true;
 +  std::vector<QJsonObject> events;
@@ -27699,6 +27729,32 @@ index 000000000..111eabefb
 +  result = bridge.Handle(QJsonObject{
 +      {"op", "save"}, {"config", config}, {"env", QJsonObject{{"imeHotKeyDisabled", false}}}});
 +  EXPECT_FALSE(result.value("ok").toBool());
++}
++
++// Asteria: 自動更新(docs/adr/0098)。既定はオン。切ったら asteria_updater.exe が読む update.ini に残る。
++TEST_F(KotoriSettingsBridgeTest, AutoUpdateIsOnUntilTurnedOff) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  const QJsonObject loaded = Load(bridge);
++  EXPECT_TRUE(loaded.value("env").toObject().value("autoUpdate").toBool());
++  const QJsonObject result = bridge.Handle(QJsonObject{
++      {"op", "save"},
++      {"config", loaded.value("config")},
++      {"env", QJsonObject{{"autoUpdate", false}}}});
++  ASSERT_TRUE(result.value("ok").toBool());
++  EXPECT_FALSE(result.value("env").toObject().value("autoUpdate").toBool());
++  QFile file(dir_.filePath("update.ini"));
++  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
++  EXPECT_TRUE(file.readAll().contains("enabled=false"));
++}
++
++TEST_F(KotoriSettingsBridgeTest, CheckingForUpdateReportsWhenItCannotStart) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "checkUpdate"}}).value("ok").toBool());
++  host_.updater_works = false;
++  const QJsonObject result = bridge.Handle(QJsonObject{{"op", "checkUpdate"}});
++  EXPECT_FALSE(result.value("ok").toBool());
++  EXPECT_FALSE(result.value("message").toString().isEmpty());
++  EXPECT_EQ(host_.update_checks, 2);
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, KeymapEditorStartsFromPresetAndSavesCustom) {
@@ -28397,24 +28453,27 @@ index 000000000..15b999a85
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..7527e1fe6
+index 000000000..4f6b97d85
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,568 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
 +#include "gui/config_dialog/kotori_web_settings.h"
 +
 +#include <QDesktopServices>
++#include <QDir>
 +#include <QEvent>
 +#include <QFile>
 +#include <QFileDialog>
++#include <QFileInfo>
 +#include <QGuiApplication>
 +#include <QJsonDocument>
 +#include <QJsonObject>
 +#include <QMetaObject>
 +#include <QMessageBox>
++#include <QProcess>
 +#include <QResizeEvent>
 +#include <QScreen>
 +#include <QStandardPaths>
@@ -28794,6 +28853,25 @@ index 000000000..7527e1fe6
 +
 +double KotoriWebSettingsWindow::GpuVramGb() { return KotoriGpuVramGb(); }
 +
++bool KotoriWebSettingsWindow::CheckForUpdate() {
++  const QString program =
++      QDir(QString::fromStdString(SystemUtil::GetServerDirectory()))
++          .filePath("asteria_updater.exe");
++  if (!QFileInfo::exists(program)) return false;
++  QProcess *process = new QProcess(this);
++  connect(process, &QProcess::finished, this,
++          [this, process](int code, QProcess::ExitStatus status) {
++            Notify(QJsonObject{
++                {"event", "update"},
++                {"result", status == QProcess::NormalExit ? code : 1}});
++            process->deleteLater();
++          });
++  process->start(program, {"--check", "--now"});
++  if (process->waitForStarted(5000)) return true;
++  process->deleteLater();
++  return false;
++}
++
 +bool KotoriWebSettingsWindow::InitialLight() {
 +  const uint32_t theme = config::ConfigHandler::GetCopiedConfig().asteria_settings_theme();
 +  // 0(既定) = Windows に合わせる、1 = 明るい、2 = 暗い(config.proto)。
@@ -28949,10 +29027,10 @@ index 000000000..7527e1fe6
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..9d457e7ac
+index 000000000..789f4c397
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +//
@@ -29002,6 +29080,7 @@ index 000000000..9d457e7ac
 +  bool SetImeHotKeyDisabled(bool disabled) override;
 +  std::string PresetKeymap(config::Config::SessionKeymap keymap) override;
 +  void Notify(const QJsonObject &event) override;
++  bool CheckForUpdate() override;
 +  double GpuVramGb() override;
 +
 + protected:
@@ -30078,10 +30157,10 @@ index 000000000..2329568d5
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..1b361bd05
+index 000000000..a5a98f074
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1330 @@
+@@ -0,0 +1,1365 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -30139,7 +30218,11 @@ index 000000000..1b361bd05
 +
 +  if (native) {
 +    native.addEventListener('message', (event) => {
-+      const { id, result } = event.data || {};
++      const { id, result, event: pushed } = event.data || {};
++      if (pushed) {
++        onPushed(pushed);
++        return;
++      }
 +      const resolve = pending.get(id);
 +      if (resolve) {
 +        pending.delete(id);
@@ -30406,6 +30489,18 @@ index 000000000..1b361bd05
 +          ],
 +        },
 +        {
++          title: '更新', items: [
++            {
++              type: 'env', key: 'autoUpdate', label: '新しい版を自動で入れる',
++              desc: '1 日 1 回 GitHub を確かめ、PC を使っていない間に入れます。打った文字は送りません。',
++            },
++            {
++              type: 'button', label: '新しい版があるかを今すぐ確かめる', button: '確かめる', action: checkUpdate,
++              desc: 'あれば、その場で入れます。入れ替わる間の数十秒は、変換が止まることがあります。',
++            },
++          ],
++        },
++        {
 +          title: '追加の AI', when: () => (state.models || []).some((m) => m.installed), items: [
 +            { type: 'models', label: '追加の AI', search: 'High Unreal Swallow 判定役 モデル 消す' },
 +          ],
@@ -30575,6 +30670,21 @@ index 000000000..1b361bd05
 +      }
 +    };
 +    dialog.showModal();
++  }
++
++  // 結果は後から 'update' の知らせで届く(onPushed)。
++  async function checkUpdate() {
++    toast('新しい版があるかを確かめています。');
++    const result = await call('checkUpdate');
++    if (!result.ok) toast(result.message, 'bad');
++  }
++
++  // asteria_updater.exe の終了コード(crates/asteria-updater/src/main.rs)。
++  function showUpdateResult(code) {
++    if (code === 0) toast('いま入っている版が最新です。');
++    else if (code === 10) toast('新しい版を受け取っています。入れ終わったら通知でお知らせします。');
++    else if (code === 13) toast('新しい版がありますが、自動では入れられませんでした。GitHub のページから Asteria-Setup.exe を受け取って、入れ直してください。', 'bad');
++    else toast('確かめられませんでした。インターネットにつながっているかを見て、もう一度お試しください。', 'bad');
 +  }
 +
 +  async function resetDefaults() {
@@ -30985,6 +31095,10 @@ index 000000000..1b361bd05
 +    toast('消しました。');
 +  }
 +
++  function onPushed(e) {
++    if (e.event === 'update') showUpdateResult(e.result);
++  }
++
 +  function buildRow(item) {
 +    let row;
 +    switch (item.type) {
@@ -31356,7 +31470,7 @@ index 000000000..1b361bd05
 +    },
 +    env: {
 +      version: '3.34.6470.100(見本)', gpu: 'このPCのGPU: NVIDIA GeForce RTX 3060(VRAM 12 GB)。AI はこの GPU で動きます。',
-+      imeHotKeyDisabled: false, supportReminder: true, keymapCustomized: false, romanTableCustomized: false,
++      imeHotKeyDisabled: false, supportReminder: true, autoUpdate: true, keymapCustomized: false, romanTableCustomized: false,
 +    },
 +    conversions: 1234,
 +    recent: [
@@ -57012,7 +57126,7 @@ index 08373c4cb..92d0691a1 100644
      result = profiles->AddLanguageProfile(
          TsfProfile::GetTextServiceGuid(), TsfProfile::GetLangId(),
 diff --git a/src/win32/custom_action/custom_action.cc b/src/win32/custom_action/custom_action.cc
-index 7dc47c2f6..a661a2799 100644
+index 7dc47c2f6..e1e850e56 100644
 --- a/src/win32/custom_action/custom_action.cc
 +++ b/src/win32/custom_action/custom_action.cc
 @@ -33,6 +33,7 @@
@@ -57125,10 +57239,12 @@ index 7dc47c2f6..a661a2799 100644
            mozc::WinSandbox::AppContainerVisibilityType::kProgramFiles)) {
      return ERROR_INSTALL_FAILURE;
    }
-@@ -241,6 +322,73 @@ UINT __stdcall OpenUninstallSurveyPage(MSIHANDLE msi_handle) {
+@@ -241,8 +322,65 @@ UINT __stdcall OpenUninstallSurveyPage(MSIHANDLE msi_handle) {
    return ERROR_SUCCESS;
  }
  
+-UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
+-  DEBUG_BREAK_FOR_DEBUGGER();
 +// Asteria: 導入先(と旧名の導入先)から動いている Asteria のプログラム(お知らせ・設定画面・候補の窓など)を
 +// 終わらせる。使用中のファイルが残ると、Windows Installer が「アプリを閉じますか」の画面
 +// (MsiRMFilesInUse)を出そうとする(2026-10-24、常駐のお知らせ mozc_tool --mode=support_reminder で
@@ -57180,6 +57296,23 @@ index 7dc47c2f6..a661a2799 100644
 +  return terminated;
 +}
 +
++// Asteria: 自動更新(docs/adr/0098)では、利用者ではなく SYSTEM が MSI を動かす。
++bool RunsAsServiceAccount() {
++  bool is_service = false;
++  return mozc::WinUtil::IsServiceAccount(&is_service) && is_service;
++}
++
++// Asteria: 利用者の変換サーバーと候補の窓に、終わるように頼む。
++void AskServerAndRendererToExit() {
+   std::unique_ptr<mozc::client::ClientInterface> server_client(
+       mozc::client::ClientFactory::NewClient());
+   if (server_client->PingServer()) {
+@@ -259,6 +397,36 @@ UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
+     // they are still running. Just log error then go ahead.
+     LOG_ERROR_FOR_OMAHA();
+   }
++}
++
 +// Asteria: 削除の最後に「削除しました」と知らせる。設定アプリからの削除は簡易な画面で動き、
 +// インストーラーの完了の画面が出ないため。画面なしの削除(/qn)では Windows Installer が表示しない。
 +// [Return='ignore']
@@ -57196,13 +57329,11 @@ index 7dc47c2f6..a661a2799 100644
 +  return ERROR_SUCCESS;
 +}
 +
- UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
-   DEBUG_BREAK_FOR_DEBUGGER();
-   std::unique_ptr<mozc::client::ClientInterface> server_client(
-@@ -259,6 +407,13 @@ UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
-     // they are still running. Just log error then go ahead.
-     LOG_ERROR_FOR_OMAHA();
-   }
++UINT __stdcall ShutdownServer(MSIHANDLE msi_handle) {
++  DEBUG_BREAK_FOR_DEBUGGER();
++  // Asteria: SYSTEM からは利用者のサーバーに話しかけられないので、下の「残ったものを終わらせる」だけにする。自動更新は
++  // 3 分以上触っていないときにだけ始まり、学習はサーバーが 3 分ごとに保存している(session_handler の watch dog)。
++  if (!RunsAsServiceAccount()) AskServerAndRendererToExit();
 +  // Asteria: 終了を頼んでも残ったもの、常駐のお知らせ・設定画面などを終わらせる。数をログに残す。
 +  const int terminated = TerminateAsteriaProcesses();
 +  PMSIHANDLE record = ::MsiCreateRecord(1);
@@ -57213,7 +57344,7 @@ index 7dc47c2f6..a661a2799 100644
    return ERROR_SUCCESS;
  }
  
-@@ -325,6 +480,28 @@ UINT __stdcall EnableTipProfile(MSIHANDLE msi_handle) {
+@@ -325,6 +493,28 @@ UINT __stdcall EnableTipProfile(MSIHANDLE msi_handle) {
      return ERROR_SUCCESS;
    }
  
@@ -57242,7 +57373,7 @@ index 7dc47c2f6..a661a2799 100644
    // 0x0411 == MAKELANGID(LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN)
    const auto desc = ::mozc::win32::StrCatW(L"0x0411:", clsid, profile_id);
  
-@@ -461,7 +638,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -461,7 +651,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
                             &native_machine);
    const bool is_arm64_machine =
        SUCCEEDED(result) && native_machine == IMAGE_FILE_MACHINE_ARM64;
@@ -57251,7 +57382,7 @@ index 7dc47c2f6..a661a2799 100644
        is_arm64_machine ? mozc::kMozcTIP64X : mozc::kMozcTIP64);
  
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
-@@ -474,7 +651,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
+@@ -474,7 +664,7 @@ UINT __stdcall RegisterTIP(MSIHANDLE msi_handle) {
    }
  
    // Register 32-bit TIP COM server.
@@ -57260,7 +57391,7 @@ index 7dc47c2f6..a661a2799 100644
    result = mozc::win32::TsfRegistrar::RegisterCOMServer(
        tip32_path.c_str(), tip32_path.length(),
        mozc::win32::COMServerBitness::k32bit);
-@@ -525,6 +702,250 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
+@@ -525,6 +715,252 @@ UINT __stdcall UnregisterTIP(MSIHANDLE msi_handle) {
    return ERROR_SUCCESS;
  }
  
@@ -57502,6 +57633,8 @@ index 7dc47c2f6..a661a2799 100644
 +// 画面つきの導入(InstallUISequence)でだけ動く。[Return='ignore']
 +UINT __stdcall StartServer(MSIHANDLE msi_handle) {
 +  DEBUG_BREAK_FOR_DEBUGGER();
++  // Asteria: SYSTEM のサーバーを立ち上げない。自動更新の後は、利用者の側の asteria_updater が立ち上げる。
++  if (RunsAsServiceAccount()) return ERROR_SUCCESS;
 +  std::unique_ptr<mozc::client::ClientInterface> server_client(
 +      mozc::client::ClientFactory::NewClient());
 +  server_client->EnsureConnection();

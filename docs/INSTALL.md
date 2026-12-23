@@ -4,11 +4,13 @@ Windows 10 (1809 以降) / Windows 11（64-bit）向けの純 Rust 製・ロー�
 
 ## ダウンロードとインストール
 
-1. [GitHub Releases 最新版](https://github.com/aruiki/Asteria-Japanese-IME/releases/latest) から **`Asteria-Setup.exe`**（約 1.5 MB）をダウンロードして実行します（管理者の確認で「はい」）。インストール中に本体（約 1.5 GB）を、対応する NVIDIA GPU があれば CUDA アドオン（約 0.5 GB）も、自動でダウンロードします。インターネット接続が要るのはインストールのときだけです。
+1. [GitHub Releases 最新版](https://github.com/aruiki/Asteria-Japanese-IME/releases/latest) から **`Asteria-Setup.exe`**（約 1.5 MB）をダウンロードして実行します（管理者の確認で「はい」）。インストール中に本体（約 1.5 GB）を、対応する NVIDIA GPU があれば CUDA アドオン（約 0.5 GB）も、自動でダウンロードします。インターネット接続が要るのはインストールと更新のときだけです。
    - 必要なファイルはこれ 1 つだけです。NVIDIA GPU を検出した場合は、高速化用の CUDA アドオンも自動で入ります。
 2. 完了後、**Windows + Space** で「**Asteria 日本語入力**」に切り替えます。設定画面はスタートメニューまたはデスクトップの「Asteria」から開けます。
 
 手動でのモデル配置や追加コマンドは不要です。旧版からの更新時も、版付き TSF DLL 機構により開いているアプリを閉じずにそのまま上書き更新できます。
+
+新しい版は、PC を使っていない間に自動で入ります（v5.12.6 までの版からは、一度だけ手で入れ直してください）。止めるには、設定画面の「その他」→「新しい版を自動で入れる」をオフにします。オフの間は、確かめる通信もしません。
 
 - **動作環境**: メモリ 8 GB 以上（16 GB 推奨）、ディスク空き約 2.0 GB。
 - **GPU / CPU 動作**: Vulkan 対応 GPU（VRAM 3 GiB 以上）または NVIDIA GPU（CUDA）でローカル AI が高速動作します。GPU 非搭載環境では自動で CPU 向け軽量設定で動作します。
@@ -33,4 +35,4 @@ Get-FileHash -Algorithm SHA256 .\Asteria-Setup.exe
 
 ## インターネットにつながらない PC に入れる
 
-[asteria-downloads](https://github.com/aruiki/asteria-downloads/releases) の同じ版のリリースから `Asteria64.msi`（と、NVIDIA GPU の PC なら `AsteriaCuda64.msi`）を取り、`Asteria-Setup.exe` と同じフォルダーに置いて実行します。同じ名前のファイルが隣にあれば、インストーラーはダウンロードせずにそれを使います。
+[asteria-downloads](https://github.com/aruiki/asteria-downloads/releases) の同じ版のリリースから `AsteriaModels64.msi` と `Asteria64.msi`（と、NVIDIA GPU の PC なら `AsteriaCuda64.msi`）を取り、`Asteria-Setup.exe` と同じフォルダーに置いて実行します。同じ名前のファイルが隣にあれば、インストーラーはダウンロードせずにそれを使います。

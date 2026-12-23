@@ -42,6 +42,9 @@ jobs:
         run: |
           gh run download $env:RUN_ID --repo ${{ github.repository }} --name Asteria64.msi --dir installer
           if ($LASTEXITCODE -ne 0) { throw 'MSI を取得できない' }
+          # AI のモデルは別の MSI(docs/adr/0098)。v5.12.6 までは本体の中にあるので、なければそのまま進む。
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name AsteriaModels64.msi --dir installer
+          if ($LASTEXITCODE -ne 0) { Write-Host 'モデルの MSI がない(本体の中にある版)' }
           python -m pip install --quiet pillow
       - name: VS Code を用意する
         if: contains(matrix.apps, 'vscode')
@@ -56,7 +59,8 @@ jobs:
           PYTHONUTF8: '1'
           APPS: ${{ matrix.apps }}
         run: |
-          python -u mozc/tools/app_matrix.py --msi installer/Asteria64.msi --out app-matrix --apps $env:APPS
+          $msi = @('installer/AsteriaModels64.msi', 'installer/Asteria64.msi') | Where-Object { Test-Path $_ }
+          python -u mozc/tools/app_matrix.py --msi $msi --out app-matrix --apps $env:APPS
           # 3 は「最後まで試せて、外れた操作があった」。PR は道具の変更を見る所なので、公開版の外れでは落とさない。
           if ($LASTEXITCODE -eq 3 -and $env:GITHUB_EVENT_NAME -eq 'pull_request') { Write-Host '::warning::外れた操作がある(表を見る)'; exit 0 }
           exit $LASTEXITCODE

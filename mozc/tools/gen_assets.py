@@ -105,7 +105,8 @@ Asteria日本語入力(以下 Asteria)は Mozc(Copyright 2010-2026 Google Inc.�
 
 各ライセンスの内容・参照先と帰属表示は、インストール先(C:\\Program Files (x86)\\Asteria)の NOTICE-*.txt と documents フォルダにあります。
 
-Asteria はインターネットに接続しません。変換と AI の処理は、すべてこの PC の中で行います。
+変換と AI の処理は、すべてこの PC の中で行います。打った文字や使い方の情報を、インターネットに送ることはありません。
+新しい版があるかを 1 日に 1 回確かめ、PC を使っていない間に自動で入れます。設定画面の「その他」で止められます。
 """
 # Asteria 自身のライセンス(AGPL-3.0)の全文。同意画面とインストール先の license.rtf で渡す(2026-12-02)。
 text += "\n\n■ Asteria のライセンス(GNU Affero General Public License v3.0)の全文\n\n" + (
