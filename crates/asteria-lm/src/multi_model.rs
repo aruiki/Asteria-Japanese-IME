@@ -55,8 +55,9 @@ fn judge_diff_char_budget() -> usize {
 }
 const MAX_GENERATE_CHARS: usize = 120;
 const LAMBDA_LM: f32 = 1.0;
+/// 判定役の点の重み。漢字だけが違う 2 文でも同じ重みを使う。前は 2.0 に上げて比べ直していたが、判定役の
+/// 文頭の点が直った(`judge_head`)後は、上げない方が意味の間違いが少ない(ADR 0075 の追記)。
 const LAMBDA_LLM: f32 = 1.2;
-const SWAP_LLM_WEIGHT: f32 = 2.0;
 const GEN_PENALTY: f32 = 0.5;
 const EARLY_EXIT_Z_MARGIN_CPU: f32 = 8.0;
 const EARLY_EXIT_Z_MARGIN_GPU: f32 = 16.0;
@@ -999,7 +1000,6 @@ impl MultiModelScorer {
                 includes_llm = true;
                 let has_ctx = !request.left_context.is_empty();
                 let ranking_llm_weight = confidence_aware_llm_weight(&zlogp, LAMBDA_LLM, has_ctx);
-                let swap_llm_weight = confidence_aware_llm_weight(&zlogp, SWAP_LLM_WEIGHT, has_ctx);
 
                 let mut llogp_full = vec![f32::NEG_INFINITY; candidates.len()];
                 for &idx in &eval_indices {
@@ -1046,34 +1046,6 @@ impl MultiModelScorer {
                     .enumerate()
                     .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(Ordering::Equal))
                 {
-                    if llogp_full[best_idx].is_finite() {
-                        let extra_w = (swap_llm_weight - ranking_llm_weight).max(0.0);
-                        if extra_w > 0.0 {
-                            let mut swapped_best = best_idx;
-                            let mut swapped_score =
-                                joint_scores[best_idx] + extra_w * llogp_full[best_idx];
-                            for i in 0..candidates.len() {
-                                if i != best_idx
-                                    && llogp_full[i].is_finite()
-                                    && is_kanji_swap(&candidates[best_idx], &candidates[i])
-                                {
-                                    let sc = joint_scores[i] + extra_w * llogp_full[i];
-                                    if sc > swapped_score {
-                                        swapped_score = sc;
-                                        swapped_best = i;
-                                    }
-                                }
-                            }
-                            if swapped_best != best_idx {
-                                let delta = (joint_scores[best_idx] - joint_scores[swapped_best])
-                                    .max(0.0)
-                                    + 0.05;
-                                joint_scores[swapped_best] += delta;
-                                best_idx = swapped_best;
-                            }
-                        }
-                    }
-
                     // [particle_split] 助詞 1 文字と漢字 1 文字だけが違う対(今日は医者 / 今日歯医者)は、
                     // 意味を見る判定役の点で決める。zenz は語のつながりで「今日歯医者」を強く推し、
                     // 「足が痛いので」のような前の文の意味を見ない(2026-12-12)。
