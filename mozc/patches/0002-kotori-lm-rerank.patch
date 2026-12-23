@@ -21806,8 +21806,19 @@ zOgk(bd7cyDvsxi{C{?TFg6nR~AP52?1ZW1=##B3j>WD~rSsb!&r2s+H@Y-BgDg;zb
 zL@613W7Zf1G&4<#nt(BZ;xoE2_j8mrXY(!KeiIne+sK-zQeq6KNh!`3eBt9B?)?Em
 Ce@$lq
 
+diff --git a/src/data/single_kanji/BUILD.bazel b/src/data/single_kanji/BUILD.bazel
+index 5cefc4ae0..75ac870cb 100644
+--- a/src/data/single_kanji/BUILD.bazel
++++ b/src/data/single_kanji/BUILD.bazel
+@@ -29,5 +29,6 @@
+ 
+ exports_files([
+     "single_kanji.tsv",
++    "single_kanji_extra.tsv",
+     "variant_rule.txt",
+ ])
 diff --git a/src/data/test/session/scenario/conversion.txt b/src/data/test/session/scenario/conversion.txt
-index fbff8075b..f26b9240a 100644
+index fbff8075b..87584d261 100644
 --- a/src/data/test/session/scenario/conversion.txt
 +++ b/src/data/test/session/scenario/conversion.txt
 @@ -4,6 +4,8 @@ SET_CONFIG	preedit_method	ROMAN
@@ -21819,17 +21830,22 @@ index fbff8075b..f26b9240a 100644
  SEND_KEY	ON
  RESET_CONTEXT
  
-@@ -67,11 +69,11 @@ EXPECT_PREEDIT	Ｓｙｏｕ
+@@ -64,14 +66,16 @@ SEND_KEY	SHIFT SPACE
+ EXPECT_PREEDIT	ｼｮｳ
+ SEND_KEY	SHIFT TAB
+ EXPECT_PREEDIT	Ｓｙｏｕ
++# Asteria: 前のページへ戻ると最後のページの先頭が出る。何が出るかは単漢字の候補の数で決まる
++# (data/single_kanji/single_kanji_extra.tsv を変えたら、ここも変わる)。
  SEND_KEY	PAGEDOWN
  EXPECT_PREEDIT	相
  SEND_KEY	PAGEUP
 -EXPECT_PREEDIT	ＳＹＯＵ
-+EXPECT_PREEDIT	ｓｙｏｕ
++EXPECT_PREEDIT	麞
  SEND_KEY	SHIFT DOWN
  EXPECT_PREEDIT	相
  SEND_KEY	SHIFT UP
 -EXPECT_PREEDIT	ＳＹＯＵ
-+EXPECT_PREEDIT	ｓｙｏｕ
++EXPECT_PREEDIT	麞
  
  # Convert without history
  
@@ -21996,6 +22012,27 @@ index 463423feb..d6b6d37f2 100644
  
  # SWITCH_KANA_TYPE
  # Full Katakana -> Half Katakana -> Hiragana
+diff --git a/src/data_manager/mozc_data.bzl b/src/data_manager/mozc_data.bzl
+index e91439c4e..f4bf8b559 100644
+--- a/src/data_manager/mozc_data.bzl
++++ b/src/data_manager/mozc_data.bzl
+@@ -596,6 +596,7 @@ def mozc_dataset(
+         srcs = [
+             single_kanji_src,
+             variant_rule,
++            "//data/single_kanji:single_kanji_extra.tsv",
+         ],
+         outs = [
+             "single_kanji_string.data",
+@@ -608,6 +609,8 @@ def mozc_dataset(
+             "$(location //rewriter:gen_single_kanji_rewriter_data) " +
+             "--single_kanji_file=$(location " + single_kanji_src + ") " +
+             "--variant_file=$(location " + variant_rule + ") " +
++            # Asteria: 元の一覧にない字(#388)。
++            "--single_kanji_extra_file=$(location //data/single_kanji:single_kanji_extra.tsv) " +
+             "--output_single_kanji_token=$(location :single_kanji_token.data) " +
+             "--output_single_kanji_string=$(location :single_kanji_string.data) " +
+             "--output_variant_types=$(location :single_kanji_variant_type.data) " +
 diff --git a/src/data_manager/oss/BUILD.bazel b/src/data_manager/oss/BUILD.bazel
 index 5d8232f36..d9b8935b0 100644
 --- a/src/data_manager/oss/BUILD.bazel
@@ -35744,6 +35781,59 @@ index 000000000..8888f46d8
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/src/rewriter/gen_single_kanji_rewriter_data.py b/src/rewriter/gen_single_kanji_rewriter_data.py
+index d42693ccc..5bd0d9c11 100644
+--- a/src/rewriter/gen_single_kanji_rewriter_data.py
++++ b/src/rewriter/gen_single_kanji_rewriter_data.py
+@@ -46,11 +46,20 @@ from build_tools import code_generator_util
+ from build_tools import serialized_string_array_builder
+ 
+ 
+-def ReadSingleKanji(stream):
++def ReadSingleKanji(stream, extra_stream=None):
+   """Parses single kanji dictionary data from stream."""
+   stream = code_generator_util.SkipLineComment(stream)
+   stream = code_generator_util.ParseColumnStream(stream, num_column=2)
+   outputs = list(stream)
++  # Asteria: 足す字の一覧があれば、同じ読みの字の後ろにつなぐ(#388)。
++  if extra_stream is not None:
++    merged = {key: value for key, value in outputs}
++    extra_stream = code_generator_util.SkipLineComment(extra_stream)
++    for key, value in code_generator_util.ParseColumnStream(
++        extra_stream, num_column=2
++    ):
++      merged[key] = merged.get(key, '') + value
++    outputs = [[key, value] for key, value in merged.items()]
+   # For binary search by |key|, sort outputs here.
+   outputs.sort(key=lambda x: x[0])
+ 
+@@ -135,6 +144,11 @@ def _ParseOptions():
+   parser.add_option(
+       '--variant_file', dest='variant_file', help='Variant rule file'
+   )
++  parser.add_option(
++      '--single_kanji_extra_file',
++      dest='single_kanji_extra_file',
++      help='Asteria: 足す字の一覧(single_kanji_file と同じ形)',
++  )
+   parser.add_option(
+       '--output_single_kanji_token',
+       dest='output_single_kanji_token',
+@@ -170,7 +184,13 @@ def main():
+   with codecs.open(
+       options.single_kanji_file, 'r', encoding='utf-8'
+   ) as single_kanji_stream:
+-    single_kanji = ReadSingleKanji(single_kanji_stream)
++    if options.single_kanji_extra_file:
++      with codecs.open(
++          options.single_kanji_extra_file, 'r', encoding='utf-8'
++      ) as extra_stream:
++        single_kanji = ReadSingleKanji(single_kanji_stream, extra_stream)
++    else:
++      single_kanji = ReadSingleKanji(single_kanji_stream)
+ 
+   with codecs.open(
+       options.variant_file, 'r', encoding='utf-8'
 diff --git a/src/rewriter/kotori_context_defaults.inc b/src/rewriter/kotori_context_defaults.inc
 new file mode 100644
 index 000000000..fb3fa7cdf

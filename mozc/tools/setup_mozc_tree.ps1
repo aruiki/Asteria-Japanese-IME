@@ -91,6 +91,13 @@ foreach ($f in Get-ChildItem $DataFrom -File) {
   Write-Host "  データ: $($f.Name)"
 }
 
+# 単漢字の一覧にない字(#388)。辞書はコミットしないので、パッチを当てた木ごとに作る。
+$extra = Join-Path $src 'data\single_kanji\single_kanji_extra.tsv'
+$generator = Join-Path $PSScriptRoot 'gen_single_kanji_extra.py'
+if ((Test-Path $generator) -and -not (Test-Path $extra)) {
+  Invoke-Checked '単漢字の追加分' { python -X utf8 $generator --mozc-src $src }
+}
+
 # --- 4. ビルドと保存 ---
 if ($Snapshot) {
   $llvm = (Join-Path $ThirdParty 'llvm') -replace '\\', '/'
