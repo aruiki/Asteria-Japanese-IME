@@ -28,6 +28,16 @@ SHA256 = "0a90916bd50f9945eeb2eef9878ff3b49801e1fcbcc57360fef99cdbbe5a9a59"
 POS_ID = 1920  # 名詞,固有名詞,一般
 COST_OFFSET = 1000
 MAX_READING = 40
+# 名字の異体字(#388)。Mozc の辞書には「髙橋」はあるが、「𠮷田」のように抜けているものが多い。よくある名字の字を替えた語を足す。
+# 元の名字より後ろに出るよう、コストを足す(Mozc の辞書の「高橋」と「髙橋」の差は 929、「浜田」と「濵田」は 1219)。
+SURNAME_ID = 1923  # 名詞,固有名詞,人名,姓
+SURNAME_MAX_COST = 5500
+SURNAME_VARIANT_OFFSET = 1200
+PLACE_IDS = (1924, 1925, 1929)  # 地域。地名として使う方がずっと多い語(横浜・船橋)は、字を替えない
+PLACE_MARGIN = 330
+NOT_SURNAMES = {"吉田羊"}  # 名字として入っている、人の名前の全体
+SURNAME_VARIANTS = {"吉": "𠮷", "高": "髙", "崎": "﨑", "柳": "栁", "浜": "濵", "桑": "桒", "土": "圡", "橋": "槗", "喜": "㐂",
+                    "瀬": "瀨", "徳": "德", "黒": "黑", "増": "增", "鶴": "靏"}
 
 
 def read_additions(lines):
@@ -41,6 +51,27 @@ def read_additions(lines):
             raise ValueError(f"name_additions.tsv の {n} 行目の形が違う: {line!r}")
         out.append(f"{p[0]}\t0000\t0000\t0\t{p[1]}")
     return out
+
+
+def surname_variants(mozc_lines):
+    """よくある名字の、字を 1 つだけ異体字に替えた語(読み, コスト, 表記)。"""
+    names, places = {}, {}
+    for line in mozc_lines:
+        r, lid, _rid, cost, s = line.split("\t")[:5]
+        if not 2 <= len(s) <= 3 or s in NOT_SURNAMES:
+            continue
+        if int(lid) == SURNAME_ID and int(cost) <= SURNAME_MAX_COST:
+            names[r, s] = min(names.get((r, s), 99999), int(cost))
+        elif int(lid) in PLACE_IDS:
+            places[r, s] = min(places.get((r, s), 99999), int(cost))
+    out = {}
+    for (r, s), cost in names.items():
+        if places.get((r, s), 99999) < cost - PLACE_MARGIN:
+            continue
+        for base, variant in SURNAME_VARIANTS.items():
+            if s.count(base) == 1:
+                out[r, s.replace(base, variant)] = cost + SURNAME_VARIANT_OFFSET
+    return [(r, cost, s) for (r, s), cost in out.items()]
 
 
 def build(ut_lines, mozc_lines, short_lines, additions=()):
@@ -69,6 +100,10 @@ def build(ut_lines, mozc_lines, short_lines, additions=()):
             continue
         seen.add((r, s))
         out.append(f"{r}\t{POS_ID}\t{POS_ID}\t{cost}\t{s}")
+    for r, c, s in surname_variants(mozc_lines):
+        if (r, s) not in known and (r, s) not in seen:
+            seen.add((r, s))
+            out.append(f"{r}\t{SURNAME_ID}\t{SURNAME_ID}\t{c}\t{s}")
     return out, cost
 
 

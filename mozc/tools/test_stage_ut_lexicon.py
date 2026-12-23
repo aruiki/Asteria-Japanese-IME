@@ -1,6 +1,7 @@
 import unittest
 
-from stage_ut_lexicon import COST_OFFSET, POS_ID, build, read_additions
+from stage_ut_lexicon import (COST_OFFSET, POS_ID, SURNAME_ID, SURNAME_VARIANT_OFFSET, build,
+                              read_additions, surname_variants)
 
 
 class BuildTest(unittest.TestCase):
@@ -32,6 +33,17 @@ class BuildTest(unittest.TestCase):
     def test_rejects_malformed_addition(self):
         with self.assertRaises(ValueError):
             read_additions(["あおにしき"])
+
+    def test_adds_variants_of_common_surnames_only(self):
+        mozc = [f"とうきょう\t{POS_ID}\t{POS_ID}\t5000\t東京",
+                f"よしだ\t{SURNAME_ID}\t{SURNAME_ID}\t3076\t吉田", "よしだ\t1924\t1924\t4670\t吉田",
+                f"たかはし\t{SURNAME_ID}\t{SURNAME_ID}\t2927\t高橋", f"たかはし\t{SURNAME_ID}\t{SURNAME_ID}\t3856\t髙橋",
+                f"よこはま\t{SURNAME_ID}\t{SURNAME_ID}\t4500\t横浜", "よこはま\t1924\t1924\t2700\t横浜",  # 地名
+                f"めずらし\t{SURNAME_ID}\t{SURNAME_ID}\t9000\t吉珍"]  # まれな名字
+        self.assertEqual({s for _, _, s in surname_variants(mozc)}, {"𠮷田", "髙橋", "高槗", "髙槗"})
+        rows, _ = build([], mozc, [])
+        self.assertIn(f"よしだ\t{SURNAME_ID}\t{SURNAME_ID}\t{3076 + SURNAME_VARIANT_OFFSET}\t𠮷田", rows)
+        self.assertFalse([r for r in rows if r.endswith("\t髙橋")])  # Mozc にある
 
 if __name__ == "__main__":
     unittest.main()

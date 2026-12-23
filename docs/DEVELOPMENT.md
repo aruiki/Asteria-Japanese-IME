@@ -46,6 +46,9 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 
 `--define=asteria_name_lexicon=true` は新しい固有名詞の辞書(製品と同じ)。先に `python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ~/mz/src --out ~/mz/src/data/kotori` で `data/kotori/name_lexicon.tsv` を置く(短文の語彙を置いた後)。AI のエンジンの辞書を手元で作るときも、同じファイルを `data/dict-src/mozc/` に写す。
 
+単漢字の一覧にない字(JIS 第 3 水準など)は `python -X utf8 mozc/tools/gen_single_kanji_extra.py --mozc-src ~/mz/src` が作る。パッチを当てた後に 1 回
+実行する(`setup_mozc_tree.ps1` は自動で実行する)。ないとビルドが止まる。
+
 評価と計測はリポジトリで(`eval/fetch.sh` で AJIMEE-Bench を取得しておく)。変換器とモデルの場所は
 `ASTERIA_CONVERTER_MAIN`・`ASTERIA_INSTALL_DIR`、または環境変数(`mozc/README.md` の一覧)で変える。
 
