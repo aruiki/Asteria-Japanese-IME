@@ -988,4 +988,60 @@ fn homophone_bias_prefers_nao_without_illness_cues() {
     // 組になる「治」の文がなければ足さない(直接など)。
     let (mut r, mut s) = mk(&[("直接話す", -10.0), ("直説話す", -12.0)]);
     assert!(!apply_homophone_bias(&mut r, &mut s, ""));
+    // かなの「けが」や体の場所も手がかりにする。
+    for text in [
+        "けがをした足首が治っていない",
+        "ひざが治った",
+        "肩こりが治った",
+    ] {
+        let nao = text.replace('治', "直");
+        let (mut r, mut s) = mk(&[(text, -20.0), (&nao, -23.0)]);
+        assert!(!apply_homophone_bias(&mut r, &mut s, ""), "{text}");
+    }
+}
+
+#[test]
+fn leading_koto_is_written_in_kanji() {
+    let mk = |v: &[(&str, f32)]| {
+        (
+            v.iter()
+                .map(|(s, _)| (s.to_string(), 0i64))
+                .collect::<Vec<_>>(),
+            v.iter().map(|(_, x)| *x).collect::<Vec<_>>(),
+        )
+    };
+    let report = [
+        ("ことの次第を報告する", -17.4),
+        ("事の次第を報告する", -18.0),
+    ];
+    let (mut r, mut s) = mk(&report);
+    assert!(crate::rank::apply_leading_koto(&mut r, &mut s, ""));
+    assert_eq!(r[0].0, "事の次第を報告する");
+    // 前の文が終わっていれば、文の頭。文の途中の「、」の後ろも同じ。
+    let (mut r, mut s) = mk(&report);
+    assert!(crate::rank::apply_leading_koto(
+        &mut r,
+        &mut s,
+        "会議を開きました。"
+    ));
+    let (mut r, mut s) = mk(&[("だが、ことは重大だ", -15.0), ("だが、事は重大だ", -17.5)]);
+    assert!(crate::rank::apply_leading_koto(&mut r, &mut s, ""));
+    assert_eq!(r[0].0, "だが、事は重大だ");
+    // 前の言葉に続く「こと」は、かなのまま。
+    let (mut r, mut s) = mk(&[("ことの是非を問う", -15.0), ("事の是非を問う", -16.0)]);
+    assert!(!crate::rank::apply_leading_koto(
+        &mut r,
+        &mut s,
+        "死刑にする"
+    ));
+    let (mut r, mut s) = mk(&[
+        ("死刑にすることの是非を問う", -20.0),
+        ("死刑にする事の是非を問う", -21.0),
+    ]);
+    assert!(!crate::rank::apply_leading_koto(&mut r, &mut s, ""));
+    // 言い回しの一覧にないもの、組になるかなの文がないものは変えない。
+    let (mut r, mut s) = mk(&[("ことのほか喜んだ", -10.0), ("事のほか喜んだ", -12.0)]);
+    assert!(!crate::rank::apply_leading_koto(&mut r, &mut s, ""));
+    let (mut r, mut s) = mk(&[("古都の次第", -10.0), ("事の次第", -12.0)]);
+    assert!(!crate::rank::apply_leading_koto(&mut r, &mut s, ""));
 }

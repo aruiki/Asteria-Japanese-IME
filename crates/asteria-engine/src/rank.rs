@@ -168,6 +168,10 @@ pub fn keep_incumbent(
 /// (風邪が治った、咳が治らない、傷が治った)では「治」の差は 4.1〜10。今の文と、前の文脈のうち最後の区切り
 /// より後ろ(同じ文)に手がかりの語がないときだけ、`to` の字の文に `bias` を足す。前の文脈の別の文
 /// (「歯医者に行く　これは…」の「歯医者」)では足すのをやめない。
+///
+/// 足す量を 4 に減らすと「まだ直ってない」、3 では「これは直ってないよ」「もう直った？」も「治」に戻る。
+/// 量は変えず、手がかりの語に、かなの「けが」や体の場所を足した(「けがをした足首が、まだ完全には治っていない」、
+/// docs/verification/kanji-by-meaning-20261223.md)。
 pub struct HomophoneBias {
     pub from: char,
     pub to: char,
@@ -184,6 +188,7 @@ pub const HOMOPHONE_BIASES: &[HomophoneBias] = &[HomophoneBias {
         "カゼ",
         "怪我",
         "ケガ",
+        "けが",
         "傷",
         "キズ",
         "咳",
@@ -213,6 +218,27 @@ pub const HOMOPHONE_BIASES: &[HomophoneBias] = &[HomophoneBias {
         "腰痛",
         "癌",
         "がん",
+        "かぜ",
+        "ウイルス",
+        "インフル",
+        "コロナ",
+        "膝",
+        "ひざ",
+        "腰",
+        "肩",
+        "肘",
+        "足首",
+        "手首",
+        "筋",
+        "耳",
+        "鼻",
+        "胃",
+        "患",
+        "かゆ",
+        "痒",
+        "ニキビ",
+        "にきび",
+        "二日酔い",
     ],
     bias: 5.0,
 }];
@@ -269,16 +295,95 @@ pub fn apply_homophone_bias(
         }
     }
     if changed {
-        let mut order: Vec<usize> = (0..ranked.len()).collect();
-        order.sort_by(|&x, &y| {
-            scores[y]
-                .partial_cmp(&scores[x])
-                .unwrap_or(std::cmp::Ordering::Equal)
+        sort_by_score(ranked, scores);
+    }
+    changed
+}
+
+/// 点数の高い順に並べ直す。
+fn sort_by_score(ranked: &mut Vec<(String, i64)>, scores: &mut Vec<f32>) {
+    let mut order: Vec<usize> = (0..ranked.len()).collect();
+    order.sort_by(|&x, &y| {
+        scores[y]
+            .partial_cmp(&scores[x])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let r: Vec<(String, i64)> = order.iter().map(|&i| ranked[i].clone()).collect();
+    let sc: Vec<f32> = order.iter().map(|&i| scores[i]).collect();
+    *ranked = r;
+    *scores = sc;
+}
+
+/// 文の頭で「事」と書く言い回し(「事」に続く部分)と、足す点数(#396)。
+///
+/// 前に言葉のない「こと」は、「〜すること」のような形だけの名詞ではなく「事柄」の意味なので、漢字で書く。
+/// 人が書いた 51 万文でも、文の頭の「事の(真相・成り行き・運び・是非)」は 7 文とも漢字で、かなは 0 だった。
+/// AI は 0.6〜2.5 の差でかなを選んでいた。
+const LEADING_KOTO: &[&str] = &[
+    "の次第",
+    "の真相",
+    "の顛末",
+    "の成り行き",
+    "の成行",
+    "の経緯",
+    "の起こり",
+    "の発端",
+    "の始まり",
+    "の運び",
+    "の本質",
+    "の重大さ",
+    "の深刻さ",
+    "の是非",
+    "の真偽",
+    "は重大",
+    "は急を要",
+    "を荒立",
+    "ここに至",
+];
+const LEADING_KOTO_BIAS: f32 = 4.0;
+
+/// 文の頭の「ことの次第」「ことは重大」を「事の次第」「事は重大」にする。足したら `true`。
+/// 前の言葉に続くとき(「死刑にする」+「ことの是非」)は足さない。`scores` は `ranked` と同じ順。
+pub fn apply_leading_koto(
+    ranked: &mut Vec<(String, i64)>,
+    scores: &mut Vec<f32>,
+    left_context: &str,
+) -> bool {
+    if ranked.len() != scores.len() || ranked.len() < 2 {
+        return false;
+    }
+    let opens = |before: &str| {
+        before
+            .chars()
+            .next_back()
+            .map_or(true, |c| "、。，．！？「『（ 　\n\r".contains(c))
+    };
+    let at_head = opens(left_context);
+    let mut changed = false;
+    for i in 0..ranked.len() {
+        if !scores[i].is_finite() {
+            continue;
+        }
+        let surface = &ranked[i].0;
+        let paired = surface.match_indices('事').any(|(at, koto)| {
+            let (before, after) = (&surface[..at], &surface[at + koto.len()..]);
+            let head = if before.is_empty() {
+                at_head
+            } else {
+                opens(before)
+            };
+            head && LEADING_KOTO.iter().any(|tail| after.starts_with(tail)) && {
+                let kana = format!("{before}こと{after}");
+                ranked.iter().any(|(s, _)| *s == kana)
+            }
         });
-        let r: Vec<(String, i64)> = order.iter().map(|&i| ranked[i].clone()).collect();
-        let sc: Vec<f32> = order.iter().map(|&i| scores[i]).collect();
-        *ranked = r;
-        *scores = sc;
+        if paired {
+            scores[i] += LEADING_KOTO_BIAS;
+            changed = true;
+        }
+    }
+    if changed {
+        sort_by_score(ranked, scores);
     }
     changed
 }
