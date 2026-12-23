@@ -169,11 +169,14 @@ pub fn load_engine(
     if let Some(u) = user {
         engine = engine.with_user_history(u);
     }
-    // 英単語の一覧(Mozc 版と同じ KotoriEnglish.tsv。モデルと同じフォルダにある)。
-    if let Some(text) =
-        model_dir.and_then(|d| std::fs::read_to_string(d.join("KotoriEnglish.tsv")).ok())
-    {
+    // 英単語の一覧。カタカナ英語辞書(Mozc 版と同じ。モデルと同じフォルダにある)と、mitsume が持つ出やすさの表
+    // (GPU のある PC にも入っている)。
+    let read = |name: &str| model_dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok());
+    if let Some(text) = read("KotoriEnglish.tsv") {
         engine = engine.with_english_lexicon(asteria_dict::EnglishLexicon::parse_tsv(&text));
+    }
+    if let Some(text) = read("mitsume/english.dat") {
+        engine = engine.with_english_counts(&text);
     }
     Ok(engine)
 }

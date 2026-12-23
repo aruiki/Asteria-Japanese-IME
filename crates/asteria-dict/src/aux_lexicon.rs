@@ -228,6 +228,11 @@ impl EnglishLexicon {
             .map(String::as_str)
     }
 
+    /// 一覧にある英語の表記(同じものが何度も出ることがある)。
+    pub fn spellings(&self) -> impl Iterator<Item = &str> {
+        self.by_katakana.values().flatten().map(String::as_str)
+    }
+
     pub fn len_katakana(&self) -> usize {
         self.by_katakana.len()
     }

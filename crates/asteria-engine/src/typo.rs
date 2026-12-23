@@ -4,6 +4,8 @@
 //! (隣のキー・抜け・余分・入れ替え)をかなにし、ラティスの言語モデルと打ち間違いの起こりやすさで
 //! 上位数件に絞ってから、AI(前の文に続く文としての自然さ)と打ち間違いの起こりやすさの和で、
 //! 打ったままの文と比べる。直した文がはっきり上回るときだけ直す。
+//!
+//! 日本語に混ぜて打った英単語([`crate::mixed`])も、読み方の仮説の 1 つとして同じ手順で選ぶ。
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +15,7 @@ use asteria_lattice::{kana_slip_hypotheses, BestCost, Config, TypoChannel, TypoS
 use asteria_lm::rerank::{CancelToken, Scorer};
 
 use crate::knobs;
+use crate::mixed::{EnglishWords, Word, MARK};
 use crate::rewrite::{common_ends, convert, Base, Rewrite};
 
 /// 直すのを試すキーの数の範囲(短すぎると仮説が多すぎ、長すぎると時間がかかる)。
@@ -21,8 +24,15 @@ const MAX_KEYS: usize = 100;
 /// かなの単位の打ち間違いを試す、読みの短い方の限り(文字数)。もっと短いと、入れ替えただけで別の言葉になる
 /// (「寝よ」→「米」。よね)。
 const MIN_SLIP_CHARS: usize = 4;
-/// ラティスで調べる読みの仮説の上限(打ち間違いの起こりやすさの順)。
+/// ラティスで調べる読みの仮説の上限。怪しい所([`Rater::doubt`])の直し方から順に取る。前は打ち間違いの起こりやすさだけの順で、
+/// 70 キーほどの文では、キーを 1 つ足す直し方だけで上限に届き、残りを調べずに終わっていた(2026-12-24)。
 const MAX_READINGS: usize = 2000;
+/// 「ん」の後ろのな行を n 2 つで打つ癖(「konna」)の起こりやすさ(自然対数)。人によっては毎回なので、ふつうの打ち抜けより高い。
+fn double_n_channel() -> f64 {
+    knobs::number("ASTERIA_ENGINE_TYPO_DOUBLE_N", -2.0)
+}
+/// その癖を、どこに当てはめるかを全部試す所の数。
+const MAX_DOUBLE_N: usize = 4;
 /// 直した所の前後に含めるかなの数(ラティスのコストを比べる範囲)。まず狭い範囲で粗く絞り、残ったものを広い範囲で
 /// 比べ直す。狭い範囲だけで決めると、端で切れる長い語(「中性洗剤」「生クリーム」)の良さが見えない(2026-12-23)。
 const NEAR: usize = 4;
@@ -42,7 +52,7 @@ fn rank_penalty() -> f64 {
     knobs::number("ASTERIA_ENGINE_TYPO_RANK_PENALTY", 1.0)
 }
 /// ラティスのコストを対数確率(自然対数)に直す係数(Mozc のコストは約 -500 × log)。
-const COST_PER_NAT: f64 = 500.0;
+pub(crate) const COST_PER_NAT: f64 = 500.0;
 /// 今の 1 番目に子音が残る(「休みまs」)ときに要る差。残った子音は打ち間違いでしかないので、
 /// かなになる直し方が同じくらい自然なら直す(2026-12-02、調整用のセットで外れた 59 問のうち 9 問がこれだった)。
 const LEFTOVER_MARGIN: f64 = 0.0;
@@ -56,13 +66,44 @@ const CONVERT_READINGS: usize = 2;
 const CONVERT_GAP: f64 = 2.0;
 /// 変換し直す時間がないとき、辞書だけで直してよい良さ(自然対数。約 3,000 倍)。
 const SURE_RATING: f64 = 8.0;
-/// 残った子音を英語とみなす、つづく英字の数。
-const MIN_WORD_LETTERS: usize = 3;
+/// 同じく、いつもそう打つもの(英単語を混ぜる・「ん」の後ろを n 2 つで打つ)に要る良さ。1 度きりの打ち間違い(起こりやすさは約
+/// -4.8)より起こりやすく([`USUAL_CHANNEL`])、当てはまる文も限られるので、低くてよい。[`CONVERT_RATING`] と比べて、
+/// 正しく打った 1,886 文のうち変換し直すのは 13 → 15 文で、書き換える文は増えない(docs/verification/english-words-20261224.md)。
+fn convert_usual_rating() -> f64 {
+    knobs::number("ASTERIA_ENGINE_USUAL_RATING", 1.0)
+}
+const USUAL_CHANNEL: f64 = -3.0;
+/// 残った子音が、打った綴りのままで英語と読める(「SPクレーン」)ときに、打ち間違いとして直すのに要る差。
+fn explained_margin() -> f64 {
+    knobs::number("ASTERIA_ENGINE_EXPLAINED_MARGIN", 8.0)
+}
+/// Mozc が、文の頭に打ち終えたらすぐ英字に替えて、続きをかなで読む語(`ModeSwitchingHandler`)。
+const SWITCHED_NAMES: [&str; 3] = ["google", "chrome", "android"];
+/// 英単語を混ぜた読みで、辞書だけで見て、打ったままより悪くてもよい幅(自然対数)。かなの読みが辞書の語と同じになる英単語
+/// (「data」→「だた」)は悪く見えるので、打ち間違いより広く取る。
+const MIXED_SLACK: f64 = 6.0;
+/// 英単語を混ぜた読みから AI に比べさせる文の数。打ち間違いの直しの分に足す。
+const MIXED_READINGS: usize = 3;
 
-/// 打ち間違いを直す道具。
+/// 打ったキーの読み方の仮説。打ち間違いを直したものと、英単語を混ぜたもの。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hypothesis {
+    /// 読み(カタカナ)。英単語 1 つを 1 文字の印で表す([`Hypothesis::spell`] で戻す)。
+    pub reading: String,
+    /// 英単語。打ち間違いの直しでは空。
+    pub words: Vec<Word>,
+    /// この読みのつもりで、このキーを打つ起こりやすさ(自然対数。打ったままの読みとの比)。
+    pub channel: f64,
+    /// 辞書のコストのうち、印の分を英単語の出やすさに直すもの(自然対数)。
+    pub credit: f64,
+}
+
+/// 打ち間違いと、日本語に混ぜて打った英単語を直す道具。
 pub struct TypoFixer {
     table: std::sync::Arc<RomajiTable>,
     channel: TypoChannel,
+    /// 混ぜて打つ英単語。空なら探さない。
+    pub words: EnglishWords,
     /// 直すのに要る差(自然対数)。打ち間違いの起こりやすさ(1 か所で約 -4.8)に加えて要る分([`default_margin`])。
     pub margin: f64,
 }
@@ -72,6 +113,7 @@ impl Default for TypoFixer {
         Self {
             table: std::sync::Arc::new(RomajiTable::mozc()),
             channel: TypoChannel::default(),
+            words: EnglishWords::default(),
             margin: default_margin(),
         }
     }
@@ -91,6 +133,8 @@ pub struct TypoFix {
     pub reading: String,
     /// 直した文。
     pub surface: String,
+    /// 文節に分けたもの(画面の読みの文字数と、表記)。
+    pub segments: Vec<(usize, String)>,
     /// 打ち間違いの起こりやすさ(打ったままとの対数比)。
     pub channel: f64,
 }
@@ -107,9 +151,21 @@ impl TypoFixer {
         crate::hira_to_kata(KanaTrace::new(&self.table, keys).kana())
     }
 
+    /// `typed`(小文字)を打つと、画面の読みが `shown` になるか。`raw` は `typed` の読み。残った子音や句読点の全角・半角は
+    /// そろえて比べる。
+    fn reads_as(&self, typed: &str, raw: &str, shown: &str) -> bool {
+        let shown = fold_letters(shown);
+        let switched = || {
+            SWITCHED_NAMES.iter().any(|name| {
+                (typed.strip_prefix(name).zip(shown.strip_prefix(name)))
+                    .is_some_and(|(keys, rest)| fold_letters(&self.raw_reading_of(keys)) == rest)
+            })
+        };
+        fold_letters(raw) == shown || switched()
+    }
+
     /// 1 か所だけ手を入れたキーの並び(と、かなの単位で 1 か所だけ手を入れたもの)の、読み → 打ち間違いの起こりやすさ
-    /// (読みごとに最大)。起こりやすい順に、多くても [`MAX_READINGS`] 件。キーで手を入れるのは英字と、伸ばす音の `-` だけ
-    /// (足すのはどこにでも)。
+    /// (読みごとに最大)。起こりやすい順。キーで手を入れるのは英字と、伸ばす音の `-` だけ(足すのはどこにでも)。
     ///
     /// 40 キーで 2,000 通りほどになる。かなは手を入れた所の近くだけ読み直す([`KanaTrace`])。
     pub fn hypotheses(&self, typed: &str, typed_reading: &str) -> Vec<(String, f64)> {
@@ -180,6 +236,14 @@ impl TypoFixer {
                 attempt(i, i, &[c]);
             }
         }
+        // 「ん」の後ろのな行を、いつも n 2 つで打つ癖(「minnagaannai」→「みんなが案内」)。何か所あっても 1 回と数える。
+        for fixed in triple_n(typed) {
+            let reading = crate::hira_to_kata(KanaTrace::new(&self.table, &fixed).kana());
+            if !has_letters(&reading) {
+                let e = best.entry(reading).or_insert(f64::NEG_INFINITY);
+                *e = e.max(double_n_channel());
+            }
+        }
         // かなの単位の打ち間違い(同じかなを 2 度打つ・隣どうしのかなの入れ替え・濁点や「ゃゅょ」の抜け)。キーで見ると
         // 2 か所以上になるので、上では試していない。
         if !has_letters(typed_reading) && typed_reading.chars().count() >= MIN_SLIP_CHARS {
@@ -194,7 +258,6 @@ impl TypoFixer {
         }
         let mut out: Vec<(String, f64)> = best.into_iter().collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        out.truncate(MAX_READINGS);
         out
     }
 
@@ -210,55 +273,100 @@ impl TypoFixer {
         left_context: &str,
         cancel: &CancelToken,
     ) -> Option<TypoFix> {
-        let plan = self.prepare(dict, typed, typed_reading, cancel)?;
-        self.decide(
-            dict,
-            plan,
-            scorer,
-            typed,
-            typed_surface,
-            left_context,
-            cancel,
-        )
+        let plan = self.prepare(dict, typed, typed_reading, true, cancel)?;
+        self.decide(dict, plan, scorer, typed_surface, left_context, cancel)
     }
 
     /// もっともらしい直し方(読み)を選ぶ(CPU だけ。AI で文を選び直している間に、別のスレッドで選べる。2026-12-02)。
-    /// 今の 1 番目の文はまだ要らない。
+    /// 今の 1 番目の文はまだ要らない。`typos` が偽なら、英単語だけを探す。
     pub fn prepare(
         &self,
         dict: &Dictionary,
         typed: &str,
         typed_reading: &str,
+        typos: bool,
         cancel: &CancelToken,
     ) -> Option<TypoPlan> {
         if typed.len() < MIN_KEYS || typed.len() > MAX_KEYS || !typed.is_ascii() {
             return None;
         }
-        // 打ったままの読み。子音が残ること(「ヤスミマｓ」)もある。Mozc は残った英字を全角にするので、そろえて比べる。
+        // 打ったままの読み。子音が残ること(「ヤスミマｓ」)もある。
         let raw = self.raw_reading_of(typed);
-        if raw.is_empty() || fold_letters(&raw) != fold_letters(typed_reading) {
+        if raw.is_empty() || !self.reads_as(typed, &raw, typed_reading) {
             return None;
         }
         let raw_has_letters = raw.chars().any(|c| c.is_ascii_alphabetic());
         let started = std::time::Instant::now();
-        let hyps = self.hypotheses(typed, typed_reading);
-        let t_hyps = started.elapsed();
-        let n_hyps = hyps.len();
-        let likely = rank_readings(dict, typed_reading, hyps, raw_has_letters, cancel)?;
+        let mut rater = Rater::new(dict, typed_reading);
+        let mixed = (self.words).mix(&self.table, typed, |base, h| match base {
+            Some(base) => rater.gain(base, h),
+            None if raw_has_letters => rater.whole(h),
+            None => rater.beside(h, WIDE),
+        });
+        let t_mixed = started.elapsed();
+        let mut slips = if typos {
+            self.hypotheses(typed, typed_reading)
+        } else {
+            Vec::new()
+        };
+        if slips.len() > MAX_READINGS {
+            let mut promising: Vec<_> = (slips.into_iter())
+                .map(|(reading, channel)| (channel + rater.doubt(&reading), (reading, channel)))
+                .collect();
+            promising.sort_by(|a, b| b.0.total_cmp(&a.0));
+            promising.truncate(MAX_READINGS);
+            slips = promising.into_iter().map(|(_, slip)| slip).collect();
+        }
+        let t_slips = started.elapsed();
+        let (n_mixed, n_slips) = (mixed.len(), slips.len());
+        let slips = slips.into_iter().map(|(reading, channel)| Hypothesis {
+            reading,
+            channel,
+            ..Hypothesis::default()
+        });
+        let mut likely = Likely::default();
+        for hypothesis in mixed.into_iter().chain(slips) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            // 残った子音は、打ったままの読みと比べられない。直し方どうしを比べる。
+            if raw_has_letters {
+                if let Some(rating) = rater.whole(&hypothesis) {
+                    likely.leftover.push(Guess {
+                        rating,
+                        hypothesis: hypothesis.clone(),
+                    });
+                }
+            }
+            let slack = match hypothesis.kind() {
+                Kind::Typo
+                    if !(rater.beside(&hypothesis, NEAR)).is_some_and(|r| r > -NEAR_SLACK) =>
+                {
+                    continue;
+                }
+                Kind::Typo => WIDE_SLACK,
+                Kind::Mixed => MIXED_SLACK,
+            };
+            if let Some(rating) = rater.beside(&hypothesis, WIDE).filter(|r| *r > -slack) {
+                likely.normal.push(Guess { rating, hypothesis });
+            }
+        }
         if knobs::timing() {
             eprintln!(
-                "[prep-time] keys={} hyps={n_hyps} kept={} hyps_ms={:.1} lattice_ms={:.1}",
+                "[prep-time] keys={} mixed={n_mixed} slips={n_slips} kept={} mixed_ms={:.1} slips_ms={:.1} lattice_ms={:.1}",
                 typed.len(),
                 likely.normal.len(),
-                ms(t_hyps),
-                ms(started.elapsed() - t_hyps),
+                ms(t_mixed),
+                ms(t_slips - t_mixed),
+                ms(started.elapsed() - t_slips),
             );
         }
         Some(TypoPlan {
+            typed: typed.to_owned(),
             typed_reading: typed_reading.to_owned(),
             raw_has_letters,
             likely,
-            n_hyps,
+            n_hyps: n_mixed + n_slips,
         })
     }
 
@@ -269,7 +377,6 @@ impl TypoFixer {
         dict: &Dictionary,
         plan: TypoPlan,
         scorer: &mut dyn Scorer,
-        typed: &str,
         typed_surface: &str,
         left_context: &str,
         cancel: &CancelToken,
@@ -277,28 +384,34 @@ impl TypoFixer {
         // 今の 1 番目に子音が残っているときだけ(Mozc の側の補正で「西九州新幹線」のように直っていれば、ふつうに比べる。
         // 直っている文まで差 0 で置き換えて 4 問外した、2026-12-02)。
         let leftover = plan.raw_has_letters && has_letters(typed_surface);
-        let started = std::time::Instant::now();
-        let (mut guesses, margin) = if leftover {
-            (plan.likely.leftover, LEFTOVER_MARGIN)
-        } else {
-            (plan.likely.normal, self.margin)
-        };
-        if guesses.is_empty() {
+        if plan.best(leftover, None).is_empty() {
             return None;
         }
-        guesses.sort_by(|a, b| b.rating.total_cmp(&a.rating));
-        guesses.truncate(READINGS);
+        let started = std::time::Instant::now();
+        let margin = if leftover {
+            LEFTOVER_MARGIN
+        } else {
+            self.margin
+        };
+        let plan = &plan;
         let base = Base::new(dict, &plan.typed_reading, typed_surface);
-        let mut pool = expand(dict, base.as_ref(), guesses, SENTENCES);
-        pool.sort_by(|a, b| b.rating.total_cmp(&a.rating));
-        pool.truncate(crate::effort::typo_budget());
+        let pick = |kind: Kind, readings: usize, sentences: usize| {
+            let guesses = plan.best(leftover, Some(kind)).into_iter().take(readings);
+            let mut pool = expand(dict, base.as_ref(), guesses, SENTENCES);
+            pool.sort_by(|a, b| b.rating.total_cmp(&a.rating));
+            pool.truncate(sentences);
+            pool
+        };
+        let mut pool = pick(Kind::Typo, READINGS, crate::effort::typo_budget());
+        pool.extend(pick(Kind::Mixed, MIXED_READINGS, MIXED_READINGS));
         let label = format!(
-            "typed={typed} hyps={} aligned={} expand={:.1}",
+            "typed={} hyps={} aligned={} expand={:.1}",
+            plan.typed,
             plan.n_hyps,
             base.is_some(),
             ms(started.elapsed())
         );
-        compare(
+        let best = compare(
             pool,
             margin,
             scorer,
@@ -306,94 +419,129 @@ impl TypoFixer {
             typed_surface,
             left_context,
             cancel,
-        )
+        )?;
+        Some(self.fixed(dict, plan, best.hypothesis, best.surface))
     }
 
-    /// 文を見比べる AI がない PC(GPU なし)での決め方。直した読みを `convert` で変換し直し、その点数と打ち間違いの
-    /// 起こりやすさの和を、打ったままの読みの点数 `typed_score` と比べる。1 回の変換が重いので、辞書だけで見ても
-    /// はっきりもっともらしい直し方([`CONVERT_RATING`])だけを試す。
+    /// 仮説 `hypothesis` で直した文 `surface`。英単語を混ぜた文の読みは、打ったまま(画面の読みと同じ)にする。
+    fn fixed(
+        &self,
+        dict: &Dictionary,
+        plan: &TypoPlan,
+        hypothesis: &Hypothesis,
+        surface: String,
+    ) -> TypoFix {
+        let (reading, segments) = match hypothesis.kind() {
+            // 読みが画面と違うので、文節に分けても対応が付かない。
+            Kind::Typo => (
+                hypothesis.reading.clone(),
+                vec![(plan.typed_reading.chars().count(), surface.clone())],
+            ),
+            Kind::Mixed => (
+                plan.typed_reading.clone(),
+                hypothesis.segments(&self.table, dict, &plan.typed, &surface),
+            ),
+        };
+        TypoFix {
+            reading,
+            surface,
+            segments,
+            channel: hypothesis.channel,
+        }
+    }
+
+    /// 文を見比べる AI がない PC(GPU なし)での決め方。直した読みを `convert` で変換し直し、その点数とキーを打つ起こりやすさの
+    /// 和を、打ったままの読みの点数 `typed_score` と比べる。1 回の変換が重いので、辞書だけで見てもはっきりもっともらしい
+    /// 直し方([`CONVERT_RATING`])だけを試す。
     ///
-    /// `convert` は、読み(カタカナ)の 1 番目の文と点数(自然対数)。時間が足りなければ `None` を返し、1 つも変換し直せなかった
-    /// ときは辞書だけで決める。
+    /// `convert` は、読み(カタカナ。混ぜて打った英単語は、打った綴りのまま)の 1 番目の文と点数(自然対数)。時間が足りなければ
+    /// `None` を返し、1 つも変換し直せなかったときは辞書だけで決める。
     pub fn decide_by_converting(
         &self,
         dict: &Dictionary,
         plan: TypoPlan,
-        typed: &str,
         typed_surface: &str,
         typed_score: f64,
-        mut convert: impl FnMut(&str) -> Option<(String, f64)>,
+        mut convert: impl FnMut(&str, Kind) -> Option<(String, f64)>,
     ) -> Option<TypoFix> {
         let leftover = plan.raw_has_letters;
-        // 打った綴りのままの英語(「新しいtestです」)の子音は、打ち間違いではない。
-        if leftover && spells_typed_word(typed, typed_surface) {
-            return None;
-        }
-        let mut guesses = plan.best(leftover, CONVERT_READINGS);
-        if let Some(lowest) = guesses.first().map(|g| g.rating - CONVERT_GAP) {
-            guesses.retain(|g| g.rating >= lowest);
-        }
-        let margin = if leftover {
-            LEFTOVER_MARGIN
-        } else {
-            self.margin
+        let mut guesses = plan.best(leftover, None);
+        let needed = |channel: f64| {
+            if channel > USUAL_CHANNEL {
+                convert_usual_rating()
+            } else {
+                CONVERT_RATING
+            }
         };
-        let mut best: Option<(f64, TypoFix)> = None;
+        guesses.retain(|g| leftover || g.rating >= needed(g.hypothesis.channel));
+        // 今の文に残った英字が、そのまま英単語として読めるもの(「spクレーン」)。同じ読みなので、変換し直さずに、書き方だけを
+        // そろえる(「SPクレーン」)。
+        let spell = |g: &&Guess| {
+            let hypothesis = &g.hypothesis;
+            let words = Some(hypothesis).filter(|h| h.kind() == Kind::Mixed)?;
+            words.respell(&plan.typed, typed_surface)
+        };
+        let explained = (guesses.iter()).find_map(|g| Some((*g, spell(g)?)));
+        let lowest = guesses.first()?.rating - CONVERT_GAP;
+        guesses.retain(|g| g.rating >= lowest && spell(g).is_none());
+        let margin = |kind| match kind {
+            _ if !leftover => self.margin,
+            Kind::Typo if explained.is_some() => explained_margin(),
+            _ => LEFTOVER_MARGIN,
+        };
+        let mut best: Option<(f64, &Hypothesis, String)> = None;
         let mut converted = false;
-        for guess in guesses
-            .iter()
-            .filter(|g| leftover || g.rating >= CONVERT_RATING)
-        {
-            let Some((surface, score)) = convert(&guess.reading) else {
+        for Guess { rating, hypothesis } in guesses.iter().take(CONVERT_READINGS) {
+            let kind = hypothesis.kind();
+            let reading = hypothesis.letters(&plan.typed);
+            let Some((surface, score)) = convert(&reading, kind) else {
                 break;
             };
             converted = true;
-            let gain = score + guess.channel - typed_score;
+            let Some(surface) = hypothesis.respell(&plan.typed, &surface) else {
+                continue;
+            };
+            let gain = score + hypothesis.channel - typed_score;
             if knobs::trace() {
                 eprintln!(
-                    "[typo] typed={typed} rate={:.2} ch={:.2} gain={gain:.2} {surface} ({})",
-                    guess.rating, guess.channel, guess.reading
+                    "[typo] typed={} rate={rating:.2} ch={:.2} gain={gain:.2} {surface} ({reading})",
+                    plan.typed, hypothesis.channel
                 );
             }
-            if gain > margin
+            if gain > margin(kind)
                 && surface != typed_surface
-                && best.as_ref().map_or(true, |(b, _)| gain > *b)
+                && best.as_ref().map_or(true, |(b, ..)| gain > *b)
             {
-                let fix = TypoFix {
-                    reading: guess.reading.clone(),
-                    surface,
-                    channel: guess.channel,
-                };
-                best = Some((gain, fix));
+                best = Some((gain, hypothesis, surface));
             }
         }
-        if converted {
-            return best.map(|(_, fix)| fix);
-        }
-        let sure = guesses
-            .into_iter()
-            .next()
-            .filter(|g| leftover || g.rating >= SURE_RATING)?;
-        let base = Base::new(dict, &plan.typed_reading, typed_surface);
-        expand(dict, base.as_ref(), vec![sure.clone()], 1)
-            .into_iter()
-            .map(|p| p.fix)
-            .find(|fix| fix.surface != typed_surface)
+        let best = best.map(|(_, hypothesis, surface)| (hypothesis, surface));
+        let best = best.or_else(|| explained.map(|(guess, surface)| (&guess.hypothesis, surface)));
+        // 変換し直す時間がなかった。辞書だけで決める。
+        let sure = || {
+            let guess = (guesses.first()).filter(|g| leftover || g.rating >= SURE_RATING)?;
+            let base = Base::new(dict, &plan.typed_reading, typed_surface);
+            let made = expand(dict, base.as_ref(), std::iter::once(*guess), 1);
+            Some((&guess.hypothesis, made.into_iter().next()?.surface))
+        };
+        let (hypothesis, surface) = best.or_else(|| if converted { None } else { sure() })?;
+        (surface != typed_surface).then(|| self.fixed(dict, &plan, hypothesis, surface))
     }
 }
 
 /// 直した文の候補 `pool` のうち、打ち間違いの起こりやすさを足しても、今の 1 番目の文 `current` より `margin`(自然対数)を
-/// 超えて自然なもの。文を見比べる AI がないときと、打ち切られたときは直さない。
-fn compare(
-    mut pool: Vec<Proposal>,
+/// 超えて自然なもの。なければ、大文字と小文字だけの違い(「pdfを開く」→「PDFを開く」)を、よく使う表記にそろえる。
+/// 文を見比べる AI がないときと、打ち切られたときは直さない。
+fn compare<'a>(
+    mut pool: Vec<Proposal<'a>>,
     margin: f64,
     scorer: &mut dyn Scorer,
     label: &str,
     current: &str,
     left_context: &str,
     cancel: &CancelToken,
-) -> Option<TypoFix> {
-    pool.retain(|p| p.fix.surface != current);
+) -> Option<Proposal<'a>> {
+    pool.retain(|p| p.surface != current);
     if cancel.is_cancelled() {
         return None;
     }
@@ -401,7 +549,7 @@ fn compare(
     let rest = pool.iter().map(|p| p.rest).min()?;
     let started = std::time::Instant::now();
     let texts: Vec<String> = std::iter::once(current)
-        .chain(pool.iter().map(|p| p.fix.surface.as_str()))
+        .chain(pool.iter().map(|p| p.surface.as_str()))
         .map(|s| s[..s.len() - rest].to_owned())
         .collect();
     let lm = scorer.lm_scores(left_context, &texts, cancel)?;
@@ -421,43 +569,82 @@ fn compare(
         for (p, lm) in pool.iter().zip(&lm[1..]) {
             eprintln!(
                 "[typo]   penalty={:.2} ch={:.2} lm={lm:.2} rate={:.2} {} ({})",
-                p.penalty, p.fix.channel, p.rating, p.fix.surface, p.fix.reading
+                p.penalty, p.hypothesis.channel, p.rating, p.surface, p.hypothesis.reading
             );
         }
     }
-    let mut best: Option<(f64, &TypoFix)> = None;
-    for (p, &lm) in pool.iter().zip(&lm[1..]) {
-        let total = f64::from(lm) + p.fix.channel + p.penalty;
+    let mut best: Option<(f64, usize)> = None;
+    for (n, (p, &lm)) in pool.iter().zip(&lm[1..]).enumerate() {
+        let total = f64::from(lm) + p.hypothesis.channel + p.penalty;
         if total - base > margin && best.map_or(true, |(b, _)| total > b) {
-            best = Some((total, &p.fix));
+            best = Some((total, n));
         }
     }
-    best.map(|(_, f)| f.clone())
+    let same = |p: &Proposal| fold_letters(&p.surface) == fold_letters(current);
+    let best = best
+        .map(|(_, n)| n)
+        .or_else(|| pool.iter().position(same))?;
+    Some(pool.swap_remove(best))
 }
 
-/// 直した読み。
+/// 良さを付けた仮説。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Guess {
     /// 良さ(自然対数)。
     pub rating: f64,
-    /// 直した読み(カタカナ)。
-    pub reading: String,
-    /// 打ち間違いの起こりやすさ(打ったままとの対数比)。
-    pub channel: f64,
+    pub hypothesis: Hypothesis,
+}
+
+/// 仮説の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// 打ち間違いを直したもの。
+    Typo,
+    /// 英単語を混ぜたもの。
+    Mixed,
+}
+
+impl Hypothesis {
+    /// 辞書のコストのほかの良さ。
+    fn prior(&self) -> f64 {
+        self.channel + self.credit
+    }
+
+    /// 辞書のコストを求める読み。英単語の印は、どれも同じ字にそろえる。
+    fn chars(&self) -> Vec<char> {
+        let same = |c| {
+            if (MARK..='\u{F8FF}').contains(&c) {
+                MARK
+            } else {
+                c
+            }
+        };
+        self.reading.chars().map(same).collect()
+    }
+
+    pub fn kind(&self) -> Kind {
+        if self.words.is_empty() {
+            Kind::Typo
+        } else {
+            Kind::Mixed
+        }
+    }
 }
 
 /// AI に比べさせる文。
-struct Proposal {
+struct Proposal<'a> {
     /// 良さ(自然対数)。読みの良さと、その読みの中での文の良さ。
     rating: f64,
     /// 同じ読みの 2 番目以降の文に付ける減点。
     penalty: f64,
     /// 今の文と同じで、読ませなくてよい終わりの長さ([`Rewrite::rest`])。
     rest: usize,
-    fix: TypoFix,
+    surface: String,
+    hypothesis: &'a Hypothesis,
 }
 
 /// もっともらしい直し方。
+#[derive(Default)]
 struct Likely {
     /// ふだんの比べ方。打ったままの読みと比べて、大きくは悪くならないもの。
     normal: Vec<Guess>,
@@ -465,80 +652,96 @@ struct Likely {
     leftover: Vec<Guess>,
 }
 
-/// 直した読みを、辞書のコストと打ち間違いの起こりやすさで評価する。途中で打ち切られたら `None`。
+/// 仮説を、辞書のコストと、そのキーを打つ起こりやすさで評価する(自然対数)。
 ///
 /// 前は 1 つの CPU で 46 ms ほどかかり、4 つに分けて動かしていた。コストだけを求めるようにして([`BestCost`])
 /// 数 ms になったので、分けない(2026-12-22)。
-fn rank_readings(
-    dict: &Dictionary,
-    typed_reading: &str,
-    hyps: Vec<(String, f64)>,
-    raw_has_letters: bool,
-    cancel: &CancelToken,
-) -> Option<Likely> {
-    let typed: Vec<char> = typed_reading.chars().collect();
-    let mut costs = BestCost::new(dict, Config::default());
-    let mut typed_costs: HashMap<(usize, usize), Option<i64>> = HashMap::new();
-    let mut out = Likely {
-        normal: Vec::new(),
-        leftover: Vec::new(),
-    };
-    for (reading, channel) in hyps {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let chars: Vec<char> = reading.chars().collect();
-        if raw_has_letters {
-            if let Some(cost) = costs.of(&chars) {
-                out.leftover.push(Guess {
-                    rating: channel - cost as f64 / COST_PER_NAT,
-                    reading: reading.clone(),
-                    channel,
-                });
-            }
-        }
-        // 直した所のまわりだけのコストを、打ったままの読みの同じ所と比べる。
-        let (prefix, suffix) = common_ends(&typed, &chars);
-        let mut rate = |around: usize| {
-            let start = prefix.saturating_sub(around);
-            let typed_end = (typed.len() - suffix + around).min(typed.len());
-            let end = (chars.len() - suffix + around).min(chars.len());
-            let cost = costs.of(&chars[start..end])?;
-            let typed_cost = (*typed_costs
-                .entry((start, typed_end))
-                .or_insert_with(|| costs.of(&typed[start..typed_end])))?;
-            Some((typed_cost - cost) as f64 / COST_PER_NAT + channel)
-        };
-        if !rate(NEAR).is_some_and(|near| near > -NEAR_SLACK) {
-            continue;
-        }
-        let Some(rating) = rate(WIDE).filter(|&rating| rating > -WIDE_SLACK) else {
-            continue;
-        };
-        out.normal.push(Guess {
-            rating,
-            reading,
-            channel,
-        });
-    }
-    Some(out)
+struct Rater<'a> {
+    costs: BestCost<'a>,
+    /// 打ったままの読みと、その一部のコスト。
+    typed: Vec<char>,
+    typed_costs: HashMap<(usize, usize), Option<i64>>,
 }
 
-/// 直した読みごとに、`per_reading` 件までの文を作る。今の文を語に分けられれば(`base`)、直した所のまわりだけを
+impl<'a> Rater<'a> {
+    fn new(dict: &'a Dictionary, typed_reading: &str) -> Self {
+        Self {
+            costs: BestCost::new(dict, Config::default()),
+            typed: typed_reading.chars().collect(),
+            typed_costs: HashMap::new(),
+        }
+    }
+
+    /// 読み全体の良さ。同じ文の仮説どうしでだけ比べられる。
+    fn whole(&mut self, hypothesis: &Hypothesis) -> Option<f64> {
+        let cost = self.costs.of(&hypothesis.chars())?;
+        Some(hypothesis.prior() - cost as f64 / COST_PER_NAT)
+    }
+
+    /// 仮説 `base` に手を入れた仮説の、良くなった分の見積もり。手を入れた所の前後 [`NEAR`] 文字までのコストで比べる。
+    fn gain(&mut self, base: &Hypothesis, hypothesis: &Hypothesis) -> Option<f64> {
+        let (old, new) = (base.chars(), hypothesis.chars());
+        let (prefix, suffix) = common_ends(&old, &new);
+        let mut cost = |chars: &[char]| {
+            let end = (chars.len() - suffix + NEAR).min(chars.len());
+            self.costs.of(&chars[prefix.saturating_sub(NEAR)..end])
+        };
+        let gain = (cost(&old)? - cost(&new)?) as f64 / COST_PER_NAT;
+        Some(gain + hypothesis.prior() - base.prior())
+    }
+
+    /// 読み `fixed` で直す所のまわりが、打ったままではどのくらい怪しいか(自然対数)。辞書のコストが高い所ほど、直して良くなる
+    /// 見込みがある。
+    fn doubt(&mut self, fixed: &str) -> f64 {
+        let same = |(a, b): &(&char, char)| **a == *b;
+        let at = self
+            .typed
+            .iter()
+            .zip(fixed.chars())
+            .take_while(same)
+            .count();
+        let (start, end) = (at.saturating_sub(NEAR), (at + NEAR).min(self.typed.len()));
+        let (costs, typed) = (&mut self.costs, &self.typed);
+        let cost =
+            (self.typed_costs.entry((start, end))).or_insert_with(|| costs.of(&typed[start..end]));
+        cost.map_or(f64::INFINITY, |cost| cost as f64 / COST_PER_NAT)
+    }
+
+    /// 打ったままの読みと比べた良さ。直した所と、その前後 `around` 文字までのコストで比べる。
+    fn beside(&mut self, hypothesis: &Hypothesis, around: usize) -> Option<f64> {
+        let chars = hypothesis.chars();
+        let Self {
+            costs,
+            typed,
+            typed_costs,
+        } = self;
+        let (prefix, suffix) = common_ends(typed, &chars);
+        let start = prefix.saturating_sub(around);
+        let typed_end = (typed.len() - suffix + around).min(typed.len());
+        let end = (chars.len() - suffix + around).min(chars.len());
+        let cost = costs.of(&chars[start..end])?;
+        let typed_cost = (*typed_costs
+            .entry((start, typed_end))
+            .or_insert_with(|| costs.of(&typed[start..typed_end])))?;
+        Some((typed_cost - cost) as f64 / COST_PER_NAT + hypothesis.prior())
+    }
+}
+
+/// 仮説ごとに、`per_reading` 件までの文を作る。今の文を語に分けられれば(`base`)、直した所のまわりだけを
 /// 変換し直す。分けられなければ全体を変換する。
-fn expand(
+fn expand<'a>(
     dict: &Dictionary,
     base: Option<&Base>,
-    guesses: Vec<Guess>,
+    guesses: impl Iterator<Item = &'a Guess>,
     per_reading: usize,
-) -> Vec<Proposal> {
+) -> Vec<Proposal<'a>> {
     let penalty = rank_penalty();
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for guess in guesses {
+    for Guess { rating, hypothesis } in guesses {
         let sentences = match base {
-            Some(base) => base.rewrite(dict, &guess.reading, per_reading),
-            None => convert(dict, &guess.reading, per_reading),
+            Some(base) => base.rewrite(dict, &hypothesis.reading, per_reading),
+            None => convert(dict, &hypothesis.reading, per_reading),
         };
         let best = sentences.first().map_or(0, |s| s.cost);
         for (rank, sentence) in sentences.into_iter().enumerate() {
@@ -547,16 +750,14 @@ fn expand(
                 cost,
                 rest,
             } = sentence;
+            let surface = hypothesis.spell(&surface);
             if !surface.is_empty() && seen.insert(surface.clone()) {
                 out.push(Proposal {
-                    rating: guess.rating - (cost - best) as f64 / COST_PER_NAT,
+                    rating: rating - (cost - best) as f64 / COST_PER_NAT,
                     penalty: -penalty * rank as f64,
                     rest,
-                    fix: TypoFix {
-                        reading: guess.reading.clone(),
-                        surface,
-                        channel: guess.channel,
-                    },
+                    surface,
+                    hypothesis,
                 });
             }
         }
@@ -566,6 +767,8 @@ fn expand(
 
 /// `TypoFixer::prepare` の結果。
 pub struct TypoPlan {
+    /// 打ったキー。
+    typed: String,
     /// 打ったままの読み。
     typed_reading: String,
     raw_has_letters: bool,
@@ -574,16 +777,18 @@ pub struct TypoPlan {
 }
 
 impl TypoPlan {
-    /// 良い順に `n` 件までの直し方。`leftover` は、打ったままの読みに子音が残るとき(良さは、打ったままとの比ではない)。
-    pub fn best(&self, leftover: bool, n: usize) -> Vec<&Guess> {
+    /// 良い順の仮説。`leftover` は、打ったままの読みに子音が残るとき(良さは、打ったままとの比ではない)。`kind` は種類(なければ
+    /// すべて)。
+    pub fn best(&self, leftover: bool, kind: Option<Kind>) -> Vec<&Guess> {
         let guesses = if leftover {
             &self.likely.leftover
         } else {
             &self.likely.normal
         };
-        let mut out: Vec<&Guess> = guesses.iter().collect();
+        let mut out: Vec<&Guess> = (guesses.iter())
+            .filter(|g| kind.map_or(true, |kind| g.hypothesis.kind() == kind))
+            .collect();
         out.sort_by(|a, b| b.rating.total_cmp(&a.rating));
-        out.truncate(n);
         out
     }
 }
@@ -631,14 +836,33 @@ fn style_marks(reading: &str) -> usize {
         .count()
 }
 
-/// 文 `surface` に、打った綴りのままの英語があるか。
-fn spells_typed_word(typed: &str, surface: &str) -> bool {
-    fold_letters(surface)
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|word| word.len() >= MIN_WORD_LETTERS && typed.contains(word))
+/// 「ん」の後ろの母音を n 2 つで打った所(「minna」)のいくつかを、n 3 つにしたキー。そのままで正しい所(「店員」の「tenninn」)も
+/// あるので、どこを直すかの組み合わせを、[`MAX_DOUBLE_N`] か所まですべて試す。もっと多ければ、全部を直したものだけ。
+fn triple_n(keys: &str) -> Vec<String> {
+    let bytes = keys.as_bytes();
+    let places: Vec<usize> = (2..bytes.len())
+        .filter(|&i| b"aiueoy".contains(&bytes[i]))
+        .filter(|&i| &bytes[i - 2..i] == b"nn" && (i < 3 || bytes[i - 3] != b'n'))
+        .collect();
+    let with = |chosen: &dyn Fn(usize) -> bool| {
+        let mut out = keys.to_owned();
+        for (n, &at) in places.iter().enumerate().rev() {
+            if chosen(n) {
+                out.insert(at, 'n');
+            }
+        }
+        out
+    };
+    match places.len() {
+        0 => Vec::new(),
+        n if n <= MAX_DOUBLE_N => (1..1usize << n)
+            .map(|set| with(&|n| set >> n & 1 == 1))
+            .collect(),
+        _ => vec![with(&|_| true)],
+    }
 }
 
-/// 読みの字の形をそろえる。Mozc は残った子音を全角で渡し、その後ろの「ー」を「−」にする。
+/// 読みの字の形をそろえる。Mozc は残った子音を全角で渡し、その後ろの「ー」を「−」、英字の間の「、」「。」を「,」「.」にする。
 fn fold_letters(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -647,6 +871,8 @@ fn fold_letters(s: &str) -> String {
             }
             'A'..='Z' => c.to_ascii_lowercase(),
             'ー' | '−' | '－' => '-',
+            '、' | '，' => ',',
+            '。' | '．' => '.',
             _ => c,
         })
         .collect()

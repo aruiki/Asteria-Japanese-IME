@@ -2,7 +2,7 @@
 //!
 //! 1. 集める([`Pool`]): 辞書のラティス・外の文(Mozc)・mitsume から文を集める。
 //! 2. 並べる: AI で採点して並べ、[`crate::rank`] の規則で直す。その間に、打ち間違いの直しの候補を作っておく。
-//! 3. 打ったキーから直す: ローマ字のまま打った英語の名前と、打ち間違い。GPU のない PC では、打ち間違いだけを mitsume で確かめる。
+//! 3. 打ったキーから直す: 混ぜて打った英単語と、打ち間違い。GPU のない PC では、mitsume で確かめる。
 //! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・カタカナ)。
 //!
 //! 3 と 4 は、どれも「今の 1 番目より、はっきり良い文があれば 1 番目に置く」([`Choices::promote`])。
@@ -16,7 +16,7 @@ use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
 use asteria_lm::rerank::CancelToken;
 
 use crate::rank::{self, RankedSurfaces};
-use crate::typo::TypoPlan;
+use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
     effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest, ChooseResult,
     Engine, Source, TOP,
@@ -51,9 +51,14 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// 打ち間違いを探すか。設定で「打ち間違いを補正する」を切ったときは探さない(英語の名前は直す)。
-    fn may_have_typo(&self) -> bool {
-        effort::typo_on() && !self.typed.is_empty() && !self.capitals
+    /// 打ったキーから直すか。大文字を混ぜて打った文は、英字を残すつもりで打っているので直さない。
+    fn may_fix_typed(&self) -> bool {
+        !self.typed.is_empty() && !self.capitals
+    }
+
+    /// 打ったキーの読み方の候補を選ぶ。設定で「打ち間違いを補正する」を切ったときは、混ぜて打った英単語だけを探す。
+    fn plan(&self, fixer: &TypoFixer, dict: &Dictionary, cancel: &CancelToken) -> Option<TypoPlan> {
+        fixer.prepare(dict, &self.typed, &self.reading, effort::typo_on(), cancel)
     }
 
     fn left(&self) -> &'a str {
@@ -233,7 +238,7 @@ impl Engine {
         // GPU のない PC では、その間に打ち間違いの直し方も選んでおく(GPU のある PC では、AI が並べている間。`rank`)。
         let fixer = typo
             .as_ref()
-            .filter(|_| !scored && mitsume.is_some() && input.may_have_typo());
+            .filter(|_| !scored && mitsume.is_some() && input.may_fix_typed());
         let (hyps, costs, made, took, plan) = std::thread::scope(|scope| {
             let job = mitsume.as_mut().map(|m| {
                 scope.spawn(|| {
@@ -241,8 +246,7 @@ impl Engine {
                     (m.convert(input.left(), &hiragana), start.elapsed())
                 })
             });
-            let planning = fixer
-                .map(|f| scope.spawn(|| f.prepare(dict, &input.typed, &input.reading, cancel)));
+            let planning = fixer.map(|f| scope.spawn(|| input.plan(f, dict, cancel)));
             let mut lattice = Lattice::new(Config::default());
             lattice.set_reading(dict, &input.reading);
             let hyps = generate_multi_boundary_sentences(&lattice, dict, n);
@@ -325,12 +329,11 @@ impl Engine {
             rank::put_first(&mut ranked, &pool.lead);
             return (ranked, AiOutcome::Ranked, None);
         };
-        let fixer = self.typo.as_ref().filter(|_| input.may_have_typo());
+        let fixer = self.typo.as_ref().filter(|_| input.may_fix_typed());
         let dict = &self.dict;
         let weights = &self.weights;
         std::thread::scope(|scope| {
-            let planning = fixer
-                .map(|f| scope.spawn(|| f.prepare(dict, &input.typed, &input.reading, cancel)));
+            let planning = fixer.map(|f| scope.spawn(|| input.plan(f, dict, cancel)));
             let scored = if head.is_empty() {
                 None
             } else {
@@ -352,7 +355,7 @@ impl Engine {
         })
     }
 
-    /// 段 3: 打ったキーから、英語の名前と打ち間違いを直す(docs/adr/0093 の段 2c)。
+    /// 段 3: 打ったキーから、混ぜて打った英単語と打ち間違いを直す(docs/adr/0093 の段 2c)。
     fn fix_typed(
         &mut self,
         input: &Input,
@@ -368,50 +371,23 @@ impl Engine {
         ) else {
             return;
         };
-        let english = self.english.as_ref().and_then(|e| {
-            e.fix(
-                &self.dict,
-                fixer,
-                scorer.as_mut(),
-                &input.typed,
-                &input.reading,
-                &first,
-                input.left(),
-                cancel,
-            )
+        let fix = plan.and_then(|p| {
+            fixer.decide(&self.dict, p, scorer.as_mut(), &first, input.left(), cancel)
         });
-        let t_english = clock.start.elapsed();
-        let fix = match english {
-            Some(surface) => Some((input.reading.clone(), surface)),
-            None => plan
-                .and_then(|p| {
-                    fixer.decide(
-                        &self.dict,
-                        p,
-                        scorer.as_mut(),
-                        &input.typed,
-                        &first,
-                        input.left(),
-                        cancel,
-                    )
-                })
-                .map(|f| (f.reading, f.surface)),
-        };
         if knobs::timing() {
             eprintln!(
-                "[engine] chars={} lattice={:.1} rank={:.1} english={:.1} typo={:.1} fixed={}",
+                "[engine] chars={} lattice={:.1} rank={:.1} typo={:.1} fixed={}",
                 input.len,
                 ms(clock.gathered),
                 ms(clock.ranked - clock.gathered),
-                ms(t_english - clock.ranked),
-                ms(clock.start.elapsed() - t_english),
+                ms(clock.start.elapsed() - clock.ranked),
                 fix.is_some()
             );
         }
-        if let Some((reading, surface)) = fix {
+        if let Some(fix) = fix {
             choices.promote(Choice {
-                segments: vec![(input.len, surface)],
-                reading,
+                segments: fix.segments,
+                reading: fix.reading,
                 source: Source::Corrected,
             });
         }
@@ -435,22 +411,28 @@ impl Engine {
         let dict = &self.dict;
         // 同じくらいの長さの読みなので、同じくらいかかる。揺れる分の余裕を見て、間に合わないなら始めない(途中で止められない)。
         let need = typed.took * 3 / 2;
-        let convert = |reading: &str| {
+        let convert = |reading: &str, kind: Kind| {
             if cancel.is_cancelled() || !cancel.has_time_for(need) {
                 return None;
             }
             let hiragana = kata_to_hira(reading);
             let made = mitsume.convert(input.left(), &hiragana);
-            let score = f64::from(made.first()?.1);
-            let surface = lead_of(dict, reading, &hiragana, &made)?;
-            Some((rank::symbols_like_reading(&surface, reading), score))
+            let (text, score) = made.first()?;
+            let surface = match kind {
+                Kind::Typo => lead_of(dict, reading, &hiragana, &made)?,
+                Kind::Mixed => text.clone(),
+            };
+            Some((
+                rank::symbols_like_reading(&surface, reading),
+                f64::from(*score),
+            ))
         };
         let fix = timed("typo", || {
-            fixer.decide_by_converting(dict, typed.plan, &input.typed, &first, typed.score, convert)
+            fixer.decide_by_converting(dict, typed.plan, &first, typed.score, convert)
         });
         if let Some(fix) = fix {
             choices.promote(Choice {
-                segments: vec![(input.len, fix.surface)],
+                segments: fix.segments,
                 reading: fix.reading,
                 source: Source::Corrected,
             });

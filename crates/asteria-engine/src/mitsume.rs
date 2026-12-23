@@ -128,7 +128,8 @@ impl Mitsume {
             model_dir: model_c.as_ptr(),
             device_mode: if gpu { 2 } else { 1 },
             lm_quant: -1,
-            n_threads: 0,
+            // 0 は mitsume に任せる。
+            n_threads: crate::knobs::number("ASTERIA_MITSUME_THREADS", 0),
         };
         // SAFETY: cfg と model_c はこの呼び出しの間生きている。
         let rt = unsafe { open(&cfg) };
