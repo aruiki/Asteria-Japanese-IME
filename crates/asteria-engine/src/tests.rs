@@ -565,10 +565,25 @@ fn repeated_reading_is_reviewed_place_by_place() {
         review(&mut scorer).as_deref(),
         Some("甘い柿と海の牡蠣と花を生けた花器を")
     );
-    // 文全体で見て大きく不自然になる入れ替えはしない。
+    // 文全体で少し下がるだけなら入れ替える(昨日買った橋 → 箸の差)。
     let mut scorer = TableScorer(&[
-        ("甘い柿と海の", 3.0),
-        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 9.0),
+        ("甘い柿と海の", 3.4),
+        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 2.8),
+    ]);
+    assert_eq!(
+        review(&mut scorer).as_deref(),
+        Some("甘い柿と海の牡蠣と花を生けた牡蠣を")
+    );
+    // 切り出した所で上がる分より大きく下がる(札 → 冊の差)。
+    let mut scorer = TableScorer(&[
+        ("甘い柿と海の", 2.8),
+        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 3.0),
+    ]);
+    assert_eq!(review(&mut scorer), None);
+    // 文全体で大きく下がる(耕作 → 工作の差)。
+    let mut scorer = TableScorer(&[
+        ("甘い柿と海の", 5.4),
+        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 3.7),
     ]);
     assert_eq!(review(&mut scorer), None);
 }

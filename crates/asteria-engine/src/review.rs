@@ -294,20 +294,24 @@ pub fn review_repeated(
                     ))
                 );
             }
-            if let Some((j, _)) = best {
+            if let Some((j, score)) = best {
                 let whole: String = parts.iter().map(Part::text).collect();
                 let kept = std::mem::replace(&mut parts[i].chosen[k], alts[j - 1].clone());
                 let swapped: String = parts.iter().map(Part::text).collect();
                 // 切り出した所だけでは手がかりが足りず、「線材として使用した場合、線材の折損により」の頭を「洗剤」に
-                // 変えることがある。文全体で見て大きく不自然になるなら、元の語のままにする。
+                // 変えることがある。文全体でも比べ、下がりすぎるなら元の語のままにする([`repeat_max_loss`])。
+                let gain = score - base;
                 let loss = match scorer.lm_scores(whole_context, &[whole, swapped], cancel) {
                     Some(lp) if lp.len() == 2 => f64::from(lp[0]) - f64::from(lp[1]),
                     _ => f64::INFINITY,
                 };
                 if knobs::trace() {
-                    eprintln!("[repeat] whole {kept} -> {} loss={loss:.2}", alts[j - 1]);
+                    eprintln!(
+                        "[repeat] whole {kept} -> {} gain={gain:.2} loss={loss:.2}",
+                        alts[j - 1]
+                    );
                 }
-                if loss > repeat_max_loss() {
+                if loss > repeat_max_loss(gain) {
                     parts[i].chosen[k] = kept;
                     continue;
                 }
@@ -448,10 +452,12 @@ fn repeat_margin() -> f64 {
     knobs::number("ASTERIA_ENGINE_REPEAT_MARGIN", 2.0)
 }
 
-/// 同じ読みの語を入れ替えた文が、文全体の自然さ(自然対数、LLM)で今の文よりどこまで低くてよいか。AI は同じ語を
-/// 続ける文を高く見るので、正しい入れ替えでも少し下がる。ASTERIA_ENGINE_REPEAT_LOSS で変えられる。
-fn repeat_max_loss() -> f64 {
-    knobs::number("ASTERIA_ENGINE_REPEAT_LOSS", 2.5)
+/// 同じ読みの語を入れ替えた文が、文全体の自然さ(自然対数、LLM)で今の文よりどこまで低くてよいか。`gain` は、
+/// 切り出した所で上がった分。AI は同じ語を続ける文を高く見るので、正しい入れ替えでも少し下がる(昨日買った橋 → 箸 で
+/// 2.8)。間違った入れ替えは、3.7 以上か、`gain` より大きく下がる(docs/verification/repeat-clause-20261223.md)。
+/// 上限は ASTERIA_ENGINE_REPEAT_LOSS で変えられる。
+fn repeat_max_loss(gain: f64) -> f64 {
+    gain.min(knobs::number("ASTERIA_ENGINE_REPEAT_LOSS", 3.3))
 }
 
 /// 同じ読みの語の見直しで、場所ごとに試す別の表記の数、1 回に比べる文の数、繰り返す回数の上限。
