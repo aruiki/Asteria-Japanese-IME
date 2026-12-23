@@ -92,6 +92,7 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    版は `mozc/tools/release_tag.py` が `mozc/VERSION` と既にあるタグから決める(ビルドの前に決めるので、失敗は早い)。
    `v<VERSION>` の正式版を出した後は、`mozc/VERSION` を上げるまでどの段階も出せない。MSI の版(`version.bzl` の BUILD)は
    段階に関係なく実行番号で上がる。`mozc/release-notes.md` を本文にする。約 45 分。
+   本文に書くのは**その版の変更だけ**。前の版の節は `docs/CHANGELOG.md` の先頭に移す(積み重なっていたら公開の前に失敗する)。
    最後の「Asteria-Setup.exe と公開」が Setup.exe(`mozc/bundle/build_bundle.ps1`)を作り、2 つの MSI を配布用のリポジトリ
    `aruiki/asteria-downloads` の `v<版>` に置いてから、本体のリリースを `Asteria-Setup.exe` と `checksums.txt` だけで出す
    (docs/adr/0091)。リリースは最後に作るので、途中で落ちても Setup.exe のない Latest は出ない。配布用のリポジトリに書くには、
