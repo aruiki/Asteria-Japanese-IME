@@ -475,11 +475,14 @@ impl TypoFixer {
         };
         guesses.retain(|g| leftover || g.rating >= needed(g.hypothesis.channel));
         // 今の文に残った英字が、そのまま英単語として読めるもの(「spクレーン」)。同じ読みなので、変換し直さずに、書き方だけを
-        // そろえる(「SPクレーン」)。
+        // そろえる(「SPクレーン」)。「dxwosusumeru」は、打ったままだと「dxwおすすめる」、英単語なら「dxをすすめる」で、同じ
+        // 読みではない。
+        let typed_reading = fold_letters(&plan.typed_reading);
         let spell = |g: &&Guess| {
             let hypothesis = &g.hypothesis;
-            let words = Some(hypothesis).filter(|h| h.kind() == Kind::Mixed)?;
-            words.respell(&plan.typed, typed_surface)
+            let same = hypothesis.kind() == Kind::Mixed
+                && fold_letters(&hypothesis.letters(&plan.typed)) == typed_reading;
+            (same.then(|| hypothesis.respell(&plan.typed, typed_surface))).flatten()
         };
         let explained = (guesses.iter()).find_map(|g| Some((*g, spell(g)?)));
         let lowest = guesses.first()?.rating - CONVERT_GAP;

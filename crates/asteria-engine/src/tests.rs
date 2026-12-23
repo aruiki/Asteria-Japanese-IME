@@ -15,6 +15,7 @@ fn dict() -> Arc<Dictionary> {
         ("キョウ", "今日", 1, 1000),
         ("キョウ", "京", 1, 3000),
         ("ハ", "は", 2, 200),
+        ("ヲ", "を", 2, 200),
         ("テンキ", "天気", 1, 1000),
         ("テンキ", "転機", 1, 3000),
     ] {
@@ -1270,13 +1271,15 @@ fn leftover_consonant_is_fixed_without_gpu() {
 /// GPU のない PC でも、日本語に混ぜて打った英単語を英語で出す。
 #[test]
 fn english_word_is_kept_without_gpu() {
-    let words = "user\t1821\tuser\tUser\npdf\t52351\tPDF\tpdf\nok\t59548\tOK\n";
+    let words = "user\t1821\tuser\tUser\npdf\t52351\tPDF\tpdf\nok\t59548\tOK\ndx\t9000\tDX\n";
     let rows = &[
         ("きょうはうせｒ", "今日は失せr", -40.0),
         ("きょうはuser", "今日はuser", -20.0),
         ("きょうはｐｄｆ", "今日はpdf", -30.0),
         ("おくぉてんき", "お九を天気", -40.0),
         ("okをてんき", "okを天気", -10.0),
+        ("ｄｘｗおてんき", "dxwお天気", -40.0),
+        ("dxをてんき", "dxを天気", -10.0),
     ];
     let choose = |keys, reading| choose_words_without_gpu(words, keys, reading, rows, &no_cancel());
     let (top, _) = choose("kyouhauser", "きょうはうせｒ");
@@ -1288,6 +1291,9 @@ fn english_word_is_kept_without_gpu() {
     let (top, asked) = choose("kyouhapdf", "きょうはｐｄｆ");
     assert_eq!(top.surface(), "今日はPDF");
     assert_eq!(asked.len(), 1);
+    // 英単語のほかにも英字が残るなら、同じ読みではないので、変換し直す。
+    let (top, _) = choose("dxwotenki", "ｄｘｗおてんき");
+    assert_eq!(top.surface(), "DXを天気");
     // 英単語の終わりが次のかなとくっついた所では、区切らない。
     let (top, _) = choose("okwotenki", "おくぉてんき");
     assert_eq!(top.segments, [segment(3, "OKを"), segment(3, "天気")]);
