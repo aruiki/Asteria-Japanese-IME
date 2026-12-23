@@ -24767,7 +24767,7 @@ index b1af98c8a..99bc7718b 100644
    return name;
  }
 diff --git a/src/gui/config_dialog/BUILD.bazel b/src/gui/config_dialog/BUILD.bazel
-index 335639ca8..724c0e5ec 100644
+index 335639ca8..2f969e486 100644
 --- a/src/gui/config_dialog/BUILD.bazel
 +++ b/src/gui/config_dialog/BUILD.bazel
 @@ -29,6 +29,7 @@
@@ -24798,18 +24798,17 @@ index 335639ca8..724c0e5ec 100644
  mozc_cc_qt_library(
      name = "combobox_delegate",
      srcs = [
-@@ -168,6 +182,10 @@ mozc_cc_qt_library(
+@@ -168,6 +182,9 @@ mozc_cc_qt_library(
          "keybinding_editor.cc",
          "keybinding_editor_delegate.cc",
          "keymap_editor.cc",
-+        "kotori_model_download.cc",
 +        "kotori_settings_bridge.cc",
 +        "kotori_settings_data.cc",
 +        "kotori_web_settings.cc",
          "roman_table_editor.cc",
          ":moc_character_form_editor",
          ":moc_config_dialog",
-@@ -177,6 +195,7 @@ mozc_cc_qt_library(
+@@ -177,6 +194,7 @@ mozc_cc_qt_library(
          ":moc_keymap_editor",
          ":moc_roman_table_editor",
          ":qrc_config_dialog",
@@ -24817,18 +24816,17 @@ index 335639ca8..724c0e5ec 100644
      ],
      hdrs = [
          "character_form_editor.h",
-@@ -185,6 +204,10 @@ mozc_cc_qt_library(
+@@ -185,6 +203,9 @@ mozc_cc_qt_library(
          "keybinding_editor.h",
          "keybinding_editor_delegate.h",
          "keymap_editor.h",
-+        "kotori_model_download.h",
 +        "kotori_settings_bridge.h",
 +        "kotori_settings_data.h",
 +        "kotori_web_settings.h",
          "roman_table_editor.h",
          ":uic_config_dialog",
          ":uic_generic_table_editor",
-@@ -201,6 +224,7 @@ mozc_cc_qt_library(
+@@ -201,6 +222,7 @@ mozc_cc_qt_library(
          "//base:config_file_stream",
          "//base:file_stream",
          "//base:file_util",
@@ -24836,7 +24834,7 @@ index 335639ca8..724c0e5ec 100644
          "//base:port",
          "//base:process",
          "//base:run_level",
-@@ -218,6 +242,7 @@ mozc_cc_qt_library(
+@@ -218,6 +240,7 @@ mozc_cc_qt_library(
          "//gui/base:singleton_window_helper",
          "//protocol:commands_cc_proto",
          "//protocol:config_cc_proto",
@@ -24844,7 +24842,7 @@ index 335639ca8..724c0e5ec 100644
          "//session:keymap",
          "@com_google_absl//absl/container:btree",
          "@com_google_absl//absl/container:fixed_array",
-@@ -233,8 +258,11 @@ mozc_cc_qt_library(
+@@ -233,8 +256,11 @@ mozc_cc_qt_library(
          ],
          windows = [
              "//gui/base:win_util",
@@ -24852,11 +24850,11 @@ index 335639ca8..724c0e5ec 100644
          ],
      ),
 +    # Asteria: 設定画面の題名の帯を Windows の配色に合わせる(DwmSetWindowAttribute)。
-+    linkopts = mozc_select(windows = ["dwmapi.lib", "winhttp.lib"]),
++    linkopts = mozc_select(windows = ["dwmapi.lib"]),
  )
  
  mozc_cc_qt_library(
-@@ -277,3 +305,38 @@ mozc_macos_qt_application(
+@@ -277,3 +303,38 @@ mozc_macos_qt_application(
      ],
      deps = [":config_dialog_main_lib"],
  )
@@ -26666,294 +26664,17 @@ index 000000000..718f6b9f5
 +
 +}  // namespace
 +}  // namespace mozc::gui
-diff --git a/src/gui/config_dialog/kotori_model_download.cc b/src/gui/config_dialog/kotori_model_download.cc
-new file mode 100644
-index 000000000..f94daee65
---- /dev/null
-+++ b/src/gui/config_dialog/kotori_model_download.cc
-@@ -0,0 +1,205 @@
-+// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
-+// 設定画面から追加のモデルをダウンロードする(docs/adr/0086)。
-+
-+#include "gui/config_dialog/kotori_model_download.h"
-+
-+#include <QCryptographicHash>
-+#include <QFile>
-+#include <QString>
-+#include <cstdio>
-+#include <string>
-+#include <utility>
-+#include <vector>
-+
-+#ifdef _WIN32
-+#include <windows.h>
-+#include <winhttp.h>
-+#endif  // _WIN32
-+
-+namespace mozc {
-+namespace gui {
-+namespace {
-+
-+constexpr int kBufferBytes = 1 << 20;
-+
-+#ifdef _WIN32
-+// WinHTTP の取っ手を閉じ忘れないための小さな入れ物。
-+struct Handle {
-+  HINTERNET h = nullptr;
-+  explicit Handle(HINTERNET handle) : h(handle) {}
-+  ~Handle() {
-+    if (h != nullptr) ::WinHttpCloseHandle(h);
-+  }
-+  Handle(const Handle &) = delete;
-+  Handle &operator=(const Handle &) = delete;
-+};
-+#endif  // _WIN32
-+
-+}  // namespace
-+
-+KotoriModelDownload::KotoriModelDownload(
-+    std::string url, std::string path, uint64_t size, std::string sha256,
-+    std::function<void(const Progress &)> on_progress,
-+    std::function<void(Result, const std::string &)> on_done)
-+    : url_(std::move(url)),
-+      path_(std::move(path)),
-+      sha256_(std::move(sha256)),
-+      size_(size),
-+      on_progress_(std::move(on_progress)),
-+      on_done_(std::move(on_done)) {}
-+
-+KotoriModelDownload::~KotoriModelDownload() {
-+  cancelled_ = true;
-+  if (thread_.joinable()) thread_.join();
-+}
-+
-+void KotoriModelDownload::Start() {
-+  if (running_) return;
-+  if (thread_.joinable()) thread_.join();
-+  cancelled_ = false;
-+  running_ = true;
-+  thread_ = std::thread([this] { Run(); });
-+}
-+
-+void KotoriModelDownload::Run() {
-+  std::string message;
-+  Result result = Fetch(&message);
-+  if (result == Result::kDone) {
-+    // 受け取り終えたファイルの大きさと指紋を確かめてから、本来の名前にする。
-+    const std::string part = path_ + ".part";
-+    uint64_t bytes = 0;
-+    const std::string got = FileSha256(part, &bytes);
-+    if (bytes != size_ || got != sha256_) {
-+      QFile::remove(QString::fromStdString(part));
-+      result = Result::kMismatch;
-+      message = "受け取ったファイルが決めたものと一致しません(大きさ " + std::to_string(bytes) + ")。";
-+    } else {
-+      QFile::remove(QString::fromStdString(path_));
-+      if (!QFile::rename(QString::fromStdString(part), QString::fromStdString(path_))) {
-+        result = Result::kWriteError;
-+        message = "受け取ったファイルを置けませんでした。";
-+      }
-+    }
-+  }
-+  running_ = false;
-+  if (on_done_) on_done_(result, message);
-+}
-+
-+std::string KotoriModelDownload::FileSha256(const std::string &path, uint64_t *bytes) {
-+  QFile file(QString::fromStdString(path));
-+  *bytes = 0;
-+  if (!file.open(QIODevice::ReadOnly)) return "";
-+  QCryptographicHash hash(QCryptographicHash::Sha256);
-+  std::vector<char> buffer(kBufferBytes);
-+  while (true) {
-+    const qint64 n = file.read(buffer.data(), buffer.size());
-+    if (n <= 0) break;
-+    hash.addData(QByteArrayView(buffer.data(), n));
-+    *bytes += static_cast<uint64_t>(n);
-+  }
-+  return hash.result().toHex().toStdString();
-+}
-+
-+KotoriModelDownload::Result KotoriModelDownload::Fetch(std::string *message) {
-+#ifdef _WIN32
-+  const std::wstring url = QString::fromStdString(url_).toStdWString();
-+  URL_COMPONENTS parts = {sizeof(parts)};
-+  wchar_t host[256] = {}, path[2048] = {};
-+  parts.lpszHostName = host;
-+  parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
-+  parts.lpszUrlPath = path;
-+  parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-+  if (!::WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) {
-+    *message = "取得先が https ではありません。";
-+    return Result::kNetworkError;
-+  }
-+  // 途中まで受け取っていれば、続きから受け取る。
-+  const std::string part = path_ + ".part";
-+  QFile file(QString::fromStdString(part));
-+  uint64_t have = file.exists() ? static_cast<uint64_t>(file.size()) : 0;
-+  if (have > size_) {
-+    file.remove();
-+    have = 0;
-+  }
-+  if (have == size_ && size_ > 0) return Result::kDone;
-+  if (!file.open(have > 0 ? (QIODevice::WriteOnly | QIODevice::Append) : QIODevice::WriteOnly)) {
-+    *message = "保存先に書けません。";
-+    return Result::kWriteError;
-+  }
-+
-+  Handle session(::WinHttpOpen(L"Asteria-ModelDownload/1.0",
-+                               WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-+  if (session.h == nullptr) {
-+    *message = "通信を始められませんでした。";
-+    return Result::kNetworkError;
-+  }
-+  // https から http への転送はしない(既定のまま)。リダイレクト先(CDN)へは自動で移る。
-+  Handle connect(::WinHttpConnect(session.h, host, parts.nPort, 0));
-+  Handle request(connect.h == nullptr
-+                     ? nullptr
-+                     : ::WinHttpOpenRequest(connect.h, L"GET", path, nullptr,
-+                                            WINHTTP_NO_REFERER,
-+                                            WINHTTP_DEFAULT_ACCEPT_TYPES,
-+                                            WINHTTP_FLAG_SECURE));
-+  if (request.h == nullptr) {
-+    *message = "通信を始められませんでした。";
-+    return Result::kNetworkError;
-+  }
-+  std::wstring headers;
-+  if (have > 0) headers = L"Range: bytes=" + std::to_wstring(have) + L"-\r\n";
-+  if (!::WinHttpSendRequest(request.h,
-+                            headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-+                            headers.empty() ? 0 : static_cast<DWORD>(-1L),
-+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-+      !::WinHttpReceiveResponse(request.h, nullptr)) {
-+    *message = "取得先につながりませんでした。インターネットへの接続を確かめてください。";
-+    return Result::kNetworkError;
-+  }
-+  DWORD status = 0, status_size = sizeof(status);
-+  ::WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-+                        WINHTTP_NO_HEADER_INDEX);
-+  if (have > 0 && status == 200) {
-+    // 続きからを受け付けない取得先なら、最初から受け取り直す。
-+    file.close();
-+    file.open(QIODevice::WriteOnly | QIODevice::Truncate);
-+    have = 0;
-+  } else if (status != 200 && status != 206) {
-+    *message = "取得先が応じませんでした(HTTP " + std::to_string(status) + ")。";
-+    return Result::kNetworkError;
-+  }
-+  Progress progress{have, size_};
-+  if (on_progress_) on_progress_(progress);
-+  std::vector<char> buffer(kBufferBytes);
-+  while (!cancelled_) {
-+    DWORD read = 0;
-+    if (!::WinHttpReadData(request.h, buffer.data(), static_cast<DWORD>(buffer.size()), &read)) {
-+      *message = "受け取る途中で通信が切れました。もう一度押すと続きから受け取ります。";
-+      return Result::kNetworkError;
-+    }
-+    if (read == 0) break;
-+    if (file.write(buffer.data(), read) != static_cast<qint64>(read)) {
-+      *message = "保存先に書けません(空き容量を確かめてください)。";
-+      return Result::kWriteError;
-+    }
-+    progress.received += read;
-+    if (progress.received > size_) {
-+      *message = "決めた大きさより多く届きました。";
-+      file.close();
-+      file.remove();
-+      return Result::kMismatch;
-+    }
-+    if (on_progress_) on_progress_(progress);
-+  }
-+  file.close();
-+  if (cancelled_) return Result::kCancelled;
-+  return Result::kDone;
-+#else
-+  *message = "この OS では使えません。";
-+  return Result::kNetworkError;
-+#endif  // _WIN32
-+}
-+
-+}  // namespace gui
-+}  // namespace mozc
-diff --git a/src/gui/config_dialog/kotori_model_download.h b/src/gui/config_dialog/kotori_model_download.h
-new file mode 100644
-index 000000000..9d49397b8
---- /dev/null
-+++ b/src/gui/config_dialog/kotori_model_download.h
-@@ -0,0 +1,59 @@
-+// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
-+// 設定画面から追加のモデルをダウンロードする(docs/adr/0086)。利用者がボタンを押したときだけ動く。
-+//
-+// 取得先は表(rewriter/kotori_model_catalog)の https の URL だけ。途中まで受け取ったファイル(.part)からは
-+// 続きを受け取る。受け取り終えたら大きさと SHA-256 を確かめ、一致したときだけ本来の名前にする。
-+// 打った文字などは送らない(送るのは HTTP の GET だけ)。
-+
-+#ifndef MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
-+#define MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
-+
-+#include <atomic>
-+#include <cstdint>
-+#include <functional>
-+#include <string>
-+#include <thread>
-+
-+namespace mozc {
-+namespace gui {
-+
-+class KotoriModelDownload {
-+ public:
-+  struct Progress {
-+    uint64_t received = 0;
-+    uint64_t total = 0;
-+  };
-+  enum class Result { kDone, kCancelled, kNetworkError, kWriteError, kMismatch };
-+
-+  // url の中身を path に受け取る。大きさ size、SHA-256 sha256(16 進の小文字)と一致したら path に置く。
-+  // on_progress と on_done は作業のスレッドから呼ぶ(画面への反映は呼んだ側で行う)。
-+  KotoriModelDownload(std::string url, std::string path, uint64_t size,
-+                      std::string sha256,
-+                      std::function<void(const Progress &)> on_progress,
-+                      std::function<void(Result, const std::string &)> on_done);
-+  ~KotoriModelDownload();
-+
-+  void Start();
-+  void Cancel() { cancelled_ = true; }
-+  bool running() const { return running_; }
-+
-+  // 受け取ったファイル(またはその途中)の SHA-256 を計算する(評価・確認用)。
-+  static std::string FileSha256(const std::string &path, uint64_t *bytes);
-+
-+ private:
-+  void Run();
-+  Result Fetch(std::string *message);
-+
-+  const std::string url_, path_, sha256_;
-+  const uint64_t size_;
-+  std::function<void(const Progress &)> on_progress_;
-+  std::function<void(Result, const std::string &)> on_done_;
-+  std::atomic<bool> cancelled_{false};
-+  std::atomic<bool> running_{false};
-+  std::thread thread_;
-+};
-+
-+}  // namespace gui
-+}  // namespace mozc
-+
-+#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..08cd7f99b
+index 000000000..f07e68e99
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,705 @@
+@@ -0,0 +1,623 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
 +#include "gui/config_dialog/kotori_settings_bridge.h"
 +
-+#include <QDir>
 +#include <QFile>
 +#include <QJsonArray>
 +#include <QJsonDocument>
@@ -26961,7 +26682,6 @@ index 000000000..08cd7f99b
 +#include <QSettings>
 +#include <QSysInfo>
 +#include <QDateTime>
-+#include <chrono>
 +#include <cmath>
 +#include <memory>
 +#include <string>
@@ -26974,7 +26694,6 @@ index 000000000..08cd7f99b
 +#include "base/version.h"
 +#include "config/config_handler.h"
 +#include "rewriter/kotori_model_catalog.h"
-+#include "gui/config_dialog/kotori_model_download.h"
 +#include "gui/config_dialog/kotori_settings_data.h"
 +#include "google/protobuf/descriptor.h"
 +#include "google/protobuf/message.h"
@@ -27090,17 +26809,7 @@ index 000000000..08cd7f99b
 +      support_reminder_path_(std::move(support_reminder_path)),
 +      sample_(std::make_unique<KotoriDashboardSample>()) {}
 +
-+KotoriSettingsBridge::~KotoriSettingsBridge() {
-+  // 受け取りの途中なら止める(.part は残るので、次に開いたときに続きから受け取れる)。作業のスレッドの
-+  // 終わりを待つ間は鍵を持たない(進み具合の知らせが同じ鍵を取るため)。
-+  std::map<std::string, std::unique_ptr<KotoriModelDownload>> downloads;
-+  {
-+    std::lock_guard<std::mutex> lock(download_mutex_);
-+    downloads.swap(downloads_);
-+  }
-+  for (auto &[id, download] : downloads) download->Cancel();
-+  downloads.clear();
-+}
++KotoriSettingsBridge::~KotoriSettingsBridge() = default;
 +
 +QJsonObject KotoriSettingsBridge::ConfigToJson(const config::Config &config) {
 +  QJsonObject json;
@@ -27256,8 +26965,6 @@ index 000000000..08cd7f99b
 +  if (op == "recentConversions") return RecentConversions();
 +  if (op == "exportRecentConversions") return ExportRecentConversions();
 +  // Asteria: モデルの名前は model で受ける(id は画面が返事を待つ要求の番号。カード 90)。
-+  if (op == "download") return Download(request.value("model").toString());
-+  if (op == "cancelDownload") return CancelDownload(request.value("model").toString());
 +  if (op == "deleteModel") return DeleteModel(request.value("model").toString());
 +  if (op == "saveDiagnostics") {
 +    // 保存する中身は画面から受け取らず、ここで作り直す(画面が書き換えた文を保存しない)。
@@ -27513,12 +27220,9 @@ index 000000000..08cd7f99b
 +  int count = 0;
 +  const kotori::ExtraModel *models = kotori::ExtraModels(&count);
 +  QJsonArray list;
-+  std::lock_guard<std::mutex> lock(download_mutex_);
 +  for (int i = 0; i < count; ++i) {
 +    const kotori::ExtraModel &m = models[i];
-+    const auto running = downloads_.find(m.id);
-+    const auto progress = progress_.find(m.id);
-+    QJsonObject item{
++    list.append(QJsonObject{
 +        {"id", m.id},
 +        {"tier", TierName(m.tier)},
 +        {"title", m.title},
@@ -27527,13 +27231,7 @@ index 000000000..08cd7f99b
 +        {"license", m.license},
 +        {"source", m.source},
 +        {"installed", kotori::ExtraModelInstalled(m)},
-+        {"downloading", running != downloads_.end() && running->second->running()},
-+        {"fits", vram + 0.25 >= m.vram_gb},
-+    };
-+    if (progress != progress_.end()) {
-+      item["received"] = static_cast<double>(progress->second.first);
-+    }
-+    list.append(item);
++    });
 +  }
 +  QJsonObject result = Ok();
 +  result["models"] = list;
@@ -27541,69 +27239,11 @@ index 000000000..08cd7f99b
 +  return result;
 +}
 +
-+QJsonObject KotoriSettingsBridge::Download(const QString &id) {
-+  const kotori::ExtraModel *m = FindExtraModel(id);
-+  if (m == nullptr) return Fail(QString::fromUtf8("知らないモデルです: ") + id);
-+  if (host_->GpuVramGb() + 0.25 < m->vram_gb) {
-+    return Fail(QString::fromUtf8("この PC の GPU のメモリでは動かせません。"));
-+  }
-+  if (!QDir().mkpath(QString::fromStdString(kotori::ExtraModelDir()))) {
-+    return Fail(QString::fromUtf8("保存先のフォルダを作れませんでした。"));
-+  }
-+  std::lock_guard<std::mutex> lock(download_mutex_);
-+  auto &slot = downloads_[m->id];
-+  if (slot != nullptr && slot->running()) return Ok();
-+  const std::string model_id = m->id;
-+  auto last = std::make_shared<std::chrono::steady_clock::time_point>();
-+  slot = std::make_unique<KotoriModelDownload>(
-+      m->url, kotori::ExtraModelPath(*m), m->size, m->sha256,
-+      [this, model_id, last](const KotoriModelDownload::Progress &p) {
-+        {
-+          std::lock_guard<std::mutex> lock(download_mutex_);
-+          progress_[model_id] = {p.received, p.total};
-+        }
-+        // 画面への知らせは 0.2 秒に 1 回まで。
-+        const auto now = std::chrono::steady_clock::now();
-+        if (now - *last < std::chrono::milliseconds(200) && p.received < p.total) return;
-+        *last = now;
-+        host_->Notify(QJsonObject{{"event", "download"},
-+                                  {"id", QString::fromStdString(model_id)},
-+                                  {"received", static_cast<double>(p.received)},
-+                                  {"total", static_cast<double>(p.total)}});
-+      },
-+      [this, model_id](KotoriModelDownload::Result r, const std::string &message) {
-+        const char *state = r == KotoriModelDownload::Result::kDone        ? "done"
-+                            : r == KotoriModelDownload::Result::kCancelled ? "cancelled"
-+                                                                           : "error";
-+        host_->Notify(QJsonObject{{"event", "downloadDone"},
-+                                  {"id", QString::fromStdString(model_id)},
-+                                  {"state", state},
-+                                  {"message", QString::fromStdString(message)}});
-+      });
-+  slot->Start();
-+  return Ok();
-+}
-+
-+QJsonObject KotoriSettingsBridge::CancelDownload(const QString &id) {
-+  std::lock_guard<std::mutex> lock(download_mutex_);
-+  const auto it = downloads_.find(id.toStdString());
-+  if (it != downloads_.end()) it->second->Cancel();
-+  return Ok();
-+}
-+
 +QJsonObject KotoriSettingsBridge::DeleteModel(const QString &id) {
 +  const kotori::ExtraModel *m = FindExtraModel(id);
 +  if (m == nullptr) return Fail(QString::fromUtf8("知らないモデルです: ") + id);
-+  {
-+    std::lock_guard<std::mutex> lock(download_mutex_);
-+    const auto it = downloads_.find(m->id);
-+    if (it != downloads_.end() && it->second->running()) {
-+      return Fail(QString::fromUtf8("受け取りの途中です。先に取り消してください。"));
-+    }
-+    progress_.erase(m->id);
-+  }
 +  const QString path = QString::fromStdString(kotori::ExtraModelPath(*m));
-+  QFile::remove(path + ".part");
++  QFile::remove(path + ".part");  // 前の版で受け取りの途中だったもの
 +  if (QFile::exists(path) && !QFile::remove(path)) {
 +    return Fail(QString::fromUtf8("消せませんでした。変換エンジンが使っている間は消せないことがあります。"));
 +  }
@@ -27655,10 +27295,10 @@ index 000000000..08cd7f99b
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..6b94d835a
+index 000000000..cba4f7ce0
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,85 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -27671,9 +27311,7 @@ index 000000000..6b94d835a
 +
 +#include <QJsonObject>
 +#include <QString>
-+#include <map>
 +#include <memory>
-+#include <mutex>
 +#include <string>
 +
 +#include "client/client_interface.h"
@@ -27683,7 +27321,6 @@ index 000000000..6b94d835a
 +namespace gui {
 +
 +class KotoriDashboardSample;
-+class KotoriModelDownload;
 +
 +class KotoriSettingsBridge {
 + public:
@@ -27702,7 +27339,7 @@ index 000000000..6b94d835a
 +    virtual bool SetImeHotKeyDisabled(bool disabled) = 0;
 +    // 選べる既定のキーの割り当て(ATOK など)の表の中身。
 +    virtual std::string PresetKeymap(config::Config::SessionKeymap keymap) = 0;
-+    // 画面へ知らせる(ダウンロードの進み具合など)。どのスレッドから呼んでもよい。
++    // 画面へ知らせる。どのスレッドから呼んでもよい。
 +    virtual void Notify(const QJsonObject &event) = 0;
 +    // この PC の GPU の専用メモリ(GiB)。GPU がなければ 0。
 +    virtual double GpuVramGb() = 0;
@@ -27732,8 +27369,6 @@ index 000000000..6b94d835a
 +  QJsonObject Models();
 +  QJsonObject RecentConversions();
 +  QJsonObject ExportRecentConversions();
-+  QJsonObject Download(const QString &id);
-+  QJsonObject CancelDownload(const QString &id);
 +  QJsonObject DeleteModel(const QString &id);
 +  bool StoreConfig(const config::Config &config, QString *message);
 +  QJsonObject Environment();
@@ -27743,10 +27378,6 @@ index 000000000..6b94d835a
 +  const QString support_reminder_path_;
 +  config::Config base_;
 +  std::unique_ptr<KotoriDashboardSample> sample_;
-+  // 追加モデルのダウンロード(id ごと)。進み具合は作業のスレッドから届く。
-+  std::mutex download_mutex_;
-+  std::map<std::string, std::unique_ptr<KotoriModelDownload>> downloads_;
-+  std::map<std::string, std::pair<uint64_t, uint64_t>> progress_;
 +};
 +
 +}  // namespace gui
@@ -27755,10 +27386,10 @@ index 000000000..6b94d835a
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..3db11c2e7
+index 000000000..111eabefb
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,473 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -28142,7 +27773,8 @@ index 000000000..3db11c2e7
 +  EXPECT_STRNE(high->id, unreal->id);
 +}
 +
-+TEST_F(KotoriSettingsBridgeTest, ExtraModelsListAndRefuseWhatDoesNotFit) {
++// 追加の AI は、前の版で受け取ったものを消すためだけに並べる。新しく受け取る要求は受けない。
++TEST_F(KotoriSettingsBridgeTest, ExtraModelsAreListedButNotDownloaded) {
 +  ExtraModelTable table;
 +  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
 +  QJsonObject result = bridge.Handle(QJsonObject{{"op", "models"}});
@@ -28153,13 +27785,8 @@ index 000000000..3db11c2e7
 +    EXPECT_FALSE(m.toObject().value("installed").toBool());
 +    EXPECT_GT(m.toObject().value("size").toDouble(), 0);
 +  }
-+  // 知らないモデル・GPU のメモリが足りないモデルは受け取らない(通信を始めない)。
-+  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "download"}, {"model", "nothing"}}).value("ok").toBool());
-+  host_.vram = 2;
 +  const QString id = models[0].toObject().value("id").toString();
 +  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "download"}, {"model", id}}).value("ok").toBool());
-+  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "models"}})
-+                   .value("models").toArray()[0].toObject().value("fits").toBool());
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, DeletingTheModelOfTheChosenTierFallsBackToStandard) {
@@ -30451,7 +30078,7 @@ index 000000000..2329568d5
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..36167709b
+index 000000000..1b361bd05
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1330 @@
@@ -31774,8 +31401,8 @@ index 000000000..36167709b
 +      if (op === 'models') {
 +        return {
 +          ok: true, gpuVramGb: 12, models: [
-+            { id: 'qwen3-4b', tier: 'high', title: 'Qwen3-4B', size: 2889513184, vramGb: 4, license: 'Apache-2.0', source: 'https://huggingface.co/Qwen/Qwen3-4B-GGUF', installed: true, downloading: false, fits: true },
-+            { id: 'qwen3-8b', tier: 'unreal', title: 'Qwen3-8B', size: 5027783488, vramGb: 8, license: 'Apache-2.0', source: 'https://huggingface.co/Qwen/Qwen3-8B-GGUF', installed: false, downloading: false, fits: true },
++            { id: 'qwen3-4b', tier: 'high', title: 'Qwen3-4B', size: 2889513184, vramGb: 4, license: 'Apache-2.0', source: 'https://huggingface.co/Qwen/Qwen3-4B-GGUF', installed: true },
++            { id: 'qwen3-8b', tier: 'unreal', title: 'Qwen3-8B', size: 5027783488, vramGb: 8, license: 'Apache-2.0', source: 'https://huggingface.co/Qwen/Qwen3-8B-GGUF', installed: false },
 +          ],
 +        };
 +      }
