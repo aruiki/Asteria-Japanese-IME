@@ -14,9 +14,9 @@
 
 mod choose;
 pub mod effort;
-mod english;
 mod knobs;
 pub mod mitsume;
+mod mixed;
 mod rank;
 pub(crate) mod review;
 mod rewrite;
@@ -38,14 +38,14 @@ use asteria_lm::ScoreWeights;
 use asteria_proto::ipc::InputScope;
 
 pub use asteria_common::kana::hira_to_kata;
-pub use english::EnglishFixer;
+pub use mixed::{EnglishWords, Word};
 pub use rank::{
     apply_homophone_bias, incumbent_second, keep_incumbent, notation_only, place_extras,
     rank_surfaces, rank_surfaces_scored, symbols_like_reading, HomophoneBias, RankedSurfaces,
     DEFAULT_KEEP_MARGIN, DEFAULT_KEEP_NOTATION_MARGIN, HOMOPHONE_BIASES,
 };
 pub use scorer::{open_scorer, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN};
-pub use typo::{TypoFix, TypoFixer};
+pub use typo::{Guess, Hypothesis, Kind, TypoFix, TypoFixer, TypoPlan};
 pub use worker::{ChooseError, EngineHandle, EngineStatus};
 
 /// 既定で AI が採点する上位の件数(REQ-6-1 の K)。
@@ -150,8 +150,8 @@ pub struct Engine {
     weights: ScoreWeights,
     k: usize,
     user_history: Option<Arc<ContextHistory>>,
+    /// 打ち間違いと、日本語に混ぜて打った英単語の直し。
     typo: Option<TypoFixer>,
-    english: Option<EnglishFixer>,
     /// カタカナ → 英語の表(カタカナの見直しに使う)。
     katakana_english: Option<Arc<asteria_dict::EnglishLexicon>>,
     /// mitsume の変換(GPU のない PC では、これが 1 番目を決める)。
@@ -174,8 +174,6 @@ impl Engine {
             user_history: None,
             // ASTERIA_ENGINE_TYPO=0 で打ち間違いを直さない(比べるため)。
             typo: (!knobs::is_off("ASTERIA_ENGINE_TYPO")).then(TypoFixer::default),
-            // ASTERIA_ENGINE_ENGLISH=0 で英語の名前を試さない(比べるため)。
-            english: (!knobs::is_off("ASTERIA_ENGINE_ENGLISH")).then(EnglishFixer::default),
             katakana_english: None,
             mitsume: mitsume::Mitsume::from_env().map(|m| Box::new(m) as _),
         }
@@ -195,12 +193,29 @@ impl Engine {
         self.mitsume.is_some()
     }
 
-    /// 英単語の一覧(KotoriEnglish.tsv)を英語の名前の判定に足す。
+    /// カタカナ英語辞書(KotoriEnglish.tsv)を使う。カタカナの見直しと、混ぜて打った英単語の表記に使う。
     #[must_use]
     pub fn with_english_lexicon(mut self, lexicon: asteria_dict::EnglishLexicon) -> Self {
-        self.katakana_english = Some(Arc::new(lexicon.clone()));
-        self.english = self.english.take().map(|e| e.with_lexicon(lexicon));
+        if let Some(words) = self.english_words() {
+            words.add_lexicon(&lexicon);
+        }
+        self.katakana_english = Some(Arc::new(lexicon));
         self
+    }
+
+    /// 英単語の出やすさの表(mitsume の `english.dat`)を使う。混ぜて打った英単語を見つけるのに使う。
+    #[must_use]
+    pub fn with_english_counts(mut self, text: &str) -> Self {
+        if let Some(words) = self.english_words() {
+            words.add_counts(text);
+        }
+        self
+    }
+
+    /// 混ぜて打った英単語の一覧。`ASTERIA_ENGINE_ENGLISH=0` で使わない(比べるため)。
+    fn english_words(&mut self) -> Option<&mut EnglishWords> {
+        let on = !knobs::is_off("ASTERIA_ENGINE_ENGLISH");
+        self.typo.as_mut().filter(|_| on).map(|t| &mut t.words)
     }
 
     /// 利用者の文脈の学習。採点器の [`HistoryScorer`] に同じものを渡しておくと、学習が次の選択に効く。

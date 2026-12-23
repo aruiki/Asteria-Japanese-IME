@@ -121,12 +121,47 @@ impl RomajiTable {
         self.prefixes.contains(input)
     }
 
-    /// どの規則にも当たらなかった `len` 文字の保留のうち、そのまま確定する先頭の文字数。
-    fn unmatched(&self, len: usize) -> usize {
-        if self.keeps_run {
-            (len - 1).max(1)
-        } else {
-            1
+    /// `keys` を全部打ったときの、そこまでに打ったキーの数と、増えたかなの組。
+    pub fn units(self: &Arc<Self>, keys: &str) -> Vec<(usize, String)> {
+        let mut composer = Composer::new(Arc::clone(self));
+        keys.chars().for_each(|key| composer.push(key));
+        composer.flush();
+        let mut out: Vec<(usize, String)> = Vec::new();
+        let mut typed = 0;
+        for unit in composer.units() {
+            typed += unit.keys.chars().count();
+            match out.last_mut() {
+                // 規則の保留から生まれたかなは、キーを持たない。
+                Some((end, kana)) if *end == typed => kana.push_str(&unit.kana),
+                _ => out.push((typed, unit.kana.clone())),
+            }
+        }
+        out
+    }
+
+    /// `kana` の後ろに小さいかな `small` を足した 2 文字が、ふつうの日本語の書き方か(「ふぁ」「てぃ」のように規則にある
+    /// 組み合わせ、「さぁ」のように伸ばした音)。`linux` を打ってできる「をぃ」は違う。
+    pub fn joins(&self, kana: char, small: char) -> bool {
+        let vowel = |c: char| {
+            let mut keys = self.rules.iter().filter(|(_, r)| r.output.chars().eq([c]));
+            keys.find_map(|(k, _)| k.chars().last().filter(|v| "aiueo".contains(*v)))
+        };
+        kana == 'ー'
+            || vowel(kana).is_some() && vowel(kana) == vowel(small)
+            || (self.rules.values()).any(|r| {
+                r.output
+                    .contains([kana, small].iter().collect::<String>().as_str())
+            })
+    }
+
+    /// 保留中の `len` 文字のうち、ひとまとまりに見る先頭の文字数。これより短い所には規則を当てず、どの規則にも当たらなければ
+    /// まとめて英字のまま残す。Mozc は、続きのキーが規則から外れたら、その前までをひとまとまりに見る(`ny` の後ろに `t` が
+    /// 来たら、`んy` ではなく `ny`)。
+    fn run(&self, len: usize, flush: bool) -> usize {
+        match (self.keeps_run, flush) {
+            (false, _) => 1,
+            (true, false) => (len - 1).max(1),
+            (true, true) => len,
         }
     }
 
@@ -137,9 +172,12 @@ impl RomajiTable {
             if !flush && self.is_prefix(pending) {
                 return;
             }
+            let len = pending.chars().count();
+            let run = self.run(len, flush);
             let hit = pending
                 .char_indices()
                 .rev()
+                .take(len - run + 1)
                 .map(|(at, c)| at + c.len_utf8())
                 .find_map(|end| self.exact(&pending[..end]).map(|rule| (end, rule)));
             match hit {
@@ -148,7 +186,7 @@ impl RomajiTable {
                     pending.replace_range(..end, &rule.pending);
                 }
                 None => {
-                    for _ in 0..self.unmatched(pending.chars().count()) {
+                    for _ in 0..run {
                         out.push(pending.remove(0));
                     }
                 }
@@ -375,7 +413,8 @@ impl Composer {
                 return;
             }
             // 規則に当たる最長の先頭部分を使う。
-            let hit = (1..=self.pending.len()).rev().find_map(|n| {
+            let run = self.table.run(self.pending.len(), flush);
+            let hit = (run..=self.pending.len()).rev().find_map(|n| {
                 let input = self.pending_str(n);
                 self.table.exact(&input).cloned().map(|r| (n, input, r))
             });
@@ -383,7 +422,7 @@ impl Composer {
                 Some((n, input, rule)) => self.apply(n, &input, &rule),
                 None => {
                     // どの規則にも当たらない先頭の文字は、そのまま確定する。
-                    for _ in 0..self.table.unmatched(self.pending.len()) {
+                    for _ in 0..run {
                         let slot = self.pending.remove(0);
                         self.insert_unit(Unit {
                             kana: slot.ch.to_string(),

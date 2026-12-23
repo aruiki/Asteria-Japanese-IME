@@ -15,6 +15,7 @@ fn dict() -> Arc<Dictionary> {
         ("キョウ", "今日", 1, 1000),
         ("キョウ", "京", 1, 3000),
         ("ハ", "は", 2, 200),
+        ("ヲ", "を", 2, 200),
         ("テンキ", "天気", 1, 1000),
         ("テンキ", "転機", 1, 3000),
     ] {
@@ -463,6 +464,14 @@ fn typo_hypotheses_include_one_kana_slips() {
         let found = hyps.iter().find(|(r, _)| r == want);
         assert!(found.is_some_and(|(_, ch)| ch.is_finite()), "{typed}");
     }
+    // 「ん」の後ろのな行を、いつも n 2 つで打つ人。n 2 つで正しい所(「店員」)が混ざっていてもよい。ふつうの打ち抜けより起こりやすい。
+    for (typed, want) in [
+        ("minnagaannai", "ミンナガアンナイ"),
+        ("konnatenninnnoannai", "コンナテンインノアンナイ"),
+    ] {
+        let hyps = fixer.hypotheses(typed, &fixer.reading_of(typed).unwrap());
+        assert_eq!(hyps[0].1, hyps.iter().find(|(r, _)| r == want).unwrap().1);
+    }
     // 短い読みでは試さない(「寝よ」を「米」にしない)。
     let hyps = fixer.hypotheses("neyo", "ネヨ");
     assert!(!hyps.iter().any(|(r, _)| r == "ヨネ"));
@@ -821,70 +830,30 @@ fn typo_reads_odd_keys_like_mozc() {
     assert_eq!(fixer.raw_reading_of("swisei"), "スィセイ");
 }
 
-/// 英字を含む文を高く採点する(英語の名前の試験)。
-struct LikesAscii;
-
-impl Scorer for LikesAscii {
-    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
-        Some(vec![0.0; request.candidates.len()])
-    }
-
-    fn lm_scores(
-        &mut self,
-        _left_context: &str,
-        candidates: &[String],
-        _cancel: &CancelToken,
-    ) -> Option<Vec<f32>> {
-        Some(
-            candidates
-                .iter()
-                .map(|c| {
-                    if c.is_ascii() || c.chars().any(|ch| ch.is_ascii_alphabetic()) {
-                        0.0
-                    } else {
-                        -10.0
-                    }
-                })
-                .collect(),
-        )
-    }
+/// `words` を混ぜて打つ英単語の一覧に持つ、打ったキーの直し方。
+fn fixer_with_words(words: &str) -> TypoFixer {
+    let mut fixer = TypoFixer::default();
+    fixer.words.add_counts(&format!("#words\n{words}#end\n"));
+    fixer
 }
 
 #[test]
-fn english_name_replaces_romaji_and_general_words_need_kana_boundary() {
+fn english_word_inside_japanese_is_kept_as_english() {
     let d = dict();
-    let kana = crate::TypoFixer::default();
-    let fixer = crate::EnglishFixer::default().with_lexicon(
-        asteria_dict::EnglishLexicon::parse_tsv("ハンドアウト\thandout\n"),
-    );
-    let mut scorer = LikesAscii;
+    let fixer = fixer_with_words("github\t2050\tGitHub\n");
     let cancel = no_cancel();
-    // 製品名などの一覧の語は、かなの区切りに関係なく試す。
-    let reading = "ギテュb";
-    let got = fixer.fix(
-        &d,
-        &kana,
-        &mut scorer,
-        "github",
-        reading,
-        "技手",
-        "",
-        &cancel,
-    );
-    assert_eq!(got.as_deref(), Some("GitHub"));
-    // 一般の英単語が「はんどうたい」の「た」の途中で切れるなら試さない。
-    let reading = kana.reading_of("handoutai").unwrap();
-    let got = fixer.fix(
-        &d,
-        &kana,
-        &mut scorer,
-        "handoutai",
-        &reading,
-        "半導体",
-        "",
-        &cancel,
-    );
-    assert_eq!(got, None);
+    let fix = |scorer: &mut dyn Scorer, typed: &str, surface: &str| {
+        let reading = fixer.raw_reading_of(typed);
+        fixer.fix(&d, scorer, typed, &reading, surface, "", &cancel)
+    };
+    // 打ったままの読みは「技手b」のように崩れている。読みは打ったままにする。
+    let got = fix(&mut TableScorer(&[("GitHub", 5.0)]), "github", "ぎてゅb").unwrap();
+    assert_eq!(got.surface, "GitHub");
+    assert_eq!(got.reading, fixer.raw_reading_of("github"));
+    // 差がなければ英単語にし、AI がはっきり打ったままの方を好めば直さない。
+    assert!(fix(&mut TableScorer(&[]), "github", "ぎてゅb").is_some());
+    let typed = &mut TableScorer(&[("ぎてゅb", 3.0)]);
+    assert_eq!(fix(typed, "github", "ぎてゅb"), None);
 }
 
 #[test]
@@ -1203,8 +1172,22 @@ fn choose_without_gpu(
     rows: &'static [(&'static str, &'static str, f32)],
     cancel: &CancelToken,
 ) -> (Choice, Vec<String>) {
+    choose_words_without_gpu("", keys, reading, rows, cancel)
+}
+
+/// 同じく、`words` を混ぜて打つ英単語の一覧に持つとき。
+fn choose_words_without_gpu(
+    words: &str,
+    keys: &str,
+    reading: &str,
+    rows: &'static [(&'static str, &'static str, f32)],
+    cancel: &CancelToken,
+) -> (Choice, Vec<String>) {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut e = Engine::new(dict(), None, ScoreWeights::default(), DEFAULT_K);
+    if !words.is_empty() {
+        e = e.with_english_counts(&format!("#words\n{words}#end\n"));
+    }
     e.mitsume = Some(Box::new(FixedConverter {
         rows,
         asked: Arc::clone(&asked),
@@ -1285,6 +1268,37 @@ fn leftover_consonant_is_fixed_without_gpu() {
     let (top, asked) = choose_without_gpu("TVtenki", "TVてんき", rows, &no_cancel());
     assert_eq!(top.surface(), "TV天気");
     assert_eq!(asked.len(), 1);
+}
+
+/// GPU のない PC でも、日本語に混ぜて打った英単語を英語で出す。
+#[test]
+fn english_word_is_kept_without_gpu() {
+    let words = "user\t1821\tuser\tUser\npdf\t52351\tPDF\tpdf\nok\t59548\tOK\ndx\t9000\tDX\n";
+    let rows = &[
+        ("きょうはうせｒ", "今日は失せr", -40.0),
+        ("きょうはuser", "今日はuser", -20.0),
+        ("きょうはｐｄｆ", "今日はpdf", -30.0),
+        ("おくぉてんき", "お九を天気", -40.0),
+        ("okをてんき", "okを天気", -10.0),
+        ("ｄｘｗおてんき", "dxwお天気", -40.0),
+        ("dxをてんき", "dxを天気", -10.0),
+    ];
+    let choose = |keys, reading| choose_words_without_gpu(words, keys, reading, rows, &no_cancel());
+    let (top, _) = choose("kyouhauser", "きょうはうせｒ");
+    // 英単語は、それだけで 1 つの文節にする。読みは画面のまま。
+    let segment = |n: usize, text: &str| (n, text.to_owned());
+    assert_eq!(top.segments, [segment(4, "今日は"), segment(3, "user")]);
+    assert_eq!(top.reading, "キョウハウセｒ");
+    // 残った英字がそのまま英単語なら、変換し直さずに、よく使う書き方にそろえる。
+    let (top, asked) = choose("kyouhapdf", "きょうはｐｄｆ");
+    assert_eq!(top.surface(), "今日はPDF");
+    assert_eq!(asked.len(), 1);
+    // 英単語のほかにも英字が残るなら、同じ読みではないので、変換し直す。
+    let (top, _) = choose("dxwotenki", "ｄｘｗおてんき");
+    assert_eq!(top.surface(), "DXを天気");
+    // 英単語の終わりが次のかなとくっついた所では、区切らない。
+    let (top, _) = choose("okwotenki", "おくぉてんき");
+    assert_eq!(top.segments, [segment(3, "OKを"), segment(3, "天気")]);
 }
 
 /// 変換し直す時間がなければ始めず、辞書だけで見てはっきりしている直し(残った子音)だけを、辞書の文で直す。

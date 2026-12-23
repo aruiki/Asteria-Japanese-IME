@@ -178,6 +178,11 @@ impl RomajiEnglishLookup {
         self
     }
 
+    /// 製品名などの一覧にある綴りの、正しい表記。
+    pub fn name(&self, lower: &str) -> Option<&'static str> {
+        self.builtin_map.get(lower).copied()
+    }
+
     /// 小文字英字列に対応する英語表記を返す。戻り値の `bool` は製品名・技術固有名詞テーブル由来かを示す。
     pub fn find(&self, raw_lower_keys: &str) -> Option<(String, bool)> {
         if raw_lower_keys.is_empty() || !raw_lower_keys.bytes().all(|b| b.is_ascii_alphabetic()) {

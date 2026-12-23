@@ -33867,10 +33867,10 @@ index 000000000..9432475a1
 +#endif  // MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
 diff --git a/src/rewriter/asteria_typed_english_rewriter.cc b/src/rewriter/asteria_typed_english_rewriter.cc
 new file mode 100644
-index 000000000..e3ff3fd05
+index 000000000..1f5afbb90
 --- /dev/null
 +++ b/src/rewriter/asteria_typed_english_rewriter.cc
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,231 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "rewriter/asteria_typed_english_rewriter.h"
 +
@@ -34011,6 +34011,7 @@ index 000000000..e3ff3fd05
 +  }
 +  if (split == 0) return std::nullopt;
 +  if (segments.conversion_segment(0).key_len() == split) return std::nullopt;  // もう区切れている
++  if (split < chars && ai_reads_ && ai_reads_(request, reading)) return std::nullopt;
 +  ResizeSegmentsRequest resize;
 +  resize.segment_index = 0;
 +  resize.segment_sizes[0] = static_cast<uint8_t>(split);
@@ -34103,16 +34104,19 @@ index 000000000..e3ff3fd05
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_typed_english_rewriter.h b/src/rewriter/asteria_typed_english_rewriter.h
 new file mode 100644
-index 000000000..161a3b11f
+index 000000000..88ed539c6
 --- /dev/null
 +++ b/src/rewriter/asteria_typed_english_rewriter.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,77 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#ifndef MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
 +#define MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
 +
 +#include <cstddef>
++#include <functional>
 +#include <optional>
++#include <string>
++#include <utility>
 +
 +#include "absl/strings/string_view.h"
 +#include "converter/segments.h"
@@ -34141,9 +34145,17 @@ index 000000000..161a3b11f
 +    kResize,  // 文節をまとめるよう頼むだけ(AI の前)
 +    kInsert,  // 英単語を候補に入れる(AI の後)
 +  };
++  // 打ったキーの英単語を、文ごと AI が調べる変換か(読みを渡す)。調べるなら、文の頭の英単語で区切らない。区切ると、残りの文に
++  // AI が使われない。
++  using AiReads = std::function<bool(const ConversionRequest&, const std::string&)>;
++
 +  AsteriaTypedEnglishRewriter(Role role, const dictionary::PosMatcher& pos_matcher,
-+                              const dictionary::DictionaryInterface& dictionary)
-+      : role_(role), pos_matcher_(pos_matcher), dictionary_(dictionary) {}
++                              const dictionary::DictionaryInterface& dictionary,
++                              AiReads ai_reads = nullptr)
++      : role_(role),
++        pos_matcher_(pos_matcher),
++        dictionary_(dictionary),
++        ai_reads_(std::move(ai_reads)) {}
 +
 +  int capability(const ConversionRequest& request) const override {
 +    return RewriterInterface::CONVERSION;
@@ -34167,6 +34179,7 @@ index 000000000..161a3b11f
 +  const Role role_;
 +  const dictionary::PosMatcher pos_matcher_;
 +  const dictionary::DictionaryInterface& dictionary_;
++  const AiReads ai_reads_;
 +};
 +
 +}  // namespace mozc
@@ -34174,10 +34187,10 @@ index 000000000..161a3b11f
 +#endif  // MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
 diff --git a/src/rewriter/asteria_typed_english_rewriter_test.cc b/src/rewriter/asteria_typed_english_rewriter_test.cc
 new file mode 100644
-index 000000000..821d0d7e2
+index 000000000..23dbd4bd1
 --- /dev/null
 +++ b/src/rewriter/asteria_typed_english_rewriter_test.cc
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,211 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "rewriter/asteria_typed_english_rewriter.h"
 +
@@ -34271,6 +34284,33 @@ index 000000000..821d0d7e2
 +    return rewriter_.Rewrite(conversion_request, segments);
 +  }
 +
++  // 文節に分けた読み `readings` のとき、AI より前の役が頼む最初の文節の長さ(頼まなければ 0)。
++  size_t FirstSegmentSize(absl::string_view keys, const std::vector<std::string>& readings,
++                          bool ai_reads) {
++    const AsteriaTypedEnglishRewriter rewriter(
++        AsteriaTypedEnglishRewriter::Role::kResize, pos_matcher_, dictionary_,
++        [ai_reads](const ConversionRequest&, const std::string&) { return ai_reads; });
++    commands::Request request;
++    config::Config config;
++    auto table = std::make_shared<composer::Table>();
++    table->InitializeWithRequestAndConfig(request, config);
++    composer::Composer composer(table, request, config);
++    for (const char c : keys) {
++      commands::KeyEvent key;
++      key.set_key_code(c);
++      composer.InsertCharacterKeyEvent(key);
++    }
++    Segments segments;
++    for (const std::string& reading : readings) segments.add_segment()->set_key(reading);
++    const ConversionRequest conversion_request = ConversionRequestBuilder()
++                                                     .SetComposer(composer)
++                                                     .SetRequest(request)
++                                                     .SetConfig(config)
++                                                     .Build();
++    const auto resize = rewriter.CheckResizeSegmentsRequest(conversion_request, segments);
++    return resize ? resize->segment_sizes[0] : 0;
++  }
++
 +  const testing::MockDataManager data_manager_;
 +  const dictionary::PosMatcher pos_matcher_;
 +  MockDictionary dictionary_;
@@ -34335,6 +34375,14 @@ index 000000000..821d0d7e2
 +  ASSERT_TRUE(Rewrite("mergesitekudasai", {"目rげ", "めrげ"}, &segments, true, 3));
 +  EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "merge");
 +  EXPECT_EQ(segments.conversion_segment(1).candidate(0).value, "してください");
++}
++
++// AI が文ごと調べるときは、文の頭の英単語で区切らない(区切ると、残りの文に AI が使われない)。打ったのが英単語だけなら、
++// どちらでも 1 つにまとめる。
++TEST_F(AsteriaTypedEnglishRewriterTest, LeavesSentencesToTheAi) {
++  EXPECT_EQ(FirstSegmentSize("mergesitekudasai", {"めrげし", "てください"}, false), 3);
++  EXPECT_EQ(FirstSegmentSize("mergesitekudasai", {"めrげし", "てください"}, true), 0);
++  EXPECT_EQ(FirstSegmentSize("bug", {"ぶ", "g"}, true), 2);
 +}
 +
 +// かなが日本語として成り立つ文の頭(きて|ください)には何もしない。
@@ -41791,10 +41839,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..8cc456f02
+index 000000000..1bcb1d5ba
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6487 @@
+@@ -0,0 +1,6531 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -41830,6 +41878,7 @@ index 000000000..8cc456f02
 +#include "absl/strings/match.h"
 +#include "absl/strings/str_cat.h"
 +#include "absl/strings/str_join.h"
++#include "absl/strings/strip.h"
 +#include "absl/synchronization/mutex.h"
 +#include "absl/time/clock.h"
 +#include "absl/time/time.h"
@@ -42439,6 +42488,19 @@ index 000000000..8cc456f02
 +                              config::ConfigHandler::DefaultConfig());
 +  for (const char c : keys) composer.InsertCharacter(std::string(1, c));
 +  return composer.GetQueryForConversion();
++}
++
++// `keys` を打つと、画面の読みが `reading` になるか。文の頭の「google」などは、打ち終えた所で英字に替わり、続きをかなで読む
++// (Mozc の composer::ModeSwitchingHandler)。
++bool KeysReadAs(absl::string_view keys, absl::string_view reading) {
++  if (RomajiToReading(keys) == reading) return true;
++  for (const absl::string_view name : {"google", "chrome", "android"}) {
++    absl::string_view rest_keys = keys, rest = reading;
++    if (absl::ConsumePrefix(&rest_keys, name) && absl::ConsumePrefix(&rest, name)) {
++      return RomajiToReading(rest_keys) == rest;
++    }
++  }
++  return false;
 +}
 +
 +// キーの先頭 k 個を読みに直したもの(k = 0..キーの数)。1 キーずつ入れながら取る。
@@ -43723,6 +43785,10 @@ index 000000000..8cc456f02
 +
 +std::string ReadingOfKeys(absl::string_view keys) { return RomajiToReading(keys); }
 +
++bool TypedKeysReadAs(absl::string_view keys, absl::string_view reading) {
++  return KeysReadAs(keys, reading);
++}
++
 +}  // namespace kotori_internal
 +
 +LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
@@ -44053,6 +44119,23 @@ index 000000000..8cc456f02
 +  if (!EngineFits()) return false;
 +  const AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
 +  return engine != nullptr && engine->state() != AsteriaEngineClient::State::kFailed;
++}
++
++bool LmRewriter::EngineReadsKeys(const ConversionRequest& request,
++                                 const std::string& reading) const {
++  if (!sentence_ || !request.config().kotori_lm_enabled() || request.incognito_mode() ||
++      !EngineFits()) {
++    return false;
++  }
++  const AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
++  if (engine == nullptr || engine->state() != AsteriaEngineClient::State::kReady) return false;
++  const std::string keys = TypingKeys(request);
++  return !keys.empty() && KeysReadAs(keys, reading);
++}
++
++bool LmRewriter::KeepsTypingCorrection(const ConversionRequest& request,
++                                       const std::string& reading) const {
++  return !request.config().kotori_lm_correction() || !EngineReadsKeys(request, reading);
 +}
 +
 +bool LmRewriter::EcoMitsume(const config::Config& /*config*/) const {
@@ -44862,7 +44945,10 @@ index 000000000..8cc456f02
 +  }
 +  // Kotori: 先回りのメモを読む前にも保護する。読みを補った候補を、
 +  // キャッシュにある字面優先の生成へ戻さない。
-+  if (kotori_internal::HasTypingCorrectedTop(segments)) return std::nullopt;
++  if (kotori_internal::HasTypingCorrectedTop(segments) &&
++      KeepsTypingCorrection(request, ConversionReading(segments))) {
++    return std::nullopt;
++  }
 +  const std::vector<converter::Candidate>& sentences =
 +      segments.kotori_sentences();
 +  if (Env("KOTORI_LM_DEBUG") != nullptr) {
@@ -45761,9 +45847,12 @@ index 000000000..8cc456f02
 +  std::vector<AsteriaEngineClient::Sentence> extras;
 +  std::vector<std::string> extra_values;
 +  const converter::Candidate* first = nullptr;
++  const bool keeps_correction = KeepsTypingCorrection(request, reading);
 +  for (const converter::Candidate& c : sentences) {
 +    if (c.key != reading || c.inner_segment_boundary.empty()) continue;
 +    if (std::find(extra_values.begin(), extra_values.end(), c.value) != extra_values.end()) continue;
++    // 打ち間違いを補正した文は、打った読みの文ではない。エンジンが打ったキーから直して確かめるので、渡さない。
++    if (!keeps_correction && (c.attributes & converter::Attribute::TYPING_CORRECTION)) continue;
 +    if (first == nullptr) first = &c;
 +    AsteriaEngineClient::Sentence sentence;
 +    for (const auto& inner : c.inner_segments()) {
@@ -45809,7 +45898,7 @@ index 000000000..8cc456f02
 +  // おく。後から順に計算すると、Space の後の待ちに 10〜30 ms 足されていた(カード 99、2026-12-09)。
 +  std::atomic<bool> typo_stop{false};
 +  std::future<std::optional<std::string>> light_typo;
-+  if (RomajiToReading(typed_keys) != reading && light_typo_ && !reading.empty() &&
++  if (!KeysReadAs(typed_keys, reading) && light_typo_ && !reading.empty() &&
 +      !request.config().kotori_ai_typo_correction() && request.config().kotori_lm_correction() &&
 +      dictionary_ != nullptr && connector_ != nullptr && Util::CharsLen(reading) <= kMaxTypoChars) {
 +    light_typo = std::async(std::launch::async, [&]() -> std::optional<std::string> {
@@ -47551,7 +47640,8 @@ index 000000000..8cc456f02
 +  if (request.options().skip_slow_rewriters) return false;
 +  if (!request.config().kotori_lm_enabled() || request.incognito_mode() ||
 +      request.context().input_field_type() == commands::Context::PASSWORD) return false;
-+  if (kotori_internal::HasTypingCorrectedTop(*segments)) return false;
++  const bool typing_corrected = kotori_internal::HasTypingCorrectedTop(*segments);
++  if (typing_corrected && KeepsTypingCorrection(request, ConversionReading(*segments))) return false;
 +  // Kotori: 文全体で選んだ結果を覚えていれば、ロックを取らずに当てはめる(入力中の候補の取り直しと、
 +  // その後の Space。docs/adr/0039)。取り直しでは文節ごとの見直しもしない(先頭だけ使う)。
 +  if (sentence_ && request.request_type() == ConversionRequest::CONVERSION) {
@@ -47574,6 +47664,8 @@ index 000000000..8cc456f02
 +      return changed;
 +    }
 +  }
++  // Asteria: エンジンの答えがなければ、Mozc が打ち間違いを補正した文を残す。
++  if (typing_corrected) return false;
 +  if (request.request_type() == ConversionRequest::PREDICTION &&
 +      request.options().kotori_preview) {
 +    return RewritePredictionPreview(request, segments);
@@ -48284,10 +48376,10 @@ index 000000000..8cc456f02
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..e38583d17
+index 000000000..c8248e6ea
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,800 @@
+@@ -0,0 +1,808 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -48462,6 +48554,8 @@ index 000000000..e38583d17
 +                                               const std::string& keys);
 +// 打ったローマ字を、変換に渡す読みに直す(Mozc の既定のローマ字表)。
 +std::string ReadingOfKeys(absl::string_view keys);
++// `keys` を打つと、画面の読みが `reading` になるか(文の頭の「google」などは、Mozc が英字のまま残す)。
++bool TypedKeysReadAs(absl::string_view keys, absl::string_view reading);
 +
 +}  // namespace kotori_internal
 +
@@ -48503,6 +48597,9 @@ index 000000000..e38583d17
 +  std::optional<ResizeSegmentsRequest> CheckResizeSegmentsRequest(
 +      const ConversionRequest& request,
 +      const Segments& segments) const override;
++
++  // Asteria: 打ったキー(英語の名前・打ち間違い)を、エンジンが調べて AI で確かめられる変換か。
++  bool EngineReadsKeys(const ConversionRequest& request, const std::string& reading) const;
 +
 +  bool Rewrite(const ConversionRequest& request,
 +               Segments* segments) const override;
@@ -48738,6 +48835,9 @@ index 000000000..e38583d17
 +  bool EcoMitsume(const config::Config& config) const;
 +  // Asteria: エンジンが変換を受け持っている(C++ の LLM と先回りの生成を使わない)。
 +  bool EngineServes() const;
++  // Asteria: Mozc の打ち間違いの補正(「こんあ」→「こんな」)が 1 位の文を、そのまま残すか。エンジンが打ったキーから直して
++  // AI で確かめられるときは残さない(残すと、文のほかの所まで AI が選ばない)。
++  bool KeepsTypingCorrection(const ConversionRequest& request, const std::string& reading) const;
 +  // Asteria: Space で GPU が間に合わないときに答える mitsume(CPU)のエンジン。使えなければ nullptr。
 +  AsteriaEngineClient* BridgeEngine() const;
 +  // Eco の切り替えを当てる。GPU を使うかどうかが変わったら、読み込んだモデルを外して読み直させる。
@@ -49090,10 +49190,10 @@ index 000000000..e38583d17
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..eb1072f35
+index 000000000..2212714f6
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1499 @@
+@@ -0,0 +1,1503 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -49331,6 +49431,10 @@ index 000000000..eb1072f35
 +  EXPECT_EQ(kotori_internal::ReadingOfKeys("tuzukiwosuru"), "つずきをする");
 +  EXPECT_EQ(kotori_internal::ReadingOfKeys("hoikuennniomukaini"), "ほいくえんにおむかいに");
 +  EXPECT_EQ(kotori_internal::ReadingOfKeys("ko-hi-"), "こーひー");
++  // 文の頭の「google」は、Mozc が英字のまま残して、続きをかなで読む。
++  EXPECT_TRUE(kotori_internal::TypedKeysReadAs("googledesiraberu", "googleでしらべる"));
++  EXPECT_TRUE(kotori_internal::TypedKeysReadAs("ko-hi-", "こーひー"));
++  EXPECT_FALSE(kotori_internal::TypedKeysReadAs("ko-hi-wo", "こーひー"));
 +}
 +
 +TEST(LmRewriterKeyTypoTest, ProposesKanaAndKeyCorrections) {
@@ -50686,10 +50790,19 @@ index 03b614401..5ffd18e6a 100644
    class TestData {
     public:
 diff --git a/src/rewriter/rewriter.cc b/src/rewriter/rewriter.cc
-index d92e814fd..1ad0f84c1 100644
+index d92e814fd..d61056dd0 100644
 --- a/src/rewriter/rewriter.cc
 +++ b/src/rewriter/rewriter.cc
-@@ -50,7 +50,11 @@
+@@ -30,6 +30,8 @@
+ #include "rewriter/rewriter.h"
+ 
+ #include <memory>
++#include <string>
++#include <utility>
+ 
+ #include "absl/flags/flag.h"
+ #include "base/container/tuple.h"
+@@ -50,7 +52,11 @@
  #include "rewriter/environmental_filter_rewriter.h"
  #include "rewriter/focus_candidate_rewriter.h"
  #include "rewriter/ivs_variants_rewriter.h"
@@ -50701,22 +50814,26 @@ index d92e814fd..1ad0f84c1 100644
  #include "rewriter/number_rewriter.h"
  #include "rewriter/remove_redundant_candidate_rewriter.h"
  #include "rewriter/single_kanji_rewriter.h"
-@@ -136,6 +140,14 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+@@ -136,6 +142,18 @@ Rewriter::Rewriter(const engine::Modules& modules) {
    const dictionary::SingleKanjiDictionary& single_kanji_dictionary =
        modules.GetSingleKanjiDictionary();
  
++  // Kotori: 辞書の候補を LM で並べ替える(履歴などの学習は後の書き換えで優先される)。
++  auto lm_rewriter = std::make_unique<LmRewriter>(&dictionary,
++                                                  &single_kanji_dictionary,
++                                                  pos_matcher, &modules.GetConnector());
 +  // Asteria: 英語に切り替え忘れて打った英単語(bug → ぶ|g)の文節を、AI より先に 1 つにまとめるよう頼む。
 +  AddRewriter(std::make_unique<AsteriaTypedEnglishRewriter>(
-+      AsteriaTypedEnglishRewriter::Role::kResize, pos_matcher, dictionary));
-+  // Kotori: 辞書の候補を LM で並べ替える(履歴などの学習は後の書き換えで優先される)。
-+  AddRewriter(std::make_unique<LmRewriter>(&dictionary,
-+                                           &single_kanji_dictionary,
-+                                           pos_matcher, &modules.GetConnector()));
++      AsteriaTypedEnglishRewriter::Role::kResize, pos_matcher, dictionary,
++      [lm = lm_rewriter.get()](const ConversionRequest& request, const std::string& reading) {
++        return lm->EngineReadsKeys(request, reading);
++      }));
++  AddRewriter(std::move(lm_rewriter));
 +
  #ifdef MOZC_USER_DICTIONARY_REWRITER
    AddRewriter(std::make_unique<UserDictionaryRewriter>());
  #endif  // MOZC_USER_DICTIONARY_REWRITER
-@@ -145,6 +157,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+@@ -145,6 +163,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
    AddRewriter(std::make_unique<LanguageAwareRewriter>(pos_matcher, dictionary));
    AddRewriter(std::make_unique<TransliterationRewriter>(pos_matcher));
    AddRewriter(std::make_unique<EnglishVariantsRewriter>(pos_matcher));
@@ -50726,7 +50843,7 @@ index d92e814fd..1ad0f84c1 100644
    AddRewriter(make_unique_from_tuples<NumberRewriter>(
        data_manager.GetCounterSuffixSortedArray(), pos_matcher));
    AddRewriter(apply_from_tuples(CollocationRewriter::Create, pos_matcher,
-@@ -195,6 +210,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
+@@ -195,6 +216,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
    AddRewriter(make_unique_from_tuples<EnvironmentalFilterRewriter>(
        data_manager.GetEmojiRewriterData()));
    AddRewriter(std::make_unique<RemoveRedundantCandidateRewriter>());
