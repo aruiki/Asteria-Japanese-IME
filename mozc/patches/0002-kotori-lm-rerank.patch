@@ -41791,10 +41791,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..6eaf7dac3
+index 000000000..8cc456f02
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6491 @@
+@@ -0,0 +1,6487 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -45778,30 +45778,6 @@ index 000000000..6eaf7dac3
 +                                                converter::Attribute::TYPING_CORRECTION))) {
 +    return std::optional<ResizeSegmentsRequest>(std::nullopt);
 +  }
-+  // Asteria: AI を使わない軽い打ち間違いの補正(CPU だけ。docs/adr/0089)は、エンジンの結果を使わないので、
-+  // エンジンが選んでいる間(GPU)に別のスレッドで計算しておく。後から順に計算すると、Space の後の待ちに
-+  // 10〜30 ms 足されていた(カード 99、2026-12-09)。エンジンが自分で打ち間違いを直したときは使わない。
-+  const size_t typo_reading_len = Util::CharsLen(reading);
-+  const bool light_typo_wanted =
-+      !request.config().kotori_ai_typo_correction() && light_typo_ &&
-+      request.config().kotori_lm_correction() && dictionary_ != nullptr && connector_ != nullptr &&
-+      !reading.empty() && typo_reading_len <= kMaxTypoChars;
-+  std::atomic<bool> typo_stop{false};
-+  std::future<std::optional<std::string>> light_typo;
-+  if (light_typo_wanted) {
-+    light_typo = std::async(std::launch::async, [this, &typo_stop, &cancelled, reading,
-+                                                 keys = TypingKeys(request)]() -> std::optional<std::string> {
-+      const std::function<bool()> over = [&] { return typo_stop.load() || cancelled(); };
-+      std::string fixed;
-+      if (FindLightTypoCorrection(reading, keys, over, &fixed)) return fixed;
-+      return std::nullopt;
-+    });
-+  }
-+  // 途中で返るときは補正の計算をやめさせる(future は破棄のときに終わりを待つので、先に止める)。
-+  struct StopOnExit {
-+    std::atomic<bool>* stop;
-+    ~StopOnExit() { stop->store(true); }
-+  } stop_on_exit{&typo_stop};
 +  int ai = -1;
 +  const auto t0 = std::chrono::steady_clock::now();
 +  std::optional<std::vector<AsteriaEngineClient::Choice>> choices;
@@ -45827,6 +45803,27 @@ index 000000000..6eaf7dac3
 +  }
 +  last_engine_us_.store(now_us);
 +  const bool gpu_cold = now_us < cold_until_us_.load();
++  // Asteria: 打ち間違いは、エンジンが打ったキーから直し、AI(GPU のない PC と、GPU が起きる途中は mitsume)で確かめる
++  // (docs/adr/0101)。辞書だけの補正(CPU だけ。docs/adr/0089)は、打ったキーから読みを組み立て直せず、エンジンが調べられない
++  // ときだけ(かな入力、途中の字を消して直した文、ローマ字の表を変えた人)。エンジンが選んでいる間に別のスレッドで計算して
++  // おく。後から順に計算すると、Space の後の待ちに 10〜30 ms 足されていた(カード 99、2026-12-09)。
++  std::atomic<bool> typo_stop{false};
++  std::future<std::optional<std::string>> light_typo;
++  if (RomajiToReading(typed_keys) != reading && light_typo_ && !reading.empty() &&
++      !request.config().kotori_ai_typo_correction() && request.config().kotori_lm_correction() &&
++      dictionary_ != nullptr && connector_ != nullptr && Util::CharsLen(reading) <= kMaxTypoChars) {
++    light_typo = std::async(std::launch::async, [&]() -> std::optional<std::string> {
++      const std::function<bool()> over = [&] { return typo_stop.load() || cancelled(); };
++      std::string fixed;
++      if (FindLightTypoCorrection(reading, typed_keys, over, &fixed)) return fixed;
++      return std::nullopt;
++    });
++  }
++  // 途中で返るときは補正の計算をやめさせる(future は破棄のときに終わりを待つので、先に止める)。
++  struct StopOnExit {
++    std::atomic<bool>* stop;
++    ~StopOnExit() { stop->store(true); }
++  } stop_on_exit{&typo_stop};
 +  // 読みに英字が残る入力(ローマ字で打った英語の名前)は mitsume が英語にできないので、GPU を待つ
 +  // (2026-12-19、判定用で Slack・Windows が英字のまま残った)。
 +  const bool has_ascii = std::any_of(reading.begin(), reading.end(), [](char c) {
@@ -46089,17 +46086,11 @@ index 000000000..6eaf7dac3
 +    std::fprintf(stderr, "[asteria-engine] fit=%s segments=%zu (now %zu)\n",
 +                 fitted ? "current" : "resize", best.keys.size(), current_keys.size());
 +  }
-+  // AI を使わない軽い打ち間違いの補正(docs/adr/0089、既定の経路)。C++ の経路と同じ条件。
-+  // エンジンが打ったキーから打ち間違いを直したとき(docs/adr/0093 の段 2c)は、それを使い、ここでは直さない。
++  // エンジンが打ち間違いを調べられないときは、辞書だけの補正の答えを使う(上の light_typo)。
 +  // AI での補正(kotori_ai_typo_correction)と英語の名前(kotori_romaji_english)は C++ のモデルが要るので、
 +  // エンジンの経路では行わない。
-+  const bool engine_corrected = top.source == ASTERIA_ENGINE_SOURCE_CORRECTED;
 +  std::optional<std::string> fixed;
-+  if (engine_corrected) {
-+    typo_stop = true;
-+  } else if (light_typo.valid()) {
-+    fixed = light_typo.get();
-+  }
++  if (light_typo.valid()) fixed = light_typo.get();
 +  if (fixed) {
 +    best.keys = {reading};
 +    best.values = {*fixed};
@@ -47803,7 +47794,8 @@ index 000000000..6eaf7dac3
 +  const std::vector<std::string> chars = Chars(reading);
 +  // 書き換えた読み(読み, 意図したキー)。キーの書き換えを先に入れる(同じ読みならキーを持つ方を残す)。
 +  std::vector<std::pair<std::string, std::string>> variants;
-+  if (IsTypoKeys(raw_keys) && RomajiToReading(raw_keys) == reading) {
++  const bool by_romaji = IsTypoKeys(raw_keys) && RomajiToReading(raw_keys) == reading;
++  if (by_romaji) {
 +    for (auto& kv : KeyTypoVariants(raw_keys, reading)) variants.push_back(std::move(kv));
 +  }
 +  for (std::string& v : TypoVariants(chars)) variants.emplace_back(std::move(v), "");
@@ -47878,7 +47870,11 @@ index 000000000..6eaf7dac3
 +      }
 +    }
 +  }
-+  if (best_value == nullptr || best_post < light_posterior_) return false;
++  // 打ったキーがわかる(エンジンを使えない PC の)ときは 0.9。わからないときは、キーの打ち間違いを調べられず、読みの字面
++  // だけで決めるので、境目を上げておく(docs/adr/0101)。
++  constexpr double kKnownKeysPosterior = 0.9;
++  const double threshold = by_romaji ? std::min(light_posterior_, kKnownKeysPosterior) : light_posterior_;
++  if (best_value == nullptr || best_post < threshold) return false;
 +  *fixed = *best_value;
 +  return true;
 +}
@@ -48288,10 +48284,10 @@ index 000000000..6eaf7dac3
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..c19bfe42a
+index 000000000..e38583d17
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,799 @@
+@@ -0,0 +1,800 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -48834,10 +48830,11 @@ index 000000000..c19bfe42a
 +  bool typo_correct_ = true;
 +  // Asteria: AI を使わない軽い補正(docs/adr/0089)。KOTORI_LM_LIGHT_TYPO=0 で切る(評価用)。
 +  bool light_typo_ = true;
-+  // 軽い補正で直す事後確率の境目(KOTORI_LM_LIGHT_POSTERIOR)。Mozc の言語モデルはよく使う語を強く好み
-+  // (口外 → 公開、始めてて → 始めて を 0.7〜0.84 で直した)、AI の補正と同じ 2/3 では正しい文を壊したので、
-+  // 正しい文を壊す損を直し損ねる損の 9 倍と見た 0.9 にする(開発用のセットを見て決めた。docs/adr/0089)。
-+  double light_posterior_ = 0.9;
++  // 軽い補正で直す事後確率の境目(KOTORI_LM_LIGHT_POSTERIOR)。Mozc の言語モデルはよく使う語を強く好み、見積もった確率ほどは
++  // 当たらない。正しい文を壊す損を直し損ねる損の 9 倍と見た 0.9(docs/adr/0089)では、人が書いた正しい文を壊した(梅も見たく →
++  // 埋め込みたく を 0.95 とした)ので、人の文と打ち間違いの両方で数え直して 0.97 にした(docs/adr/0101)。
++  // 打ったキーがわかるときは 0.9 のまま(FindLightTypoCorrection の kKnownKeysPosterior)。
++  double light_posterior_ = 0.97;
 +  // 打ち間違いだった事後確率がこれ以上なら直す(KOTORI_LM_TYPO_POSTERIOR。docs/adr/0076)。
 +  // 正しい読みを書き換える損を、直し損ねる損の 2 倍と見たときの境目(2 / (2 + 1))。
 +  double typo_posterior_ = 2.0 / 3.0;

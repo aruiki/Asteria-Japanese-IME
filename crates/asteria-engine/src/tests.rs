@@ -450,6 +450,43 @@ fn typo_hypotheses_include_one_key_fixes() {
         .all(|(r, _)| !r.chars().any(|c| c.is_ascii_alphabetic())));
 }
 
+/// かなの単位の打ち間違い(同じかなを 2 度打つ・隣どうしのかなの入れ替え)は、キーでは 2 か所以上になるが、候補に入れる。
+#[test]
+fn typo_hypotheses_include_one_kana_slips() {
+    let fixer = crate::TypoFixer::default();
+    for (typed, want) in [
+        ("doryokusitatakoto", "ドリョクシタコト"),
+        ("gozamaisen", "ゴザイマセン"),
+    ] {
+        let reading = fixer.reading_of(typed).unwrap();
+        let hyps = fixer.hypotheses(typed, &reading);
+        let found = hyps.iter().find(|(r, _)| r == want);
+        assert!(found.is_some_and(|(_, ch)| ch.is_finite()), "{typed}");
+    }
+    // 短い読みでは試さない(「寝よ」を「米」にしない)。
+    let hyps = fixer.hypotheses("neyo", "ネヨ");
+    assert!(!hyps.iter().any(|(r, _)| r == "ヨネ"));
+    // わざと伸ばした音は縮めない(「長ーい」「いいなああ」)。2 つまでの同じ母音は、余分に打ったかもしれない。
+    for (typed, shorter, tried) in [
+        ("naga-i", "ナガイ", false),
+        ("iinaaa", "イイナア", false),
+        ("simaiimasita", "シマイマシタ", true),
+        // 書き方の好みを変えない(「なあ」→「なぁ」「なあ…」)。小さい字の打ち忘れは直す。
+        ("iinaaa.", "イイナァ。", false),
+        ("iinaaa.", "イイナア…", false),
+        ("iinaa", "イイナァ", false),
+        ("pa-tei-", "パーティー", true),
+    ] {
+        let hyps = fixer.hypotheses(typed, &fixer.reading_of(typed).unwrap());
+        assert_eq!(hyps.iter().any(|(r, _)| r == shorter), tried, "{typed}");
+    }
+    // 子音が残っているときは、残った子音を消す直し方だけを見る。
+    let hyps = fixer.hypotheses("mamas", "ママs");
+    assert!(hyps
+        .iter()
+        .all(|(r, _)| !r.chars().any(|c| c.is_ascii_alphabetic())));
+}
+
 #[test]
 fn typo_reading_rejects_leftover_letters() {
     let fixer = crate::TypoFixer::default();
@@ -775,6 +812,15 @@ fn typo_fixes_leftover_consonant() {
     );
 }
 
+/// 打ち間違いでできた珍しい並びでも、Mozc の読みと合えば直しを試す(前は「tss」「zh」で何も見ずに終わっていた)。
+#[test]
+fn typo_reads_odd_keys_like_mozc() {
+    let fixer = crate::TypoFixer::default();
+    assert_eq!(fixer.raw_reading_of("nituitssitumon"), "ニツイtsシツモン");
+    assert_eq!(fixer.raw_reading_of("koshouzhita"), "コショウ←イタ");
+    assert_eq!(fixer.raw_reading_of("swisei"), "スィセイ");
+}
+
 /// 英字を含む文を高く採点する(英語の名前の試験)。
 struct LikesAscii;
 
@@ -1044,4 +1090,212 @@ fn leading_koto_is_written_in_kanji() {
     assert!(!crate::rank::apply_leading_koto(&mut r, &mut s, ""));
     let (mut r, mut s) = mk(&[("古都の次第", -10.0), ("事の次第", -12.0)]);
     assert!(!crate::rank::apply_leading_koto(&mut r, &mut s, ""));
+}
+
+/// 会議の文の辞書。「明日」「多い」は、辞書だけだと別の字(「明巣」「覆い」)が 1 番になる。
+fn meeting_dict() -> Arc<Dictionary> {
+    let mut b = DictBuilder::new();
+    for (r, s, cost) in [
+        ("アス", "明日", 3000),
+        ("アス", "明巣", 1000),
+        ("ノ", "の", 100),
+        ("カイギ", "会議", 1000),
+        ("カイギ", "懐疑", 1100),
+        ("ハ", "は", 100),
+        ("ジュウジ", "十時", 1300),
+        ("ジュウジ", "十字", 1200),
+        ("ウジ", "宇治", 5000),
+        ("カラ", "から", 100),
+        ("デス", "です", 100),
+        ("サンカシャ", "参加者", 1000),
+        ("ガ", "が", 100),
+        ("オオイ", "多い", 3000),
+        ("オオイ", "覆い", 2500),
+    ] {
+        b.add(r, s, 1, 1, cost, 0).unwrap();
+    }
+    b.set_connection(2, 2, vec![0; 4]).unwrap();
+    Arc::new(Dictionary::from_bytes(b.build().unwrap()).unwrap())
+}
+
+/// 打ち間違いを直すとき、AI が選んだほかの所の漢字は残る(前は、文の全体が辞書の 1 位に戻った)。
+#[test]
+fn rewriting_keeps_the_words_outside_the_fix() {
+    use crate::rewrite::Base;
+    let d = meeting_dict();
+    let typed = "アスノサンカシャガオオイカイギハウジカラデスサンカシャガオオイデス";
+    let current = "明日の参加者が多い会議は宇治からです参加者が多いです";
+    let base = Base::new(&d, typed, current).expect("the sentence is made of dictionary words");
+    let got = base.rewrite(&d, &typed.replacen("ウジ", "ジュウジ", 1), 2);
+    let texts: Vec<&str> = got.iter().map(|r| r.surface.as_str()).collect();
+    // 直した所だけが変わる。離れた「明日」も、近くの「多い」も、今の文のまま。
+    assert_eq!(
+        texts,
+        [
+            "明日の参加者が多い会議は十字からです参加者が多いです",
+            "明日の参加者が多い会議は十時からです参加者が多いです",
+        ]
+    );
+    // 比べるときに読ませなくてよい終わりは、今の文と同じ。
+    for r in &got {
+        let same = &r.surface[r.surface.len() - r.rest..];
+        assert_eq!(same, &current[current.len() - r.rest..]);
+    }
+}
+
+/// 終わりが長く同じ文は、直した所の後ろの少しだけを AI に読ませる。
+#[test]
+fn rewriting_leaves_out_a_long_common_ending() {
+    use crate::rewrite::Base;
+    let d = meeting_dict();
+    let (typed, current) = (
+        "ウジカラデスサンカシャガオオイデスサンカシャガオオイデスサンカシャガオオイデス",
+        "宇治からです参加者が多いです参加者が多いです参加者が多いです",
+    );
+    let base = Base::new(&d, typed, current).unwrap();
+    let got = base.rewrite(&d, &typed.replacen("ウジ", "ジュウジ", 1), 3);
+    assert!(!got.is_empty());
+    for r in &got {
+        assert!(r.rest > 0, "{r:?}");
+        let shown = &r.surface[..r.surface.len() - r.rest];
+        assert!(shown.starts_with("十"), "{shown}");
+    }
+}
+
+/// 残った子音は、Mozc の読みでは全角、文では半角のことがある。どちらでも語に分けられる。
+#[test]
+fn rewriting_accepts_leftover_letters_of_either_width() {
+    use crate::rewrite::Base;
+    let d = meeting_dict();
+    for (reading, current) in [
+        ("カイギハジュウジカラデｓ", "会議は十時からでs"),
+        ("カイギハジュウジカラデs", "会議は十時からでｓ"),
+    ] {
+        let base = Base::new(&d, reading, current).expect("letters are aligned");
+        let got = base.rewrite(&d, "カイギハジュウジカラデス", 1);
+        assert_eq!(got[0].surface, "会議は十時からです");
+    }
+    // 読みの違う文は分けられない。
+    assert!(Base::new(&d, "カイギハ", "懐石は").is_none());
+}
+
+/// 決まった読みに、決まった文と点数を返す変換(GPU のない PC の試験)。頼まれた読みを `asked` に残す。
+struct FixedConverter {
+    rows: &'static [(&'static str, &'static str, f32)],
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl crate::mitsume::Converter for FixedConverter {
+    fn convert(&mut self, _left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
+        self.asked.lock().unwrap().push(reading_hira.to_owned());
+        self.rows
+            .iter()
+            .filter(|(r, ..)| *r == reading_hira)
+            .map(|(_, s, score)| ((*s).to_owned(), *score))
+            .collect()
+    }
+}
+
+/// GPU のない PC の形で、打ったキーと読みを変換する。1 番目と、変換した読みを返す。
+fn choose_without_gpu(
+    keys: &str,
+    reading: &str,
+    rows: &'static [(&'static str, &'static str, f32)],
+    cancel: &CancelToken,
+) -> (Choice, Vec<String>) {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut e = Engine::new(dict(), None, ScoreWeights::default(), DEFAULT_K);
+    e.mitsume = Some(Box::new(FixedConverter {
+        rows,
+        asked: Arc::clone(&asked),
+    }));
+    let mut request = req(reading);
+    request.keys = keys
+        .chars()
+        .map(|c| KeyStroke {
+            key: c.to_string(),
+            time_ms: 0,
+        })
+        .collect();
+    let result = e.choose(&request, cancel);
+    assert_eq!(result.ai, AiOutcome::Ranked);
+    let asked = asked.lock().unwrap().clone();
+    (result.choices[0].clone(), asked)
+}
+
+/// GPU のない PC では、直した読みを変換し直し、点数がはっきり上回るときだけ直す。
+#[test]
+fn typo_is_checked_by_converting_again_without_gpu() {
+    let typed = ("kyouhatenku", "きょうはてんく");
+    let (top, asked) = choose_without_gpu(
+        typed.0,
+        typed.1,
+        &[
+            ("きょうはてんく", "今日は天区", -40.0),
+            ("きょうはてんき", "今日は天気", -20.0),
+        ],
+        &no_cancel(),
+    );
+    assert_eq!(top.surface(), "今日は天気");
+    assert_eq!(top.reading, "キョウハテンキ");
+    assert_eq!(top.source, Source::Corrected);
+    assert_eq!(asked[0], "きょうはてんく");
+    assert!(asked.len() <= 3, "{asked:?}");
+
+    // 打ち間違いの起こりやすさを足すと上回らないなら、直さない。
+    let (top, _) = choose_without_gpu(
+        typed.0,
+        typed.1,
+        &[
+            ("きょうはてんく", "今日は天区", -24.0),
+            ("きょうはてんき", "今日は天気", -20.0),
+        ],
+        &no_cancel(),
+    );
+    assert_eq!(top.surface(), "今日は天区");
+
+    // 正しく打った文では、変換は 1 回だけ。
+    let (top, asked) = choose_without_gpu(
+        "kyouhatenki",
+        "きょうはてんき",
+        &[("きょうはてんき", "今日は天気", -20.0)],
+        &no_cancel(),
+    );
+    assert_eq!(top.surface(), "今日は天気");
+    assert_eq!(asked.len(), 1);
+}
+
+/// 残った子音は、変換し直した文が打ったままより悪くなければ直す。打った綴りのままの英語は直さない。
+#[test]
+fn leftover_consonant_is_fixed_without_gpu() {
+    let rows = &[
+        ("きょうはてんきｓ", "今日は天気s", -40.0),
+        ("きょうはてんき", "今日は天気", -30.0),
+        ("てんきｓｔｓ", "天気sts", -40.0),
+        ("てんき", "天気", -5.0),
+    ];
+    let (top, _) = choose_without_gpu("kyouhatenkis", "きょうはてんきｓ", rows, &no_cancel());
+    assert_eq!(top.surface(), "今日は天気");
+    assert_eq!(top.source, Source::Corrected);
+    let (top, asked) = choose_without_gpu("tenkists", "てんきｓｔｓ", rows, &no_cancel());
+    assert_eq!(top.surface(), "天気sts");
+    assert_eq!(asked.len(), 1);
+    // 大文字で打った英字は、残すつもりで打っている。
+    let rows = &[("TVてんき", "TV天気", -40.0), ("てんき", "天気", -5.0)];
+    let (top, asked) = choose_without_gpu("TVtenki", "TVてんき", rows, &no_cancel());
+    assert_eq!(top.surface(), "TV天気");
+    assert_eq!(asked.len(), 1);
+}
+
+/// 変換し直す時間がなければ始めず、辞書だけで見てはっきりしている直し(残った子音)だけを、辞書の文で直す。
+#[test]
+fn typo_without_time_is_decided_by_dictionary() {
+    let late = no_cancel().until(std::time::Instant::now());
+    let rows = &[
+        ("きょうはてんきｓ", "今日は天気s", -40.0),
+        ("きょうはてんき", "変換し直した文", -1.0),
+    ];
+    let (top, asked) = choose_without_gpu("kyouhatenkis", "きょうはてんきｓ", rows, &late);
+    assert_eq!(top.surface(), "今日は天気");
+    assert_eq!(asked.len(), 1);
 }

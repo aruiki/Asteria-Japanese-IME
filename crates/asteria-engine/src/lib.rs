@@ -19,6 +19,7 @@ mod knobs;
 pub mod mitsume;
 mod rank;
 pub(crate) mod review;
+mod rewrite;
 mod scorer;
 mod short;
 mod typo;
@@ -153,8 +154,8 @@ pub struct Engine {
     english: Option<EnglishFixer>,
     /// カタカナ → 英語の表(カタカナの見直しに使う)。
     katakana_english: Option<Arc<asteria_dict::EnglishLexicon>>,
-    /// mitsume の変換(候補の出どころを足す。試作、環境変数があるときだけ)。
-    mitsume: Option<mitsume::Mitsume>,
+    /// mitsume の変換(GPU のない PC では、これが 1 番目を決める)。
+    mitsume: Option<Box<dyn mitsume::Converter>>,
 }
 
 impl Engine {
@@ -176,15 +177,15 @@ impl Engine {
             // ASTERIA_ENGINE_ENGLISH=0 で英語の名前を試さない(比べるため)。
             english: (!knobs::is_off("ASTERIA_ENGINE_ENGLISH")).then(EnglishFixer::default),
             katakana_english: None,
-            mitsume: mitsume::Mitsume::from_env(),
+            mitsume: mitsume::Mitsume::from_env().map(|m| Box::new(m) as _),
         }
     }
 
     /// mitsume の変換を使う(GPU のない PC では、採点器の代わりに mitsume の 1 番目を答えにする)。
     #[must_use]
     pub fn with_mitsume(mut self, mitsume: Option<mitsume::Mitsume>) -> Self {
-        if mitsume.is_some() {
-            self.mitsume = mitsume;
+        if let Some(m) = mitsume {
+            self.mitsume = Some(Box::new(m));
         }
         self
     }

@@ -95,6 +95,15 @@ fn same_kana_or_punct(a: char, b: char) -> bool {
     ha == hb || (matches!(a, 'ヶ' | 'ケ') && matches!(b, 'ヶ' | 'ケ' | 'か' | 'カ'))
 }
 
+/// 「日」の読み「か」は、日の数え方(二日・10日)にだけ使う。数の後でなければ通さない。通すと、「あるか、」「あるが、」と
+/// 打ったときに、AI がよく見る言い方の「ある日、」を選んでいた(2026-12-23)。
+fn day_without_number(text: &[char], at: usize, surface: &str, kana: char) -> bool {
+    let number = |c: char| ascii_digit(c).is_some() || "二三四五六七八九十廿".contains(c);
+    surface == "日"
+        && matches!(kana, 'カ' | 'ガ')
+        && !(kana == 'カ' && at > 0 && number(text[at - 1]))
+}
+
 /// 候補文字列 `text` が入力読み `reading` の妥当な変換か辞書で検証する。
 ///
 /// `genmai` 等の生成候補が別読みの類義語へすり替わる (`しょうひん` → `製品`)・
@@ -209,7 +218,10 @@ pub fn matches_reading(dict: &Dictionary, reading: &str, text: &str) -> bool {
             });
             let t_rest = &text[t_byte_off[i]..];
             for (rc, surf) in entries {
-                if !surf.is_empty() && t_rest.starts_with(surf.as_str()) {
+                if !surf.is_empty()
+                    && t_rest.starts_with(surf.as_str())
+                    && !day_without_number(&t_chars, i, surf, r_chars[j])
+                {
                     push(i + surf.chars().count(), j + *rc, &mut stack);
                 }
             }
@@ -322,6 +334,23 @@ pub fn counter_arabic_variants(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use asteria_dict::DictBuilder;
+
+    #[test]
+    fn day_is_read_ka_only_after_a_number() {
+        let mut b = DictBuilder::new();
+        for (reading, surface) in [("アル", "ある"), ("カ", "日"), ("カ", "か"), ("ガ", "が")]
+        {
+            b.add(reading, surface, 1, 1, 1000, 0).unwrap();
+        }
+        b.set_connection(2, 2, vec![0; 4]).unwrap();
+        let dict = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+        assert!(!matches_reading(&dict, "アルカ、", "ある日、"));
+        assert!(!matches_reading(&dict, "アルガ、", "ある日、"));
+        assert!(matches_reading(&dict, "アルカ、", "あるか、"));
+        assert!(matches_reading(&dict, "フツカ", "二日"));
+        assert!(matches_reading(&dict, "トオカ", "10日"));
+        assert!(matches_reading(&dict, "トオカ", "十日"));
+    }
 
     #[test]
     fn matches_reading_accepts_valid_and_rejects_wrong_reading() {

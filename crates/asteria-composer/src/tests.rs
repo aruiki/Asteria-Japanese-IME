@@ -16,9 +16,43 @@ fn read(keys: &str) -> String {
     c.reading()
 }
 
+/// Mozc の表と当て方で読む。
+fn read_mozc(keys: &str) -> String {
+    let mut c = Composer::new(Arc::new(RomajiTable::mozc()));
+    keys.chars().for_each(|k| c.push(k));
+    c.flush();
+    c.reading()
+}
+
 #[test]
 fn bundled_table_parses() {
     RomajiTable::parse_tsv(MS_IME_TABLE).unwrap();
+    RomajiTable::parse_tsv(&format!("{MS_IME_TABLE}\n{MOZC_EXTRA_TABLE}")).unwrap();
+}
+
+/// 打ち間違いでできた並びも、Mozc と同じ読みになる(右は Mozc の画面に出た読み)。
+#[test]
+fn mozc_table_reads_odd_keys_like_mozc() {
+    for (keys, shown) in [
+        ("swiseie-ai", "スィセイエーアイ"),
+        ("kikaigakoshouzhita", "キカイガコショウ←イタ"),
+        ("nituitssitumon", "ニツイtsシツモン"),
+        ("switch", "スィッch"),
+        ("nisikyyusyuu", "ニシkyユシュウ"),
+        ("tayioukouhatudenn", "タyイオウコウハツデン"),
+        ("kabunushyiuutai", "カブヌshyイウウタイ"),
+        ("zkianwohakaru", "↑イアンヲハカル"),
+        ("kouz.kaisetu", "コウ…カイセツ"),
+        ("kusurizwonomu", "クスリズォノム"),
+        ("yuuxtyoginkou", "ユウxtヨギンコウ"),
+        ("yi", "yイ"),
+        ("kakkoii", "カッコイイ"),
+        ("konnnitiha", "コンニチハ"),
+    ] {
+        assert_eq!(read_mozc(keys), shown, "{keys}");
+    }
+    // MS-IME 互換表の当て方は変えない。
+    assert_eq!(read("tssi"), "tッシ");
 }
 
 #[test]
@@ -189,13 +223,18 @@ proptest! {
         a in 0usize..25,
         b in 0usize..25,
     ) {
-        let table = RomajiTable::ms_ime();
         let chars: Vec<char> = keys.chars().collect();
         let (from, to) = (a.min(b).min(chars.len()), a.max(b).min(chars.len()));
         let with: Vec<char> = with.chars().collect();
         let edited: String = chars[..from].iter().chain(&with).chain(&chars[to..]).collect();
-        let trace = KanaTrace::new(&table, &keys);
-        prop_assert_eq!(trace.kana(), read(&keys));
-        prop_assert_eq!(trace.replaced(from, to, &with), read(&edited));
+        type Read = fn(&str) -> String;
+        for (table, read) in [
+            (RomajiTable::ms_ime(), read as Read),
+            (RomajiTable::mozc(), read_mozc as Read),
+        ] {
+            let trace = KanaTrace::new(&table, &keys);
+            prop_assert_eq!(trace.kana(), read(&keys));
+            prop_assert_eq!(trace.replaced(from, to, &with), read(&edited));
+        }
     }
 }

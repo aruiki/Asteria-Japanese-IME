@@ -2,7 +2,7 @@
 //!
 //! 1. 集める([`Pool`]): 辞書のラティス・外の文(Mozc)・mitsume から文を集める。
 //! 2. 並べる: AI で採点して並べ、[`crate::rank`] の規則で直す。その間に、打ち間違いの直しの候補を作っておく。
-//! 3. 打ったキーから直す: ローマ字のまま打った英語の名前と、打ち間違い。
+//! 3. 打ったキーから直す: ローマ字のまま打った英語の名前と、打ち間違い。GPU のない PC では、打ち間違いだけを mitsume で確かめる。
 //! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・カタカナ)。
 //!
 //! 3 と 4 は、どれも「今の 1 番目より、はっきり良い文があれば 1 番目に置く」([`Choices::promote`])。
@@ -10,6 +10,8 @@
 
 use std::time::{Duration, Instant};
 
+use asteria_common::kana::kata_to_hira;
+use asteria_dict::Dictionary;
 use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
 use asteria_lm::rerank::CancelToken;
 
@@ -32,22 +34,26 @@ struct Input<'a> {
     len: usize,
     /// 打ったキー(小文字)。なければ空。
     typed: String,
+    /// 大文字を混ぜて打ったか(「TVwomiru」)。残った英字は打ち間違いではない。
+    capitals: bool,
 }
 
 impl<'a> Input<'a> {
     fn new(req: &'a ChooseRequest) -> Self {
         let reading = hira_to_kata(&req.reading);
+        let keys: String = req.keys.iter().map(|k| k.key.as_str()).collect();
         Self {
             len: reading.chars().count(),
             reading,
-            typed: req
-                .keys
-                .iter()
-                .map(|k| k.key.as_str())
-                .collect::<String>()
-                .to_ascii_lowercase(),
+            typed: keys.to_ascii_lowercase(),
+            capitals: keys.chars().any(|c| c.is_ascii_uppercase()),
             req,
         }
+    }
+
+    /// 打ち間違いを探すか。設定で「打ち間違いを補正する」を切ったときは探さない(英語の名前は直す)。
+    fn may_have_typo(&self) -> bool {
+        effort::typo_on() && !self.typed.is_empty() && !self.capitals
     }
 
     fn left(&self) -> &'a str {
@@ -73,6 +79,18 @@ struct Pool {
     /// GPU のない PC で先頭に置く文(良い順)。ふつうは mitsume の 1 番目だけ。短い読みで選び直したとき([`short`])は、
     /// 選んだ文と mitsume の 1 番目。
     lead: Vec<String>,
+    /// GPU のない PC で、打ち間違いを確かめるときに比べる相手。
+    typed: Option<Typed>,
+}
+
+/// GPU のない PC での、打ったままの読みの変換。
+struct Typed {
+    /// mitsume の 1 番目の点数(自然対数)。
+    score: f64,
+    /// 変換にかかった時間。
+    took: Duration,
+    /// 打ち間違いの直し方。
+    plan: TypoPlan,
 }
 
 impl Pool {
@@ -170,7 +188,7 @@ impl Engine {
     pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
         let start = Instant::now();
         let input = Input::new(req);
-        let mut pool = self.gather(&input);
+        let mut pool = self.gather(&input, cancel);
         let gathered = start.elapsed();
         let (ranked, ai, plan) = self.rank(&input, &mut pool, cancel);
         let clock = Clock {
@@ -178,11 +196,15 @@ impl Engine {
             gathered,
             ranked: start.elapsed(),
         };
+        let typed = pool.typed.take();
         let mut choices = pool.into_choices(ranked, &input);
         // AI で並べ替えられたときだけ。打ち切られたら、残りの段はしない。
         if ai == AiOutcome::Ranked {
             if !input.typed.is_empty() && !cancel.is_cancelled() {
                 self.fix_typed(&input, plan, &mut choices, &clock, cancel);
+                if let Some(typed) = typed {
+                    self.fix_typed_by_mitsume(&input, typed, &mut choices, cancel);
+                }
             }
             self.review(&input, &mut choices, cancel);
         }
@@ -193,11 +215,12 @@ impl Engine {
     }
 
     /// 段 1: 文を集める。
-    fn gather(&mut self, input: &Input) -> Pool {
+    fn gather(&mut self, input: &Input, cancel: &CancelToken) -> Pool {
         let Self {
             dict,
             scorer,
             mitsume,
+            typo,
             k,
             ..
         } = self;
@@ -205,12 +228,21 @@ impl Engine {
         let scored = scorer.is_some();
         let n = if scored { TOP.max(*k) } else { TOP };
         // mitsume の変換は CPU で 10〜100 ms かかるので、ラティスを作る間に別のスレッドで回す。
-        let hiragana = asteria_common::kana::kata_to_hira(&input.reading);
+        let hiragana = kata_to_hira(&input.reading);
         let choose_short = !scored && input.len <= short::MAX_READING;
-        let (hyps, costs, made) = std::thread::scope(|scope| {
-            let job = mitsume
-                .as_mut()
-                .map(|m| scope.spawn(|| m.convert(input.left(), &hiragana)));
+        // GPU のない PC では、その間に打ち間違いの直し方も選んでおく(GPU のある PC では、AI が並べている間。`rank`)。
+        let fixer = typo
+            .as_ref()
+            .filter(|_| !scored && mitsume.is_some() && input.may_have_typo());
+        let (hyps, costs, made, took, plan) = std::thread::scope(|scope| {
+            let job = mitsume.as_mut().map(|m| {
+                scope.spawn(|| {
+                    let start = Instant::now();
+                    (m.convert(input.left(), &hiragana), start.elapsed())
+                })
+            });
+            let planning = fixer
+                .map(|f| scope.spawn(|| f.prepare(dict, &input.typed, &input.reading, cancel)));
             let mut lattice = Lattice::new(Config::default());
             lattice.set_reading(dict, &input.reading);
             let hyps = generate_multi_boundary_sentences(&lattice, dict, n);
@@ -223,8 +255,11 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            let made = job.map(|j| j.join().unwrap_or_default());
-            (hyps, costs, made.unwrap_or_default())
+            let (made, took) = job
+                .and_then(|j| j.join().ok())
+                .unwrap_or_else(|| (Vec::new(), Duration::ZERO));
+            let plan = planning.and_then(|p| p.join().ok().flatten());
+            (hyps, costs, made, took, plan)
         });
 
         let mut pool = Pool::default();
@@ -244,12 +279,13 @@ impl Engine {
                 extras.push((surface, base_cost));
             }
         }
-        // 数(じゅうはち → 18)は、辞書のコストが当てにならないので選び直さない。
-        let number = made.first().is_some_and(|(top, _)| {
-            short::is_number(top, &hiragana)
-                && asteria_lattice::matches_reading(dict, &input.reading, top)
-        });
+        let number = is_number(dict, &input.reading, &hiragana, &made);
         pool.lead = short::lead(&made, &lattice, if number { &[] } else { &costs });
+        pool.typed = plan.zip(made.first()).map(|(plan, (_, score))| Typed {
+            score: f64::from(*score),
+            took,
+            plan,
+        });
         // 先頭に置く文が辞書の文の下の方(AI が採点しない所)にあるときは、採点する所へ足す。
         for top in &pool.lead {
             if lattice[head_len..].iter().any(|(s, _)| s == top) {
@@ -289,11 +325,7 @@ impl Engine {
             rank::put_first(&mut ranked, &pool.lead);
             return (ranked, AiOutcome::Ranked, None);
         };
-        // 設定で「打ち間違いを補正する」を切ったときは、直しの候補を作らない(英語の名前は直す)。
-        let fixer = self
-            .typo
-            .as_ref()
-            .filter(|_| effort::typo_on() && !input.typed.is_empty());
+        let fixer = self.typo.as_ref().filter(|_| input.may_have_typo());
         let dict = &self.dict;
         let weights = &self.weights;
         std::thread::scope(|scope| {
@@ -354,6 +386,7 @@ impl Engine {
             None => plan
                 .and_then(|p| {
                     fixer.decide(
+                        &self.dict,
                         p,
                         scorer.as_mut(),
                         &input.typed,
@@ -379,6 +412,46 @@ impl Engine {
             choices.promote(Choice {
                 segments: vec![(input.len, surface)],
                 reading,
+                source: Source::Corrected,
+            });
+        }
+    }
+
+    /// 段 3(GPU のない PC): 打ち間違いを直した読みを mitsume で変換し直し、打ったままの点数と比べる(docs/adr/0101)。
+    fn fix_typed_by_mitsume(
+        &mut self,
+        input: &Input,
+        typed: Typed,
+        choices: &mut Choices,
+        cancel: &CancelToken,
+    ) {
+        let (Some(fixer), Some(mitsume), Some(first)) = (
+            self.typo.as_ref(),
+            self.mitsume.as_mut(),
+            choices.0.first().map(Choice::surface),
+        ) else {
+            return;
+        };
+        let dict = &self.dict;
+        // 同じくらいの長さの読みなので、同じくらいかかる。揺れる分の余裕を見て、間に合わないなら始めない(途中で止められない)。
+        let need = typed.took * 3 / 2;
+        let convert = |reading: &str| {
+            if cancel.is_cancelled() || !cancel.has_time_for(need) {
+                return None;
+            }
+            let hiragana = kata_to_hira(reading);
+            let made = mitsume.convert(input.left(), &hiragana);
+            let score = f64::from(made.first()?.1);
+            let surface = lead_of(dict, reading, &hiragana, &made)?;
+            Some((rank::symbols_like_reading(&surface, reading), score))
+        };
+        let fix = timed("typo", || {
+            fixer.decide_by_converting(dict, typed.plan, &input.typed, &first, typed.score, convert)
+        });
+        if let Some(fix) = fix {
+            choices.promote(Choice {
+                segments: vec![(input.len, fix.surface)],
+                reading: fix.reading,
                 source: Source::Corrected,
             });
         }
@@ -442,6 +515,35 @@ impl Engine {
             }
         }
     }
+}
+
+/// mitsume の 1 番目が数か(じゅうはち → 18)。辞書のコストが当てにならないので、短い読みでも選び直さない。
+fn is_number(dict: &Dictionary, reading: &str, hiragana: &str, made: &[(String, f32)]) -> bool {
+    made.first().is_some_and(|(top, _)| {
+        short::is_number(top, hiragana) && asteria_lattice::matches_reading(dict, reading, top)
+    })
+}
+
+/// mitsume の文 `made` から決める、読み `reading` の 1 番目([`Engine::gather`] の `lead` と同じ決め方)。
+fn lead_of(
+    dict: &Dictionary,
+    reading: &str,
+    hiragana: &str,
+    made: &[(String, f32)],
+) -> Option<String> {
+    let (mut top, mut costs) = (Vec::new(), Vec::new());
+    if reading.chars().count() <= short::MAX_READING && !is_number(dict, reading, hiragana, made) {
+        let mut lattice = Lattice::new(Config::default());
+        lattice.set_reading(dict, reading);
+        let ranked = |n: usize| -> RankedSurfaces {
+            generate_multi_boundary_sentences(&lattice, dict, n)
+                .iter()
+                .map(|h| (h.surface(), h.cost))
+                .collect()
+        };
+        (top, costs) = (ranked(TOP), ranked(SHORT_COSTS));
+    }
+    short::lead(made, &top, &costs).into_iter().next()
 }
 
 /// AI の点数の順を、点数だけでは決められない所だけ規則で直す。

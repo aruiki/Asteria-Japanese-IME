@@ -156,3 +156,16 @@ fn failed_load_cancels_requests_and_reports_status() {
         Status::Failed(crate::LmError::Load("model.gguf".into()))
     );
 }
+
+/// 呼ぶ側があきらめる時刻を付けると、間に合わないことを始めないで済む。
+#[test]
+fn token_knows_whether_there_is_time_left() {
+    let g = Generation::new();
+    let token = g.token(g.current());
+    assert!(token.has_time_for(Duration::from_secs(3600)));
+    let token = token.until(std::time::Instant::now() + Duration::from_secs(60));
+    assert!(token.has_time_for(Duration::from_secs(1)));
+    assert!(!token.has_time_for(Duration::from_secs(120)));
+    // 時刻を過ぎても、打ち切ったことにはならない(答えは作り終える)。
+    assert!(!token.until(std::time::Instant::now()).is_cancelled());
+}

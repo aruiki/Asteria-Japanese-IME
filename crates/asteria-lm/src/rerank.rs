@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::LmError;
 
@@ -55,6 +55,7 @@ impl Generation {
         CancelToken {
             current: Arc::clone(&self.0),
             mine: generation,
+            deadline: None,
         }
     }
 }
@@ -64,12 +65,26 @@ impl Generation {
 pub struct CancelToken {
     current: Arc<AtomicU64>,
     mine: u64,
+    deadline: Option<Instant>,
 }
 
 impl CancelToken {
     /// 新しい世代が始まっていれば true。採点器は区切りごとにこれを確かめる。
     pub fn is_cancelled(&self) -> bool {
         self.current.load(Ordering::SeqCst) != self.mine
+    }
+
+    /// 呼ぶ側が答えをあきらめる時刻を付ける。
+    #[must_use]
+    pub fn until(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// これから `need` かかることを始めても、呼ぶ側があきらめる前に終わるか。時刻が付いていなければ `true`。
+    pub fn has_time_for(&self, need: Duration) -> bool {
+        self.deadline
+            .map_or(true, |deadline| Instant::now() + need <= deadline)
     }
 }
 

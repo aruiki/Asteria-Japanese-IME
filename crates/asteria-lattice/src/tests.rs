@@ -521,3 +521,24 @@ proptest! {
         }
     }
 }
+
+/// 選びやすくした語は、辞書の 1 位でなくても選ばれる。ほかの所は変わらない。
+#[test]
+fn favored_words_win_over_cheaper_ones() {
+    let d = dict();
+    let mut l = Lattice::new(config());
+    l.set_reading(&d, "キョウハイイテンキデス");
+    let best = |l: &Lattice| {
+        let (path, _) = l.best_path(&d).unwrap();
+        path.iter().map(|n| n.surface.as_str()).collect::<String>()
+    };
+    assert_eq!(best(&l), "今日はいい天気です");
+    l.favor(&d, |n| {
+        if n.surface == "京" && n.start == 0 {
+            2500
+        } else {
+            0
+        }
+    });
+    assert_eq!(best(&l), "京はいい天気です");
+}
