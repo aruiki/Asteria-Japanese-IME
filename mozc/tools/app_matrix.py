@@ -1029,9 +1029,10 @@ def prepare(msi, out):
     console = [x if x != "/target:winexe" else "/target:exe" for x in csc]
     run([*console, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'ConsoleHost.exe'}", str(bench / "AppHosts.cs")])
     run([*csc, f"/out:{out / 'ExcelLikeProbe.exe'}", str(bench / "ExcelLikeProbe.cs")])
-    if msi:
-        print(f"導入: {msi}", flush=True)
-        run(["msiexec", "/i", str(msi), "/qn", "/norestart", "/L*v", str(out / "install.log")], ok=(0, 3010), timeout=900)
+    for one in msi:
+        print(f"導入: {one}", flush=True)
+        run(["msiexec", "/i", str(one), "/qn", "/norestart", "/L*v", str(out / f"install-{one.stem}.log")], ok=(0, 3010),
+            timeout=900)
     # 新しく開くアプリの入力方式を Asteria にする(利用者が既定にしたのと同じ)。
     run(["powershell", "-NoProfile", "-Command",
          f"$l = New-WinUserLanguageList ja-JP; $l[0].InputMethodTips.Clear(); $l[0].InputMethodTips.Add('{TIP}');"
@@ -1041,7 +1042,7 @@ def prepare(msi, out):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--msi", type=Path, help="入れてから試す。付けなければ、入っているものを試す")
+    ap.add_argument("--msi", type=Path, nargs="+", default=[], help="順に入れてから試す。付けなければ、入っているものを試す")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--apps", default=",".join([*APPS, *SPECIAL]))
     ap.add_argument("--cases", default=",".join(c.__name__ for c in CASES), help="打つ操作。同じものを並べると、その回数だけ打つ")
@@ -1051,7 +1052,7 @@ def main():
     os.environ["ASTERIA_DISPOSABLE_WINDOWS"] = "1"
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    prepare(args.msi and args.msi.resolve(), out)
+    prepare([m.resolve() for m in args.msi], out)
     desk = Desk()
     shot(out / "desktop.png")
     named = {c.__name__: c for c in CASES}

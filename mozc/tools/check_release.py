@@ -28,10 +28,12 @@ import sys
 REPO = "aruiki/Asteria-Japanese-IME"
 DOWNLOADS_REPO = "aruiki/asteria-downloads"
 SETUP_EXE = "Asteria-Setup.exe"
+MODELS_MSI = "AsteriaModels64.msi"
+# AI のモデル。v5.12.6 までは本体の MSI、その後は MODELS_MSI に入っている(docs/adr/0098)。
+MODELS = ["zenz-v2.5-small-q8_0.gguf", "genmai-310M-q8_0.gguf", "tinyswallow-1.5b-q5_k_m.gguf"]
 BUNDLED = ["mozc_server.exe", "mozc_tool.exe", "mozc_renderer.exe", "mozc_tip64.dll", "llama.dll",
-           "zenz-v2.5-small-q8_0.gguf", "genmai-310M-q8_0.gguf", "tinyswallow-1.5b-q5_k_m.gguf",
            # AI で文を選び直すエンジンと辞書(docs/adr/0093)
-           "asteria_engine.dll", "asteria_system.dict",
+           "asteria_engine.dll", "asteria_system.dict", "asteria_updater.exe",
            "NOTICE-zenz.txt", "NOTICE-tinyswallow.txt",
            "KotoriEnglish.tsv", "KotoriEnglish-source.json", "NOTICE-katakana-english.txt",
            # 第三者の表示(作業カード 41、REQ-16-1)
@@ -103,13 +105,21 @@ def download_from_setup_release(tag: str, dest: pathlib.Path, check=None) -> pat
         got = hashlib.sha256((dest / SETUP_EXE).read_bytes()).hexdigest()
         check(got == want, f"checksums.txt の {SETUP_EXE} の SHA-256 {got[:16]}…")
     assets = json.loads(run(["gh", "api", f"repos/{DOWNLOADS_REPO}/releases/tags/{tag}"]))["assets"]
-    digest = next((a.get("digest") or "" for a in assets if a["name"] == "Asteria64.msi"), "")
+    digests = {a["name"]: a.get("digest") or "" for a in assets}
+    digest = digests.get("Asteria64.msi", "")
     if not digest.startswith("sha256:"):
         raise ValueError(f"{DOWNLOADS_REPO} の {tag} に Asteria64.msi がない")
     run(["gh", "release", "download", tag, "--repo", DOWNLOADS_REPO, "--pattern", "Asteria64.msi",
          "--dir", str(dest), "--clobber"])
     msi = dest / "Asteria64.msi"
     msi.with_name(msi.name + ".sha256").write_text(digest.removeprefix("sha256:") + "  Asteria64.msi\n")
+    if MODELS_MSI in digests:
+        run(["gh", "release", "download", tag, "--repo", DOWNLOADS_REPO, "--pattern", MODELS_MSI,
+             "--dir", str(dest), "--clobber"])
+        if check is not None:
+            with (dest / MODELS_MSI).open("rb") as f:
+                got = hashlib.file_digest(f, "sha256").hexdigest()
+            check("sha256:" + got == digests[MODELS_MSI], f"{MODELS_MSI} の SHA-256 {got[:16]}…")
     print(f"--  {tag} の MSI は {DOWNLOADS_REPO} から取った")
     return msi
 
@@ -264,11 +274,22 @@ def check_contents(msi: pathlib.Path, work: pathlib.Path, check: Checks, require
             check((root / name).is_file(), f"同梱(版ごとの名前): {name}")
             check(not (root / f"mozc_tip{bits}.dll").exists(), f"版のない名前の DLL を入れない: mozc_tip{bits}.dll")
         check(not (ext / "PFiles" / "Kotori").exists(), "旧名の導入先(Kotori)を作らない")
+    models = [root]
+    if msi.with_name(MODELS_MSI).exists():
+        models.append(work / "ext-models" / "PFiles" / "Asteria")
+        shutil.rmtree(work / "ext-models", ignore_errors=True)
+        subprocess.run(["msiexec", "/a", str(msi.with_name(MODELS_MSI)), "/qn", f"TARGETDIR={work / 'ext-models'}"], check=True)
+    for name in MODELS:
+        check(any((r / name).exists() for r in models), f"AI のモデル: {name}")
     check_generator(root, check, require_generator)
     check_collocations(root, check, require_collocations)
     check_short_lexicon(root, check, require_short_lexicon)
     for name in ABSENT:
         check(not (root / name).exists(), f"入れない: {name}")
+    # 更新役は自分の写しから動く。写した先には Asteria の DLL がないので、VC++ の実行時ライブラリに頼っていると起動しない
+    # (v5.13.0 の前の Sandbox の試験で見つけた。0xC0000135)。
+    updater = root / "asteria_updater.exe"
+    check(updater.exists() and b"vcruntime140" not in updater.read_bytes().lower(), "更新役は 1 つのファイルだけで動く")
     fv = ps(f"(Get-Item '{root / 'mozc_server.exe'}').VersionInfo.FileVersion")
     check(fv == ver, f"mozc_server.exe の版 {fv} = ProductVersion")
 

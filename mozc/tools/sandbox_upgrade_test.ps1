@@ -27,6 +27,8 @@ $ErrorActionPreference = 'Stop'
 
 $sandbox = Join-Path $env:WINDIR 'System32\WindowsSandbox.exe'
 if (-not (Test-Path $sandbox)) { throw 'Windows サンドボックスが入っていない(Windows の機能で有効にする)' }
+# 窓を閉じても、中の Windows(vmmemWindowsSandbox)が残っていることがある。
+if (Get-Process vmmemWindowsSandbox -ErrorAction SilentlyContinue) { throw 'Sandbox がもう開いている。閉じてからやり直す' }
 foreach ($m in $Old + $New) { if (-not (Test-Path $m)) { throw "ない: $m" } }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -109,6 +111,8 @@ Dump '1-old'
 Install-Set 'new'
 Dump '2-new'
 'done' | Out-File "$o\done.txt" -Encoding utf8
+# 中から電源を切る。外から窓のプロセスを止めると、中の Windows だけが残る(2026-12-24)。
+Stop-Computer -Force
 '@
 Set-Content -Path (Join-Path $scriptDir 'run.ps1') -Value $inner -Encoding UTF8
 
@@ -133,7 +137,7 @@ while (-not (Test-Path (Join-Path $outFull 'done.txt'))) {
   if ((Get-Date) -gt $deadline) { throw "時間内に終わらなかった($TimeoutMinutes 分)。Sandbox の窓を見る" }
   Start-Sleep -Seconds 15
 }
-Get-Process WindowsSandbox* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+for ($i = 0; $i -lt 60 -and (Get-Process vmmemWindowsSandbox -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Get-Content (Join-Path $outFull 'exit.txt')
 foreach ($n in '1-old', '2-new') { Get-Content (Join-Path $outFull "$n.txt") }

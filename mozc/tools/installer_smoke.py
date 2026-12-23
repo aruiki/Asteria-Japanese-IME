@@ -205,6 +205,7 @@ def run_browser_duplicate_probe(compiler, source, install, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--msi", type=Path, required=True)
+    ap.add_argument("--before", type=Path, help="本体の前に入れる MSI(AI のモデル、docs/adr/0098)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--acceptance", action="store_true", help="EDIT/RichEditの候補・取消・フォーカスを追加確認する")
     ap.add_argument("--duplicate-stress", action="store_true", help="確定/候補クリック/フォーカスの二重挿入を実TSFで検査する")
@@ -248,6 +249,10 @@ def main():
     try:
         attempted = True
         checkpoint("installing")
+        if args.before:
+            code = run_msi(["/i", str(args.before.resolve())], out / "install-before.log")
+            if code != 0:
+                raise RuntimeError(f"{args.before.name} の導入の終了コード: {code}")
         code = run_msi(["/i", str(msi)], out / "install.log")
         result["install_exit"] = code
         if code != 0:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""インストーラーの追加部品(高速化・mitsume の MSI)を、中身が変わらない限り作り直さない(docs/adr/0092)。
+"""インストーラーの追加部品(高速化・mitsume・AI のモデルの MSI)を、中身が変わらない限り作り直さない(docs/adr/0092)。
 
 MSI は同じ材料から作っても毎回別の製品コードになり、Setup は「違う部品」とみなして受け取り直す。v5.12.6 までは、
 更新のたびに中身の同じ 2 つの MSI(約 940 MB)を受け取り直していた。前に公開した MSI をそのまま使えば、入っている PC では
@@ -27,6 +27,7 @@ REBUILD = 3
 INPUTS = {
     "AsteriaCuda64.msi": ["mozc/cuda-addon"],
     "AsteriaMitsume64.msi": ["mozc/mitsume-addon", "training/mitsume"],
+    "AsteriaModels64.msi": ["mozc/models-addon", "training/zenz", "training/genmai", "training/llm"],
 }
 
 
