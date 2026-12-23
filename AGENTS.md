@@ -75,6 +75,9 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
   改行や制御文字(`\b`)に化けることがある。C++ やパスを書き換えるスクリプトは、Write でファイルに書いてから
   `python ファイル` で実行する。書き換えた後は制御文字がないか `grep -P '[\x08\x0c]'` で確かめる。
 - **Bazel のターゲットが MSYS に書き換えられる**: Git Bash では `MSYS_NO_PATHCONV=1 bazelisk build //converter:converter_main ...`。
+- **GPU の評価は 1 本ずつ流す**: 2 本を同時に流すと、時間の上限で採点が途中で切れ、答えが変わる。#397 では、混んでいるとき
+  だけ正しくなる文を「直った」と書いてマージした(docs/verification/repeat-clause-20261223.md の「測り直し」)。
+  直したはずの報告の文は、マージの前にもう一度、ほかに何も動いていないときに確かめる。
 - **実験中にビルドしない**: 走っている `converter_main.exe` を bazel が差し替えると、結果が混ざる。別のビルドが
   CPU を使っている間の時間の計測も揺れる(先に `tasklist` を見る)。
 - **パッチを作り直す道具が Mozc の作業ツリーを壊した(2026-10-02)**: `make_patches.sh` が作業用の clone を作り直せず
