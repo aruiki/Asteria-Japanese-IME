@@ -64,6 +64,9 @@ const CONVERT_RATING: f64 = 4.5;
 /// 待ちが延びるだけで、直る文は増えない。
 const CONVERT_READINGS: usize = 2;
 const CONVERT_GAP: f64 = 2.0;
+/// 1 つ目と 2 つ目の種類が違う(打ち間違いと英単語)ときの幅。どちらなのかは、辞書だけでは見分けにくい(「datanituite」→
+/// 「方について」「dataについて」)。
+const CONVERT_OTHER_GAP: f64 = 4.0;
 /// 変換し直す時間がないとき、辞書だけで直してよい良さ(自然対数。約 3,000 倍)。
 const SURE_RATING: f64 = 8.0;
 /// 同じく、いつもそう打つもの(英単語を混ぜる・「ん」の後ろを n 2 つで打つ)に要る良さ。1 度きりの打ち間違い(起こりやすさは約
@@ -82,6 +85,12 @@ const SWITCHED_NAMES: [&str; 3] = ["google", "chrome", "android"];
 /// 英単語を混ぜた読みで、辞書だけで見て、打ったままより悪くてもよい幅(自然対数)。かなの読みが辞書の語と同じになる英単語
 /// (「data」→「だた」)は悪く見えるので、打ち間違いより広く取る。
 const MIXED_SLACK: f64 = 6.0;
+/// 文を AI の点で比べるときに、英単語を混ぜた文に足す分(自然対数)。AI は、日本語の文の中の英単語に、ふだん出る割合より低い点を
+/// 付ける。3 でも、正しく打った 3,174 文のうち英単語に変わるのは 2 文(docs/verification/english-words-20261224.md)。4 では
+/// 「ラーメンを食べたい」が「ramenを食べたい」になる。
+fn english_prior() -> f64 {
+    knobs::number("ASTERIA_ENGINE_ENGLISH_PRIOR", 2.0)
+}
 /// 英単語を混ぜた読みから AI に比べさせる文の数。打ち間違いの直しの分に足す。
 const MIXED_READINGS: usize = 3;
 
@@ -485,8 +494,18 @@ impl TypoFixer {
             (same.then(|| hypothesis.respell(&plan.typed, typed_surface))).flatten()
         };
         let explained = (guesses.iter()).find_map(|g| Some((*g, spell(g)?)));
-        let lowest = guesses.first()?.rating - CONVERT_GAP;
-        guesses.retain(|g| g.rating >= lowest && spell(g).is_none());
+        let top = guesses.first()?.rating;
+        guesses.retain(|g| g.rating >= top - CONVERT_OTHER_GAP && spell(g).is_none());
+        let near = |g: &Guess| g.rating >= top - CONVERT_GAP;
+        if !guesses.first().is_some_and(|g| near(g)) {
+            guesses.clear();
+        }
+        // 2 つ目は、違う種類のうちいちばん良いもの。なければ、1 つ目と近いもの。
+        let first = guesses.first().map(|g| g.hypothesis.kind());
+        match (guesses.iter()).position(|g| Some(g.hypothesis.kind()) != first) {
+            Some(other) => guesses.swap(1, other),
+            None => guesses.retain(|g| near(g)),
+        }
         let margin = |kind| match kind {
             _ if !leftover => self.margin,
             Kind::Typo if explained.is_some() => explained_margin(),
@@ -504,7 +523,7 @@ impl TypoFixer {
             let Some(surface) = hypothesis.respell(&plan.typed, &surface) else {
                 continue;
             };
-            let gain = score + hypothesis.channel - typed_score;
+            let gain = score + hypothesis.weight() - typed_score;
             if knobs::trace() {
                 eprintln!(
                     "[typo] typed={} rate={rating:.2} ch={:.2} gain={gain:.2} {surface} ({reading})",
@@ -578,7 +597,7 @@ fn compare<'a>(
     }
     let mut best: Option<(f64, usize)> = None;
     for (n, (p, &lm)) in pool.iter().zip(&lm[1..]).enumerate() {
-        let total = f64::from(lm) + p.hypothesis.channel + p.penalty;
+        let total = f64::from(lm) + p.hypothesis.weight() + p.penalty;
         if total - base > margin && best.map_or(true, |(b, _)| total > b) {
             best = Some((total, n));
         }
@@ -611,6 +630,15 @@ impl Hypothesis {
     /// 辞書のコストのほかの良さ。
     fn prior(&self) -> f64 {
         self.channel + self.credit
+    }
+
+    /// 文の AI の点に足す分。
+    fn weight(&self) -> f64 {
+        self.channel
+            + match self.kind() {
+                Kind::Typo => 0.0,
+                Kind::Mixed => english_prior(),
+            }
     }
 
     /// 辞書のコストを求める読み。英単語の印は、どれも同じ字にそろえる。

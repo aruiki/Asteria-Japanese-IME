@@ -850,8 +850,10 @@ fn english_word_inside_japanese_is_kept_as_english() {
     let got = fix(&mut TableScorer(&[("GitHub", 5.0)]), "github", "ぎてゅb").unwrap();
     assert_eq!(got.surface, "GitHub");
     assert_eq!(got.reading, fixer.raw_reading_of("github"));
-    // AI が英語の方を好まなければ直さない。
-    assert_eq!(fix(&mut TableScorer(&[]), "github", "ぎてゅb"), None);
+    // 差がなければ英単語にし、AI がはっきり打ったままの方を好めば直さない。
+    assert!(fix(&mut TableScorer(&[]), "github", "ぎてゅb").is_some());
+    let typed = &mut TableScorer(&[("ぎてゅb", 3.0)]);
+    assert_eq!(fix(typed, "github", "ぎてゅb"), None);
 }
 
 #[test]
