@@ -352,6 +352,31 @@ impl Scorer for ZenzScorer {
     }
 }
 
+/// `ASTERIA_ENGINE_JUDGE_LEAD=0` で、頭の印を置かない前の形に戻る(比べるため)。
+fn judge_lead() -> bool {
+    std::env::var("ASTERIA_ENGINE_JUDGE_LEAD").as_deref() != Ok("0")
+}
+
+/// 採点の列の頭に置くもの(文の始まりの印、文字)。
+///
+/// 量子化した TinySwallow は、列の先頭のトークンの計算が大きく崩れる。前の文がないときに改行 1 つだけを置いていた
+/// 前の形では、候補どうしの点の差が元の重みと中央値で 1.7 もずれ、珍しい書き方が 1 番目に出ていた(前の文が
+/// 1〜3 トークンのときも同じ)。印と改行を先に置いて、候補も前の文も先頭にしない
+/// (docs/verification/judge-lead-20261223.md)。
+fn judge_head(
+    bos: Option<i32>,
+    add_bos: bool,
+    lead: bool,
+    no_context: bool,
+) -> (Option<i32>, &'static str) {
+    match bos {
+        // 印を付けて学習したモデル(Llama など)は、決まりどおり印だけを置く。
+        Some(_) if add_bos => (bos, ""),
+        Some(_) if lead => (bos, "\n"),
+        _ => (None, if no_context { "\n" } else { "" }),
+    }
+}
+
 /// 汎用 LLM (`TinySwallow-1.5B`, `Swallow-8B` 等) による文脈自然さ判定採点器 (`zenz_scorer.cc` 互換)。
 #[derive(Debug)]
 pub struct LlmScorer {
@@ -382,18 +407,16 @@ impl LlmScorer {
         &left_context[idx..]
     }
 
+    /// 採点の前に置くトークン。前の文は、[`judge_head`] の決めた頭の後ろに続ける。
     fn build_prefix(&self, left_context: &str) -> Result<Vec<i32>, LmError> {
-        let mut prefix = Vec::new();
-        let bos = self.model.bos();
-        if bos >= 0 && self.model.add_bos() {
-            prefix.push(bos);
-        }
-        let mut ctx = Self::tail_context(left_context);
-        if ctx.is_empty() && prefix.is_empty() {
-            ctx = "\n";
-        }
-        if !ctx.is_empty() {
-            prefix.extend(self.model.tokenize(ctx, false)?);
+        let ctx = Self::tail_context(left_context);
+        let bos = Some(self.model.bos()).filter(|&t| t >= 0);
+        let (mark, text) = judge_head(bos, self.model.add_bos(), judge_lead(), ctx.is_empty());
+        let mut prefix: Vec<i32> = mark.into_iter().collect();
+        for part in [text, ctx] {
+            if !part.is_empty() {
+                prefix.extend(self.model.tokenize(part, false)?);
+            }
         }
         if prefix.is_empty() {
             return Err(LmError::EmptyPrefix);
@@ -490,5 +513,19 @@ mod tests {
         let left: String = "あ".repeat(100) + &"い".repeat(256);
         assert_eq!(LlmScorer::tail_context(&left), "い".repeat(256));
         assert_eq!(LlmScorer::tail_context("短い文"), "短い文");
+    }
+
+    #[test]
+    fn llm_scoring_never_starts_with_the_context_or_the_candidate() {
+        // TinySwallow(印を付けない決まりのモデル): 前の文があってもなくても、印と改行が先。
+        assert_eq!(judge_head(Some(7), false, true, true), (Some(7), "\n"));
+        assert_eq!(judge_head(Some(7), false, true, false), (Some(7), "\n"));
+        // 印を付けるモデル(Llama): 印だけ。
+        assert_eq!(judge_head(Some(7), true, true, true), (Some(7), ""));
+        assert_eq!(judge_head(Some(7), true, true, false), (Some(7), ""));
+        // 印のないモデルと、比べるための前の形: 前の文がないときだけ改行。
+        assert_eq!(judge_head(None, false, true, true), (None, "\n"));
+        assert_eq!(judge_head(Some(7), false, false, true), (None, "\n"));
+        assert_eq!(judge_head(Some(7), false, false, false), (None, ""));
     }
 }
