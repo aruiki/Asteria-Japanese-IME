@@ -126,7 +126,7 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 | `D:\Asteria\repo` | このリポジトリ(main)。作業は直接しない |
 | `D:\Asteria\work\<名前>` | 作業ごとの枝(`git -C D:\Asteria\repo worktree add ...`) |
 | `D:\Asteria\mozc\base` | Mozc の元(固定コミット + パッチ、LLVM・MSYS2・Qt、`src/data/kotori` のモデルと語彙)。`make_patches.sh` の基点 |
-| `D:\Asteria\mozc\trees\<名前>` | Mozc の作業ツリー |
+| `D:\Asteria\mozc\trees\<名前>` | Mozc の作業ツリー。`src/data/kotori` のモデルと辞書は、`base` やほかのツリーとハードリンクで中身を共有している。差し替えるときは上書きせず、別の名前で置いてから名前を替える(上書きすると、ほかのツリーの中身まで変わる) |
 | `D:\Asteria\builds` | テスト版の MSI、評価用のバイナリ(`bins\<名前>`) |
 | `D:\Asteria\cache` | Bazel(`bazel`)と Cargo の一時保存 |
 | `D:\Asteria\backup` | 利用者の学習データ・設定のバックアップ(消さない) |
