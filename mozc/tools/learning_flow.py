@@ -9,6 +9,9 @@ check の種類:
   same_cue  同じ手がかりの語がある別の文。chosen になるべき
   no_cue    手がかりのない文。学習の前と同じであるべき(別の文脈に引きずられない)
   hiragana  teach がひらがなの確定。学習の前と同じであるべき(ひらがなの確定を覚えない)
+  style     手がかりのない文でも、覚えた書き方(docs/adr/0100)で chosen になるべき
+  same      学習の前と同じであるべき(書き方の好みで、役目の違う言葉を変えない)
+teach を一覧にすると、順に教える(書き方の好みは 2 回続けて選んだら覚える)。
 
 使い方: python mozc/tools/learning_flow.py <session_handler_main> --data 場面.json --out 結果.json
 """
@@ -160,7 +163,10 @@ def main():
         rows = []
         for scene in scenes:
             before = [top1(c) for c in scene["check"]]
-            taught = teach(scene["teach"])
+            steps = scene["teach"] if isinstance(scene["teach"], list) else [scene["teach"]]
+            results = [teach(step) for step in steps]
+            # 1 つでも教えられなければ、その結果を場面の結果にする。
+            taught = next((r for r in results if not r.get("taught")), results[-1])
             if args.restart and taught.get("taught"):
                 stop()
                 start()
@@ -171,7 +177,7 @@ def main():
                 cleared = [top1(c) for c in scene["check"]]
             checks = []
             for n, (c, b, a) in enumerate(zip(scene["check"], before, after)):
-                if c["kind"] == "same_cue":
+                if c["kind"] in ("same_cue", "style"):
                     ok = c["expect"] in a
                 else:
                     ok = a == b
@@ -181,7 +187,7 @@ def main():
                                    cleared=None if cleared is None else cleared[n], ok=ok))
             if taught.get("already"):
                 rows.append(dict(name=scene["name"], teach=taught, checks=checks, ok=None))
-                print(f"-- {scene['name']}: AI が初めから {scene['teach']['chosen']} を選ぶ(数えない)")
+                print(f"-- {scene['name']}: AI が初めから {steps[-1]['chosen']} を選ぶ(数えない): {taught['shown']}")
                 continue
             rows.append(dict(name=scene["name"], teach=taught, checks=checks,
                              ok=taught.get("taught", False) and all(x["ok"] for x in checks)))

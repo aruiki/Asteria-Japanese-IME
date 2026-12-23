@@ -32867,7 +32867,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..e182ec854 100644
+index 4bbcddeca..a3e6c1b3e 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -32977,7 +32977,7 @@ index 4bbcddeca..e182ec854 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1777,369 @@ mozc_cc_test(
+@@ -1743,3 +1777,393 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -33153,6 +33153,29 @@ index 4bbcddeca..e182ec854 100644
 +)
 +
 +mozc_cc_library(
++    name = "kotori_notation_style",
++    srcs = ["kotori_notation_style.cc"],
++    hdrs = ["kotori_notation_style.h"],
++    deps = [
++        "//base:util",
++        "//base/strings:unicode",
++        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/types:span",
++    ],
++)
++
++mozc_cc_test(
++    name = "kotori_notation_style_test",
++    size = "small",
++    srcs = ["kotori_notation_style_test.cc"],
++    deps = [
++        ":kotori_notation_style",
++        "//testing:gunit_main",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_library(
 +    name = "kotori_typo_model",
 +    srcs = ["kotori_typo_model.cc"],
 +    hdrs = ["kotori_typo_model.h"],
@@ -33271,6 +33294,7 @@ index 4bbcddeca..e182ec854 100644
 +        ":kotori_context_history",
 +        ":kotori_light_lattice",
 +        ":kotori_model_catalog",
++        ":kotori_notation_style",
 +        ":kotori_romaji_english",
 +        ":kotori_typo_model",
 +        ":llama_runtime",
@@ -36463,10 +36487,10 @@ index 000000000..fb3fa7cdf
 +{"りょうしゃ", "両者", "両社", "対立、関係、主張、間、合意、比較、中立、直接、溝"},
 diff --git a/src/rewriter/kotori_context_history.cc b/src/rewriter/kotori_context_history.cc
 new file mode 100644
-index 000000000..40e68df0b
+index 000000000..be2a919ce
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history.cc
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,385 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習(kotori_context_history.h、docs/adr/0075)。
 +
@@ -36622,16 +36646,48 @@ index 000000000..40e68df0b
 +  Entry e{std::string(reading), std::string(chosen), std::string(rejected), usable, 1, now};
 +  if (e.cues.size() > kMaxCues) e.cues.resize(kMaxCues);
 +  entries_.push_back(std::move(e));
-+  if (entries_.size() > kMaxEntries) {
-+    std::sort(entries_.begin(), entries_.end(),
-+              [](const Entry& a, const Entry& b) { return a.last > b.last; });
-+    entries_.resize(kMaxEntries);
++  DropOld();
++}
++
++void ContextHistory::DropOld() {
++  if (entries_.size() <= kMaxEntries) return;
++  std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) {
++    const bool a_style = a.reading == kStyleReading, b_style = b.reading == kStyleReading;
++    return a_style != b_style ? a_style : a.last > b.last;
++  });
++  entries_.resize(kMaxEntries);
++}
++
++void ContextHistory::LearnStyle(absl::string_view name, absl::string_view form, int64_t now) {
++  if (name.empty() || form.empty() || Unsafe(name) || Unsafe(form)) return;
++  absl::MutexLock lock(&mutex_);
++  for (Entry& e : entries_) {
++    if (e.reading != kStyleReading || e.chosen != name) continue;
++    e.count = e.rejected == form ? e.count + 1 : 1;
++    e.rejected = std::string(form);
++    e.last = now;
++    return;
 +  }
++  // 手がかりの語は使わないが、読み込みのとき空の行は捨てるので、印を入れておく。
++  entries_.push_back(Entry{kStyleReading, std::string(name), std::string(form), {kStyleReading}, 1, now});
++  DropOld();
++}
++
++std::vector<ContextHistory::Style> ContextHistory::Styles() const {
++  absl::ReaderMutexLock lock(&mutex_);
++  std::vector<Style> out;
++  for (const Entry& e : entries_) {
++    if (e.reading == kStyleReading && e.count >= kMinStylePicks) {
++      out.push_back({e.chosen, e.rejected});
++    }
++  }
++  return out;
 +}
 +
 +bool ContextHistory::Applies(const Entry& e, absl::string_view input_reading,
 +                             absl::string_view context, absl::string_view text) const {
-+  if (e.count <= 0 || e.reading == kSentenceReading || Util::CharsLen(e.reading) < 2 ||
++  if (e.count <= 0 || e.reading == kSentenceReading || e.reading == kStyleReading ||
++      Util::CharsLen(e.reading) < 2 ||
 +      !absl::StrContains(input_reading, e.reading)) {
 +    return false;
 +  }
@@ -36674,11 +36730,7 @@ index 000000000..40e68df0b
 +    }
 +  }
 +  entries_.push_back(Entry{kSentenceReading, chosen, keys, {exact}, 1, now});
-+  if (entries_.size() > kMaxEntries) {
-+    std::sort(entries_.begin(), entries_.end(),
-+              [](const Entry& a, const Entry& b) { return a.last > b.last; });
-+    entries_.resize(kMaxEntries);
-+  }
++  DropOld();
 +}
 +
 +std::optional<ContextHistory::Sentence> ContextHistory::ExactSentence(
@@ -36826,10 +36878,10 @@ index 000000000..40e68df0b
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_context_history.h b/src/rewriter/kotori_context_history.h
 new file mode 100644
-index 000000000..1ed4dac29
+index 000000000..c2ca54864
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history.h
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,124 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習(docs/adr/0075)。利用者が AI の 1 番目と違う語を選んで確定したとき、
 +// 読み・選んだ表記・退けた表記・その場の手がかりの語を PC の中に覚え、次に同じ読みと手がかりが
@@ -36905,6 +36957,19 @@ index 000000000..1ed4dac29
 +  static constexpr char kSentenceSeparator = '\x1f';
 +  static std::string ExactCue(absl::string_view input_reading, absl::string_view context);
 +
++  // 書き方の好み(docs/adr/0100): 組 name(kotori_notation_style.h)で、利用者が書き方 form を選んだことを覚える。
++  // ほかの書き方を選んだら、数え直す。
++  void LearnStyle(absl::string_view name, absl::string_view form, int64_t now);
++  // 同じ書き方を kMinStylePicks 回続けて選んだ組。手がかりの語がなくても、ほかの文に当てはめてよい。
++  struct Style {
++    std::string name;
++    std::string form;
++  };
++  std::vector<Style> Styles() const;
++  static constexpr int kMinStylePicks = 2;
++  // LearnStyle の組の読み(打つ読みには現れない印)。Forget(kStyleReading, name, form) で 1 回分を取り消す。
++  static constexpr char kStyleReading[] = "#書き方";
++
 +  // 既定の学習データ(同音の語の意味ごとの手がかりの語)を 1 組足す。回数は 1 として扱う。
 +  void AddDefault(absl::string_view reading, absl::string_view chosen, absl::string_view rejected,
 +                  absl::string_view cues);
@@ -36927,6 +36992,8 @@ index 000000000..1ed4dac29
 + private:
 +  bool Applies(const Entry& e, absl::string_view input_reading, absl::string_view context,
 +               absl::string_view text) const ABSL_SHARED_LOCKS_REQUIRED(mutex_);
++  // 上限を超えたら、最後に使った時刻の古いものから消す。書き方の好みは消さない(多くても 100 組ほど)。
++  void DropOld() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 +  void Load();
 +
 +  const std::string path_;
@@ -36941,10 +37008,10 @@ index 000000000..1ed4dac29
 +#endif  // MOZC_REWRITER_KOTORI_CONTEXT_HISTORY_H_
 diff --git a/src/rewriter/kotori_context_history_test.cc b/src/rewriter/kotori_context_history_test.cc
 new file mode 100644
-index 000000000..ba58fbb01
+index 000000000..645e9c50c
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history_test.cc
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,267 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習の流れ(docs/adr/0075)。
 +
@@ -37011,6 +37078,54 @@ index 000000000..ba58fbb01
 +  h.Learn("はかる", "測る", "計る", {"時間"}, 2);
 +  EXPECT_LT(h.Score("はかる", "時間", "計る"), 0);
 +  EXPECT_GT(h.Score("はかる", "時間", "測る"), 0);
++}
++
++// 書き方の好みは、同じ書き方を 2 回続けて選んだら効き、ほかの書き方を選んだらやめる(docs/adr/0100)。
++TEST(ContextHistoryTest, StyleNeedsTwoPicksInARow) {
++  ContextHistory h("");
++  h.LearnStyle("お勧め", "オススメ", 1);
++  EXPECT_TRUE(h.Styles().empty());
++  h.LearnStyle("お勧め", "オススメ", 2);
++  ASSERT_EQ(h.Styles().size(), 1);
++  EXPECT_EQ(h.Styles()[0].name, "お勧め");
++  EXPECT_EQ(h.Styles()[0].form, "オススメ");
++  h.LearnStyle("お勧め", "お勧め", 3);
++  EXPECT_TRUE(h.Styles().empty());
++  h.LearnStyle("お勧め", "お勧め", 4);
++  ASSERT_EQ(h.Styles().size(), 1);
++  EXPECT_EQ(h.Styles()[0].form, "お勧め");
++  // 文の点や置き換えには、印のまま混ざらない。
++  EXPECT_EQ(h.Score("#書き方", "#書き方", "お勧め"), 0);
++  EXPECT_TRUE(h.Variants("#書き方", "#書き方", "オススメ").empty());
++  // 変換の取り消しで 1 回分戻る。
++  h.Forget(ContextHistory::kStyleReading, "お勧め", "お勧め");
++  EXPECT_TRUE(h.Styles().empty());
++  // 学習のファイルを壊す字は受け取らない。
++  h.LearnStyle("お\t勧め", "お勧め", 5);
++  h.LearnStyle("お勧め", "", 6);
++  EXPECT_EQ(h.size(), 1);
++}
++
++// 書き方の好みは保存され、上限を超えても消えない。学習のクリアで消える。
++TEST(ContextHistoryTest, StyleIsSavedAndNotPushedOut) {
++  const TempDirectory dir = testing::MakeTempDirectoryOrDie();
++  const std::string path = FileUtil::JoinPath(dir.path(), "asteria_context.tsv");
++  {
++    ContextHistory h(path);
++    h.LearnStyle("全て", "すべて", 1);
++    h.LearnStyle("全て", "すべて", 2);
++    for (size_t i = 0; i < ContextHistory::kMaxEntries + 10; ++i) {
++      h.Learn("はかる" + std::to_string(i), "計る", "測る", {"時間"}, 10 + i);
++    }
++    EXPECT_EQ(h.size(), ContextHistory::kMaxEntries);
++    EXPECT_TRUE(h.Save());
++  }
++  ContextHistory h(path);
++  ASSERT_EQ(h.Styles().size(), 1);
++  EXPECT_EQ(h.Styles()[0].name, "全て");
++  EXPECT_EQ(h.Styles()[0].form, "すべて");
++  h.Clear();
++  EXPECT_TRUE(h.Styles().empty());
 +}
 +
 +TEST(ContextHistoryTest, ForgetUndoesOneLearn) {
@@ -38033,6 +38148,846 @@ index 000000000..270741cd2
 +  EXPECT_EQ(KotoriModelIdentity::Open(std::string("bad\0path", 8)), nullptr);
 +  EXPECT_EQ(KotoriModelIdentity::Open(std::string("\xff", 1)), nullptr);
 +}
++}  // namespace mozc
+diff --git a/src/rewriter/kotori_notation_style.cc b/src/rewriter/kotori_notation_style.cc
+new file mode 100644
+index 000000000..fdac33ddf
+--- /dev/null
++++ b/src/rewriter/kotori_notation_style.cc
+@@ -0,0 +1,595 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 書き方の好み(kotori_notation_style.h、docs/adr/0100)。
++
++#include "rewriter/kotori_notation_style.h"
++
++#include <cstddef>
++#include <string>
++#include <vector>
++
++#include "absl/strings/match.h"
++#include "absl/strings/str_cat.h"
++#include "absl/strings/str_split.h"
++#include "absl/strings/string_view.h"
++#include "absl/types/span.h"
++#include "base/strings/unicode.h"
++#include "base/util.h"
++
++namespace mozc {
++namespace kotori {
++namespace {
++
++// 移動の言葉(表の「移」)。後ろの「いく・くる」は「だんだんそうなる」ではなく、本当に「行く・来る」。
++constexpr absl::string_view kMoving =
++    "連れて|つれて|歩いて|持って|出て|走って|去って|帰って|入って|乗って|乗せて|置いて|付いて|ついて|飛んで|泳いで|"
++    "逃げて|登って|上って|降りて|下りて|下って|渡って|通って|運んで|送って|離れて|追って|追いかけて|戻って|抜けて|越えて|"
++    "流れて|駆けて|向かって|移って|迎えて|届けて|寄って|戻して|移動して";
++constexpr absl::string_view kGo = "く|き|け|こう|った|って|か";
++constexpr absl::string_view kNotGo = "くつ|くら|くど|きなり|きいき|かが|かに|かなる";
++// 別の動詞に添える「〜て」。「食べて」「飲んで」「泳いで」。
++constexpr absl::string_view kTe = "て|んで|いで";
++// 「ご確認いただく」「お越しください」のように、動詞の代わりになる言葉の終わり。
++constexpr absl::string_view kPolite = "漢|カ|し|き|り|ち|み|び|け|せ|え|べ|め|れ|い";
++// 「見やすい」「し過ぎる」のように、後ろに言葉を足せる動詞の終わり。
++constexpr absl::string_view kStem = "漢|し|き|り|ち|み|び|ぎ|い|け|せ|え|べ|め|れ|ね|げ";
++// 「〜すること」「〜したとき」のように、前の文がかかっているとき。
++constexpr absl::string_view kModified = "う|く|ぐ|す|つ|ぬ|ぶ|む|る|た|だ|い|な|の";
++constexpr absl::string_view kPast = "した|った|いた|んだ|いだ|れた|えた|めた|けた|せた|きた|みた|げた";
++constexpr absl::string_view kParticle = "は|が|を|に|で|と|も|の|、|。|だ|か|な|や|$";
++constexpr absl::string_view kNoun =
++    "を|が|は|に|の|も|で|と|へ|や|から|まで|など|だ|より|、|。|する|すれ|して|した|しま|しな|しよ|され|させ|いた|くだ|"
++    "カ|$";
++// 「取り消し」「引き渡し」のように「〜す」から来た言葉。「取消して」は「取り消して」なので、後ろの「し」は見ない。
++constexpr absl::string_view kNounSu =
++    "を|が|は|に|の|も|で|と|へ|や|から|まで|など|だ|より|、|。|する|すれ|いた|くだ|カ|$";
++// 「問合せ先」「問合せ窓口」のように、続く言葉があっても同じ書き方をする名詞。
++constexpr absl::string_view kNounAny =
++    "を|が|は|に|の|も|で|と|へ|や|から|まで|など|だ|より|、|。|する|すれ|して|した|しま|しな|しよ|され|させ|いた|くだ|"
++    "漢|カ|$";
++// 動詞の活用。サ行・マ行・ラ行の五段。
++constexpr absl::string_view kSu = "す|さ|せ|そう|して|した|しま|しな|しつつ|しや|しよ";
++constexpr absl::string_view kMu = "む|ん|め|もう|ま|みま";
++constexpr absl::string_view kRu = "る|っ|ら|れ|ろ|りま";
++constexpr absl::string_view kAlone = "^|の|は|が|を|に|で|と|も|、|な|い|た|る|お";
++constexpr absl::string_view kAdjective = "い|く|かっ|かろ|けれ|さ|そう";
++constexpr absl::string_view kDone = "い|かっ|かろ|けれ|さそ";
++constexpr absl::string_view kIchidan = "る|た|て|ない|なか|なけ|なく|ます|まし|ませ|よう|れ|ら|ず|つつ|やす";
++constexpr absl::string_view kTsuku = "い|き|く|け|か|こ";
++constexpr absl::string_view kNumber = "数|何|半|一|二|三|四|五|六|七|八|九|十";
++// 「急がない」「つながない」の「が」は、助詞ではない。
++constexpr absl::string_view kVerbGa =
++    "急が|泳が|脱が|嗅が|騒が|注が|防が|稼が|研が|凌が|仰が|継が|接が|繋が|削が|漕が|剥が|担が|塞が|揺るが|紡が|貢が|"
++    "相次が|つなが|ふさが|いそが|さわが|かせが|ふせが|そそが|あおが|およが|かつが|はしゃが";
++
++constexpr NotationStyle kStyles[] = {
++    // 元の意味のときと、別の動詞に添えるときは、好みが違うことが多いので分ける。
++    {"物を頂く", "頂|いただ|戴", "を", "い|き|く|け|こ"},
++    {"〜て頂く", "頂|いただ|戴", kTe, "い|き|く|け|こ"},
++    {"ご〜頂く", "頂|いただ|戴", kPolite, "い|き|く|け|こ"},
++    {"頂戴", "頂戴|ちょうだい"},
++    {"物を下さい", "下さ|くださ", "を|つ|個|本|枚|杯|冊|箱|袋|皿|人分", "い|っ|る|ら|れ"},
++    {"〜て下さい", "下さ|くださ", kTe, "い|っ|る|ら|れ"},
++    {"ご〜下さい", "下さ|くださ", kPolite, "い|っ|る|ら|れ", "個|本|枚|杯|冊|箱|袋|皿|人分"},
++    {"移動して行く", "行|い", "移", kGo, "", kNotGo},
++    {"〜て行く", "行|い", kTe, kGo, "移|くって|るって|いって|うって|たって|だって", kNotGo},
++    {"移動して来る", "来る|くる", "移", "", "", "し|ま"},
++    {"移動して来る", "来た|きた", "移", "", "", "な"},
++    {"移動して来る", "来て|きて", "移"},
++    {"移動して来る", "来ま|きま", "移", "す|し|せ"},
++    {"移動して来る", "来な|こな", "移", "い|か|く|け"},
++    {"〜て来る", "来る|くる", kTe, "", "移", "し|ま"},
++    {"〜て来る", "来た|きた", kTe, "", "移", "な"},
++    {"〜て来る", "来て|きて", kTe, "", "移"},
++    {"〜て来る", "来ま|きま", kTe, "す|し|せ", "移"},
++    {"〜て見る", "見|み", kTe, "る|た|て|ま|よ|れ|ろ|ず|ない|なか|なく|なけ", "",
++     "まわ|まも|まね|まい|よう"},
++    {"〜て置く", "置|お", kTe, "く|き|け|いた|いて|かな|こう", "",
++     "くり|くる|くれ|くら|くさ|くに|くじ|きに|きゃ|きな|きた|きが|けい"},
++    {"〜て貰う", "貰|もら", kTe, "う|い|っ|わ|え|お"},
++    {"物を貰う", "貰|もら", "を|に|が|も|から", "う|い|っ|わ|え|お"},
++    {"〜て上げる", "上げ|あげ", kTe, kIchidan},
++    {"〜て参る", "参|まい", kTe, "り|る"},
++    {"参る", "参|まい", "に|へ|と", "り|る"},
++    {"〜て居ります", "居り|おり", kTe, "ま"},
++    {"〜て欲しい", "欲し|ほし", kTe, "い|く|かっ|かろ|けれ|が"},
++    {"物が欲しい", "欲し|ほし", "が|は|も|の|を", "い|く|かっ|かろ|けれ"},
++    {"物が欲しい", "欲し|ほし", "を", "が"},
++    {"〜て良い", "良|よ", "て|で|も|と", kDone, "とても|でとても|人と|もも"},
++    {"〜て良い", "良い|いい", "て|で|も", "で|の|と|か|ね|よ|な|ん|だ|、|。|し|け|が|$", "とても|もも"},
++    {"物が良い", "良|よ", "が|は|の|に|とても|人と", kDone},
++    {"物が良い", "良い|いい", "が|は|の|とても", "で|の|と|か|ね|よ|な|ん|だ|、|。|し|け|が|漢|カ|$"},
++    {"〜が無い", "無|な", "が", "い|く|かっ|かろ|けれ|さそ", kVerbGa},
++    {"致します", "致し|いたし", "", "ま|た|て"},
++    {"御座います", "御座い|ござい", "", "ま"},
++    // 「飛んで|きた」「ここまで|きた」の「でき」は別の言葉。
++    {"出来る", "出来|でき", "", "る|た|な|ま|て|れ|ず|そ", "ん|い|ま"},
++    {"分かる", "分か|わか", "", "ら|り|る|っ|ろ|ん|れば", "数|自|半|部|何|十"},
++    {"行う", "行|おこな|行な", "", "う|い|っ|わ|え|お"},
++    {"気付く", "気付|気づ", "", kTsuku},
++    {"気が付く", "気が付|気がつ", "", kTsuku},
++    {"気を付ける", "気を付け|気をつけ"},
++    {"身に付ける", "身に付|身につ", "", kTsuku},
++    {"片付ける", "片付|片づ|かたづ", "", kTsuku},
++    {"近付く", "近付|近づ|ちかづ", "", kTsuku},
++    {"名付ける", "名付|名づ", "", "け"},
++    {"基づく", "基づ|もとづ", "", kTsuku},
++    {"〜過ぎる", "過ぎ|すぎ", "漢|し|き|り|ち|み|び|ぎ|い|け|せ|え|べ|め|れ|ね|げ|な|さ|か|っ",
++     "る|た|て|な|ま|ず|で|だ|、|。|$", "時|日|年|月|分|昼"},
++    {"〜し易い", "易|やす", kStem, kAdjective},
++    {"〜しにくい", "難|にく", kStem, kAdjective},
++    // 「機会が|たくさん」「それが|たいへん」。
++    {"〜しがたい", "難|がた", "し|り|え|れ|け|き|み|ち|べ|め|せ|得|見", "い|く|さ", "あり|有り",
++     "いへ|いせ|いて|いし|いり|いお|いふ|いき|いけ|いい|いっ|いは|いん|いわ|いち|くさ"},
++    {"〜し辛い", "辛|づら", kStem, kAdjective},
++    {"〜し始める", "始め|はじめ", kStem, kIchidan},
++    {"〜を始める", "始め|はじめ", "を", kIchidan},
++    {"〜し続ける", "続け|つづけ", kStem, kIchidan},
++    {"〜が掛かる", "掛か|かか", "が|も", "る|り|っ|ら"},
++    // 「命を懸ける」「橋を架ける」は別の字。
++    {"〜を掛ける", "掛け|かけ", "を", "る|て|た|な|ま|ら|れ",
++     "命を|人生を|全てを|すべてを|橋を|賞金を|誇りを|プライドを|社運を|生涯を|青春を|威信を|優勝を|タイトルを"},
++    {"出掛ける", "掛け|かけ", "出|見|呼び|働き|話し|問い|追い", "る|た|て|な|ま|ら|れ|、|$|が|を|の|に"},
++    {"心掛ける", "掛け|がけ", "心|手", "る|た|て|な|ま|ら|れ|、|$|が|を|の"},
++    {"〜を作る", "作|つく", "を", "る|り|っ|ら|れ|ろ", "体裁を|場を|うわべを|表面を", "らい"},
++    {"関わる", "関わ|かかわ|係わ", "", "る|り|っ|ら", "にも"},
++    {"にも関わらず", "にも関わらず|にもかかわらず|にも拘わらず|にも拘らず"},
++    {"頑張る", "頑張|がんば", "", "る|り|っ|ら|れ|ろ"},
++    {"溢れる", "溢れ|あふれ"},
++    {"繋がる", "繋が|つなが", "", "る|り|っ|ら|れ|ろ|な"},
++    {"繋がる", "繋|つな", "", "ぐ|い|ぎ|げ|ご", "せ|し|い|く|き|ひ|ぎ|と|た|か|や|一|二|三|数"},
++    {"伺う", "伺|うかが", "", "う|い|っ|わ|え", "子を|色を|隙を|すきを|会を|配を|方を|顔を"},
++    {"任せる", "任せ|まかせ", "", "", "ご"},
++    {"構わない", "構わ|かまわ", "", "な|ず|ん"},
++    {"諦める", "諦め|あきらめ"},
++    {"巡る", "巡|めぐ", "を|が|は|の|に|と|^", "る|り|っ|ら"},
++    {"込める", "込め|こめ", "を|が|に|も", "る|た|て|ら|な"},
++    {"揃う", "揃|そろ", "", "う|い|っ|わ|え", "そろ", "っと"},
++    {"馴染む", "馴染|なじ", "", "む|み|ん|め|まな|ませ"},
++    {"掴む", "掴|つか", "を|が|に|も", "む|み|ん|め|もう"},
++    {"見つける", "見つ|みつ|見付", "を|が|に|も|は|^|で", "け|か"},
++    {"留まる", "留ま|とどま", "に|は|も|が", "る|り|っ|ら"},
++    {"喋る", "喋|しゃべ", "", "る|り|っ|ら|れ"},
++    {"拘る", "拘|こだわ", "", "る|り|っ|ら"},
++    {"仰る", "仰|おっしゃ", "", "る|い|っ|ら|り"},
++    {"〜に従う", "従|したが", "に", "い|う|わ|え|っ"},
++    {"伴う", "伴|ともな", "に|を|が", "う|い|っ|わ|え"},
++    {"活かす", "活か|生か|いか", "を", "す|し|さ|せ|そ"},
++    {"活かす", "活か|生か", "に|も|は|で|が", "す|し|さ|せ|そ"},
++    {"合わせる", "合わせ|あわせ", "に|を|が|も", "て|る|た|ま|な|、|$"},
++    {"併せて", "併せて|あわせて|合わせて", "^|と"},
++    {"〜という名前", "と言う|という", "", "漢|カ|の|こと|よう|わけ|もの|ふう|ところ|か|お|ご"},
++    {"〜と言う", "と言う|という", "", "が|け|し|だ|ん|と|よ|ね|、|。|$"},
++    {"〜と言って", "と言って|といって"},
++    {"〜と言って", "と言った|といった", "", "", "", "ん"},
++    {"〜と言われる", "と言わ|といわ", "", "れ|な|ず|せ"},
++    {"〜と言えば", "言え|いえ", "と|とは|とも", "ば|ど|る|、|な|ま|$"},
++    {"そう言う", "言う|いう", "そう|こう|ああ|どう", "漢|カ|の|こと|もの|ふう|わけ|ところ|お|ご|、|$"},
++    // 前の言葉がかかる、形だけの名詞など。
++    {"〜する事", "事|こと", kModified, kParticle},
++    {"〜した時", "時|とき", kModified, "は|に|の|も|が|で|か|ま|だ|、|。|$"},
++    {"〜する所", "所|ところ", "る|う|く|す|つ|ぬ|ぶ|む|ぐ|い|な|の", "は|が|を|に|も|の|へ",
++     "今の|いまの|実際の|現在の|目下の"},
++    {"〜する訳", "訳|わけ", kModified, "で|が|に|だ|を|は|も|な|、|。|$"},
++    {"〜の方が", "方|ほう", kModified, "が|は|に|を|も|で|の|へ|と|、|だ|$"},
++    // 「駅前の通り」は道のことなので、前の言葉を決めておく。
++    {"〜の通り", "通り|とおり",
++     "る|う|く|す|た|つ|ぐ|ぶ|む|その|下の|次の|記の|述の|例の|元の|もとの|つもの|定の|束の|像の|待の|じの|知の|判の|"
++     "噂の|図の|表の|画の|明の|示の|望の|葉の|文の",
++     "に|で|の|、|。|だ|$"},
++    {"〜の通り", "通り|とおり", "この|あの", "で|だ|、|。|$"},
++    {"予定通り", "通り|どおり",
++     "予定|注文|計画|期待|予想|想像|約束|指示|希望|時刻|時間|額面|文字|普段|従来|通常|慣例|見本|台本|思い|型|規定|契約|"
++     "仕様|手順|設計|教科書|いつも|もと|元|まで|筋書き|図面|規則|設定|ルール|マニュアル|シナリオ|スケジュール|イメージ"},
++    {"〜の為", "為|ため", kModified, "に|の|、|。|だ|で|$"},
++    {"〜の様に", "様|よう", kModified, "に|な|で|だ"},
++    {"〜の頃", "頃|ころ", kModified, "に|は|の|も|が|か|で|だ|ま|、|。|$"},
++    {"〜時頃", "頃|ごろ", "時|日|月|年|旬|分|半|昼|朝|末", "に|は|の|か|で|だ|ま|、|。|$"},
++    {"〜した後", "後|あと", "の|た|だ", "に|は|の|も|か|が|、|$", "", "がき|かた"},
++    {"後で", "後で|あとで", "", "", "午|前|直|以|今|最|背|老|産|食|戦|術|放課"},
++    {"〜程", "程|ほど", "る|た|い|の|だ|れ|ど|漢", "の|に|は|も|で|だ|、|。|漢|$",
++     "なる|ほど|先|後|過|工|日|行|課|規|音|旅|道|射|里|教|章", "度|々"},
++    {"先程", "先程|先ほど|さきほど"},
++    {"後程", "後程|後ほど|のちほど"},
++    {"成程", "成程|なるほど|成る程", "^"},
++    {"〜達", "達|たち", "漢|も", kParticle, "友|配|発|伝|調|到|速|上|熟|通|栄|練|先|送|示|下|未"},
++    {"お疲れ様", "様|さま", "疲れ|つかれ|苦労|世話|馳走|ちそう|お互い|待ち遠", "で|も|の|だ|、|。|$"},
++    // 「高さ|まで」の「さま」は敬称ではないので、「で」の前は見ない。
++    {"〜様", "様|さま", "漢", "は|が|を|に|の|も|と|へ|、|。|だ|か|や|$",
++     "逆|有|様|模|仕|多|同|異|一|今|労|走|話"},
++    {"〜等", "等|など", "漢|カ|る|た|」|）", "の|を|が|に|は|も|で|と|、|。|$",
++     "均|平|対|高|上|同|優|劣|初|中|何|一|二|三|彼|我"},
++    {"〜毎に", "毎に|ごとに", "漢|る|数"},
++    {"〜の中", "中|なか", "の|る|しい|ない|した|った|れた", "で|に|は|へ|を|も|の|、|$"},
++    {"〜した上で", "上|うえ", kPast, "で|、|$"},
++    {"ご〜の上", "上|うえ",
++     "認の|覧の|解の|承の|討の|談の|意の|入の|参の|読の|得の|記の|録の|絡の|約の|込の|択の|照の|慮の|断の|力の|加の|席の",
++     "、|お|ご|$"},
++    {"この度", "この度|このたび"},
++    {"〜する度に", "度|たび", "る|う|く|す|つ|む|ぶ|ぐ", "に|、|$"},
++    {"その内", "その内|そのうち", "^|は|が|も", "に|、|漢|$"},
++    {"〜する内に", "内|うち", "る|い|ぬ", "に|は|が|、|$"},
++    {"〜する際", "際|さい", "の|した|った|する|入る|れる|せる|ける|える", "に|は|の|、|$"},
++    {"〜の辺り", "辺り|あたり", "の|た|る", "に|で|は|の|を|が|も|か|、|$", "目の|まの"},
++    {"〜当たり", "当たり|あたり", "日|人|円|間|時|分|件|個|回|本|枚|台|年|月|週|社|室|席|坪|つ|株|口",
++     "の|に|で|約|、|漢|カ|数|$"},
++    {"〜に当たる", "当た|あた", "に", "る|り|っ|ら|れ", "", "らし|り前|りまえ|り障|りさわ|り散|りちら"},
++    {"〜に渡る", "渡|わた|亘", "に", "る|り|っ"},
++    {"〜風に", "風|ふう", "いう|んな|こう|そう|どう", "に|な"},
++    {"〜する故", "故|ゆえ", "が|る|い|た|の|な|れ", "に|の|、|$"},
++    {"〜する恐れ", "恐れ|おそれ", "る|の|い|た", "が|の|は|も|か"},
++    {"〜という形", "形|かたち|カタチ", "の|る|た|い|う|な", "で|に|と|を|が|の|は|、|$"},
++    {"〜年振り", "振り|ぶり", "年|月|日|間|度|数|々", "に|の|で|だ|、|$"},
++    {"久し振り", "久し振り|久しぶり"},
++    {"〜位", "位|くらい", "漢|れ|る|の|数", "の|で|に|だ|は|、|漢|$"},
++    {"〜位", "位|ぐらい", "漢|れ|る|の|数", "の|で|に|だ|は|、|漢|$"},
++    {"〜迄", "迄|まで", "漢|カ|数|れ|こ|る|の|ら|た", "の|に|で|は|も|お|ご|、|。|$"},
++    {"〜無し", "無し|なし", "漢|カ", "で|の|に|だ|と|、|。|$", "話"},
++    {"〜有り", "有り|あり", "漢|カ", "で|の|だ|と|、|。|$"},
++    {"〜付き", "付き|つき", "漢|カ", "の|で|は|が|だ|、|漢|カ|$",
++     "一|二|三|目|顔|思|体|餅|ベタ|グズ|ダブ|バラ|ギラ|ガタ|ザラ|フラ|パサ|モタ|チラ|ゴタ|ネバ|イラ|ムカ|ブラ|ウロ|ゴワ|"
++     "ガサ|カサ|キョロ|ニヤ"},
++    {"〜済み", "済み|済|ずみ", "漢", "の|で|だ|と|、|。|$", "経|救|決|返|弁|共"},
++    {"〜作り", "作り|づくり", "漢|カ|の", "の|を|に|が|は|も|で|と|、|$"},
++    {"〜か月", "か月|ヶ月|カ月|ヵ月", kNumber},
++    {"〜か月", "か所|ヶ所|カ所|ヵ所", kNumber},
++    {"〜か月", "か国|ヶ国|カ国|ヵ国", kNumber},
++    {"〜歳", "歳|才", "数|何|十"},
++    // 副詞・つなぎの言葉。
++    {"全て", "全て|すべて", "", "", "", "る|い"},
++    {"全く", "全く|まったく", "", "", "", "ら|さ"},
++    {"更に", "更に|さらに", "", "", "っ|今|いま|お|変|深|尚|満|殊|こと|なお|ま"},
++    {"更に", "更なる|さらなる"},
++    {"既に", "既に|すでに"},
++    {"是非", "是非|ぜひ", "", "", "な|か", "を|が|の|に|は"},
++    {"但し", "但し|ただし", "^|の|は|が|も|と", "", "", "い|く|か|さ|け"},
++    {"又", "又|また", "^|も", "、|漢|カ|も|お|ご|$"},
++    {"又は", "又は|または", "", "漢|カ|数|お|ご|そ|こ|あ|「|（|、|$"},
++    {"及び", "及び|および", "", "", "に|が|で|を", "ま|腰|た|に|ご|で"},
++    {"並びに", "並びに|ならびに", "漢|カ|^|」|）|び|り", "漢|カ|お|ご|そ|、|$",
++     "歯|町|街|横|家|店|列|軒|棚|目|月|縦|右|左"},
++    {"且つ", "且つ|かつ", "^|漢|く|で", "漢|カ|、", "豚|牛|串|鶏|噌|老|分|快|活"},
++    {"尚", "尚|なお", "^", "漢|カ|こ|そ|お|ご|、|$"},
++    {"何故", "何故|なぜ", "", "", "", "る|た|て"},
++    {"何か", "何か|なにか"},
++    {"なんか", "何か|なんか", "^|は|が"},
++    {"何で", "何で|なんで", "^|は|が", "", "", "す|し|も|あ|ょ|は"},
++    {"何でも", "何でも|なんでも", "^|は|が|も|に|を|て"},
++    {"何と", "何と|なんと", "^|は|が|も|を|に|て", "", "", "か|な"},
++    {"何とか", "何とか|なんとか", "^|は|が|も|を|に|て|で|の"},
++    {"何となく", "何となく|なんとなく"},
++    {"何だか", "何だか|なんだか", "^|は|が|に|で", "", "", "ら|ん"},
++    {"沢山", "沢山|たくさん"},
++    {"色々", "色々|いろいろ"},
++    {"色んな", "色んな|いろんな"},
++    {"様々", "様々|さまざま"},
++    {"流石", "流石|さすが", "", "", "を"},
++    {"丁度", "丁度|ちょうど", "", "", "", "う"},
++    {"殆ど", "殆ど|ほとんど"},
++    {"僅か", "僅か|わずか", "", "", "漢|ま|と|い|も"},
++    {"例えば", "例えば|たとえば"},
++    {"と共に", "と共に|とともに"},
++    {"予め", "予め|あらかじめ"},
++    {"勿論", "勿論|もちろん"},
++    {"暫く", "暫く|しばらく"},
++    {"折角", "折角|せっかく"},
++    {"多分", "多分|たぶん", "^|は|が|も|に|と|から|けど"},
++    {"一旦", "一旦|いったん", "", "漢|カ|は|お|ご|そ|こ|、|$"},
++    {"一応", "一応|いちおう"},
++    {"一体", "一体|いったい", "", "何|ど|な|誰|だれ|い|全|、"},
++    {"大分", "大分|だいぶ", "", "", "", "つ|ん|県|市"},
++    {"大抵", "大抵|たいてい", "^|は|が|も|の|に|と"},
++    {"大体", "大体|だいたい"},
++    {"恐らく", "恐らく|おそらく"},
++    {"取り敢えず", "取り敢えず|とりあえず|取りあえず"},
++    {"幾つ", "幾つ|いくつ", "", "か|も|の|に|で|と|あ|、|$", "て|で", "もり"},
++    {"他", "他|ほか", "", "の|に|は|と|も|、|$", "いの|殊の|ことの|自"},
++    {"或いは", "或いは|あるいは"},
++    {"従って", "従って|したがって", "^"},
++    {"所謂", "所謂|いわゆる"},
++    {"即ち", "即ち|すなわち"},
++    {"遂に", "遂に|ついに", "^|は|が|も|に|を|と|で|て", "", "", "く|つ"},
++    {"概ね", "概ね|おおむね"},
++    {"確かに", "確かに|たしかに", "", "", "わ|あ|い|ま"},
++    {"確かに", "確か|たしか", "^|は|が|も", "な|で|だ|、|漢|カ"},
++    {"初めて", "初めて|はじめて", "^|は|が|て|で|に|の|れ", "の|だ|で|、|。|漢|カ|$"},
++    {"再び", "再び|ふたたび"},
++    {"お互い", "お互い|おたがい"},
++    {"上手く", "上手く|うまく", "", "", "お|こ|ず", "る|ら|れ"},
++    {"一緒に", "一緒|いっしょ", "", "に|の|だ|で|、|$"},
++    {"本当に", "本当|ほんとう", "", "に|の|は|だ|で|か|、|$"},
++    {"ほんとに", "本当|ほんと|ホント", "", "に|の|は|だ|で|、|$"},
++    {"今", "今|いま", "^|は|が|も", "も|の|まで|すぐ|、"},
++    {"時々", "時々|ときどき"},
++    {"少し", "少し|すこし"},
++    {"必ず", "必ず|かならず"},
++    {"中々", "中々|なかなか"},
++    {"段々", "段々|だんだん"},
++    {"益々", "益々|ますます"},
++    {"元々", "元々|もともと"},
++    {"度々", "度々|たびたび"},
++    {"偶々", "偶々|たまたま"},
++    {"滅多に", "滅多に|めったに"},
++    {"余り", "余り|あまり", "^|は|が|も", "漢|カ|に|お|よ|い|好|良"},
++    {"結構", "結構|けっこう"},
++    {"一番", "一番|いちばん"},
++    {"一度", "一度|いちど"},
++    {"直ぐ", "直ぐ|すぐ", "^|は|が|も|に|て|の|で|今", "に|、|漢|カ|$"},
++    {"未だ", "未だ|まだ", "^|は|が|も|で|に|と|を|て|漢|カ", "", "", "ら|まだ"},
++    {"最も", "最も|もっとも", "", "", "と", "らし|だ|な|で|っ|、"},
++    {"特に", "特に|とくに", "", "", "ひ"},
++    {"改めて", "改めて|あらためて"},
++    {"随分", "随分|ずいぶん"},
++    {"早速", "早速|さっそく"},
++    {"割と", "割と|わりと", "^|は|が|も|に|で|て|の"},
++    {"十分", "十分|充分|じゅうぶん", "", "に|な|で|だ|、|。|漢|す|$"},
++    {"所々", "所々|ところどころ"},
++    {"如何", "如何|いかが", "", "", "", "わ"},
++    {"兎に角", "兎に角|とにかく"},
++    {"我が", "我が|わが", "", "家|国|社|子|校|町|市|街|身|々"},
++    {"有り得る", "有り得|ありえ|あり得", "", "る|な|ま"},
++    // 名詞・形容詞・あいさつ。
++    {"私", "私|わたし", "", "", "",
++     "た|て|ま|そ|船|場|立|的|物|服|費|用|鉄|大|生|営|有|道|見|財"},
++    {"僕", "僕|ぼく|ボク", "", "", "公|下|家|老|忠|従", "じょ|しん|さつ|サー|シ|ス"},
++    {"俺", "俺|おれ|オレ", "^|は|が|も|に|と|の|で", "が|は|の|も|に|を|と|で|、|$"},
++    {"君", "君|きみ|キミ", "^|は|が|も|に|と|の|で", "が|は|の|も|に|を|と|で|、|$"},
++    {"貴方", "貴方|あなた"},
++    {"皆", "皆|みんな", "", "", "", "さ|様|既|勤|伝|目|無|々"},
++    {"皆さん", "皆さん|みなさん"},
++    {"皆様", "皆様|みなさま|皆さま"},
++    {"誰", "誰|だれ", "^|は|が|も|に|と|の", "が|に|も|で|か|の|と|を|、|$"},
++    {"奴", "奴|やつ|ヤツ", "^|の|な|い|る|た|う", "が|は|の|も|を|に|と|だ|ら|で|、|$"},
++    {"子供", "子供|子ども|こども"},
++    {"友達", "友達|友だち|ともだち"},
++    {"大人", "大人|おとな", "", "", "", "し|り"},
++    {"一つ", "一つ|ひとつ|1つ", "", "", "十", "き"},
++    {"二つ", "二つ|ふたつ|2つ", "", "", "十"},
++    {"三つ", "三つ|みっつ|3つ", "", "", "十", "葉|子|編|巴"},
++    {"一人", "一人|ひとり|1人", "", "", "十|百|千|万|数", "ご|言|よ|でに|じめ|前|称|当"},
++    {"二人", "二人|ふたり|2人", "", "", "十|百|千|万|数", "三|3|乗|組|称|前"},
++    {"ご飯", "ご飯|ごはん|御飯", "", "", "", "い|だん"},
++    {"お腹", "お腹|おなか|オナカ", "", "", "", "ま"},
++    {"お家", "お家|おうち"},
++    {"お陰", "お陰|おかげ|お蔭", "", "", "", "ん"},
++    {"お勧め", "お勧め|おすすめ|オススメ|お薦め|お奨め"},
++    {"お洒落", "お洒落|おしゃれ|オシャレ"},
++    {"駄目", "駄目|だめ|ダメ", "", "だ|で|な|に|か|よ|も|と|っ|じ|、|。|$", "ま|た|ん|な",
++     "でた|でと|よう"},
++    {"嫌", "嫌|いや|イヤ", "^|は|が|も|に|と|の", "だ|な|で|が", "", "がお|がう|が上|が応"},
++    {"綺麗", "綺麗|きれい|キレイ|奇麗"},
++    {"素敵", "素敵|すてき|ステキ"},
++    {"嬉しい", "嬉し|うれし"},
++    {"可愛い", "可愛|かわい", "", "い|く|かっ|かろ|けれ|が|ら|げ|さ"},
++    {"美味しい", "美味し|おいし", "", kAdjective},
++    {"面白い", "面白|おもしろ", "", "い|く|かっ|かろ|けれ|が|さ|そう"},
++    {"凄い", "凄|すご|スゴ", "", "い|く|かっ|かろ|けれ", "物|もの"},
++    {"やばい", "やば|ヤバ", "", "い|く|かっ|さ|そう|す|め"},
++    {"格好いい", "格好|かっこ|カッコ", "", "い|良|よ|悪|わる"},
++    {"辛い", "辛|つら", "", "い|く|かっ|かろ|けれ|さ|そう", "い|や|き|し|み|り|ち"},
++    {"酷い", "酷|ひど", "", "い|く|かっ|かろ|けれ|さ"},
++    {"素晴らしい", "素晴らし|すばらし"},
++    {"相応しい", "相応し|ふさわし"},
++    {"難しい", "難し|むずかし"},
++    {"懐かしい", "懐かし|なつかし"},
++    {"恥ずかしい", "恥ずかし|はずかし"},
++    {"有り難い", "有り難|ありがた|有難", "", "い|く|さ|み|かっ"},
++    {"勿体ない", "勿体|もったい", "", "な|ぶ"},
++    {"宜しい", "宜し|よろし", "", "い|け|か"},
++    {"宜しく", "宜しく|よろしく"},
++    {"有難う", "有難う|ありがとう|有り難う"},
++    {"申し訳", "申し訳|申しわけ|もうしわけ"},
++    {"仕方", "仕方|しかた", "", "な|が|の", "漢|は|の|う|た"},
++    {"ご存じ", "ご存じ|ご存知|ごぞんじ"},
++    {"挨拶", "挨拶|あいさつ"},
++    {"滑らか", "滑らか|なめらか"},
++    {"爽やか", "爽やか|さわやか"},
++    {"稀", "稀|まれ|希", "^|は|も|が|に", "に|な|で|だ"},
++    {"我々", "我々|われわれ"},
++    {"周り", "周り|まわり", "^|の|が|は", "に|の|は|を|が|も|か|、|$"},
++    {"怪我", "怪我|けが|ケガ", "^|の|を|は|な|た|お|に", "を|が|の|は|も|し|さ|で|人|、|$"},
++    // 「知っているくせに」は別の言葉。
++    {"癖", "癖|くせ|クセ", "^|の|な|い|る|た|が", "が|は|の|も|を|にな|で|と|、|$"},
++    {"漫画", "漫画|まんが|マンガ"},
++    {"眼鏡", "眼鏡|めがね|メガネ"},
++    {"猫", "猫|ねこ|ネコ", kAlone, kParticle},
++    {"犬", "犬|いぬ|イヌ", kAlone, kParticle},
++    {"車", "車|くるま|クルマ", kAlone, kParticle},
++    // 「考えたからだ」は別の言葉。
++    {"体", "体|からだ|カラダ|身体", "^|の|は|が|を|に|で|と|も|お", kParticle},
++    {"餌", "餌|えさ|エサ", kAlone, kParticle},
++    {"喉", "喉|のど|ノド", kAlone, "が|は|の|も|を|に|で|と|、|$"},
++    {"味噌", "味噌|みそ|ミソ", "", "を|の|汁|煮|味|カ|が|で|と|、|$"},
++    {"卵", "卵|たまご|タマゴ", "", "", "", "っち"},
++    // 「多いですし」は別の言葉。
++    {"寿司", "寿司|すし|鮨|スシ", "お|^|の|は|が|を|に|と|も|漢|転", kParticle},
++    {"林檎", "林檎|りんご|リンゴ"},
++    {"葡萄", "葡萄|ぶどう|ブドウ"},
++    {"大蒜", "大蒜|にんにく|ニンニク"},
++    {"人参", "人参|にんじん|ニンジン"},
++    {"海老", "海老|えび|エビ", kAlone, "が|は|の|も|を|に|で|と|フ|チ|、|$"},
++    {"ごみ", "ごみ|ゴミ", kAlone, "が|は|の|も|を|に|で|と|箱|袋|出|捨|拾|、|$"},
++    {"煙草", "煙草|たばこ|タバコ"},
++    {"珈琲", "珈琲|コーヒー"},
++    {"旨み", "旨み|うまみ|旨味|うま味"},
++    {"切っ掛け", "切っ掛け|きっかけ|キッカケ|切っかけ"},
++    {"障害者", "障害|障がい|障碍", "", "者|児"},
++    {"在り方", "在り方|あり方|ありかた"},
++    {"すっきり", "すっきり|スッキリ"},
++    {"ぴったり", "ぴったり|ピッタリ"},
++    {"びっくり", "びっくり|ビックリ"},
++    {"わくわく", "わくわく|ワクワク"},
++    {"どきどき", "どきどき|ドキドキ"},
++    {"はっきり", "はっきり|ハッキリ"},
++    {"ほっと", "ほっと|ホッと", "", "し|す|で|、|$"},
++    {"今一", "今一|いまいち|イマイチ|今いち", "", "", "", "度|ど|番|歩"},
++    // 送り仮名。
++    // 送り仮名を省く言葉。「申込みをする」「申し込む」のように、名詞と動詞で書き分ける人が多いので、別の組にする。
++    {"申し込み", "申し込み|申込み|申込", "", kNoun},
++    {"申し込む", "申し込|申込", "", kMu},
++    {"取り組み", "取り組み|取組み|取組", "", kNoun},
++    {"取り組む", "取り組|取組", "", kMu},
++    {"問い合わせ", "問い合わせ|問合せ|問合わせ|問い合せ", "", kNounAny},
++    {"問い合わせる", "問い合わせ|問合せ|問合わせ|問い合せ", "", kIchidan},
++    {"打ち合わせ", "打ち合わせ|打合せ|打合わせ|打ち合せ", "", kNounAny},
++    {"打ち合わせる", "打ち合わせ|打合せ|打合わせ|打ち合せ", "", kIchidan},
++    {"待ち合わせ", "待ち合わせ|待合せ|待合わせ|待ち合せ", "", kNounAny},
++    {"待ち合わせる", "待ち合わせ|待合せ|待合わせ|待ち合せ", "", kIchidan},
++    {"組み合わせ", "組み合わせ|組合せ|組合わせ|組み合せ", "", kNounAny},
++    {"組み合わせる", "組み合わせ|組合せ|組合わせ|組み合せ", "", kIchidan},
++    {"見積もり", "見積もり|見積り|見積", "", kNoun, "", "もら|もる|もっ|もれ|もろ"},
++    {"見積もる", "見積も|見積", "", kRu},
++    {"売り上げ", "売り上げ|売上げ|売上", "", kNoun},
++    {"支払い", "支払い|支払", "", "を|が|は|に|の|も|で|と|へ|や|から|まで|など|、|。|済|方|カ|$", "", "って|った"},
++    {"手続き", "手続き|手続", "", kNoun},
++    {"入り口", "入り口|入口"},
++    {"やり取り", "やり取り|やりとり|遣り取り"},
++    {"取り扱い", "取り扱い|取扱い|取扱", "", kNoun},
++    {"取り扱う", "取り扱|取扱", "", "う|っ|わ|え|お|いま"},
++    {"取り付け", "取り付け|取付け|取付", "", kNoun},
++    {"取り付ける", "取り付け|取付け", "", kIchidan},
++    {"買い取り", "買い取り|買取り|買取", "", "を|が|は|に|の|も|で|と|へ|や|から|まで|など|、|。|する|して|した|しま|価|金|専|業|店|カ|$"},
++    {"買い取る", "買い取|買取", "", kRu},
++    {"受け取り", "受け取り|受取り|受取", "", kNoun},
++    {"受け取る", "受け取|受取", "", kRu},
++    {"受け入れ", "受け入れ|受入れ|受入", "", kNoun},
++    {"受け入れる", "受け入れ|受入れ", "", kIchidan},
++    {"振り込み", "振り込み|振込み|振込", "", kNoun},
++    {"振り込む", "振り込|振込", "", kMu},
++    {"振り替え", "振り替え|振替え|振替", "", kNoun},
++    {"振り替える", "振り替え|振替え", "", kIchidan},
++    {"切り替え", "切り替え|切替え|切替", "", kNoun},
++    {"切り替える", "切り替え|切替え", "", kIchidan},
++    {"乗り換え", "乗り換え|乗換え|乗換", "", kNoun},
++    {"乗り換える", "乗り換え|乗換え", "", kIchidan},
++    {"締め切り", "締め切り|締切り|締切|〆切", "", kNoun},
++    {"割り当て", "割り当て|割当て|割当", "", kNoun},
++    {"割り当てる", "割り当て|割当て", "", kIchidan},
++    {"書き込み", "書き込み|書込み|書込", "", kNoun},
++    {"書き込む", "書き込|書込", "", kMu},
++    {"読み込み", "読み込み|読込み|読込", "", kNoun},
++    {"読み込む", "読み込|読込", "", kMu},
++    {"申し立て", "申し立て|申立て|申立", "", kNoun},
++    {"申し立てる", "申し立て|申立て", "", kIchidan},
++    {"引っ越し", "引っ越し|引越し|引越", "", "を|が|は|に|の|も|で|と|へ|や|から|まで|など|、|。|業|屋|先|カ|する|$"},
++    {"引っ越す", "引っ越|引越", "", kSu},
++    {"取り消し", "取り消し|取消し|取消", "", kNounSu},
++    {"取り消す", "取り消|取消", "", kSu},
++    {"受け渡し", "受け渡し|受渡し|受渡", "", kNounSu},
++    {"貸し出し", "貸し出し|貸出し|貸出", "", kNounSu},
++    {"貸し出す", "貸し出|貸出", "", kSu},
++    {"払い戻し", "払い戻し|払戻し|払戻", "", kNounSu},
++    {"払い戻す", "払い戻|払戻", "", kSu},
++    {"引き渡し", "引き渡し|引渡し|引渡", "", kNounSu},
++    {"引き渡す", "引き渡|引渡", "", kSu},
++    {"繰り返す", "繰り返|繰返|くり返", "", "す|さ|し|せ|そ", "っ"},
++};
++
++// 「漢」「カ」「数」は、その種類の字 1 文字を表す。
++bool IsKind(absl::string_view kind, absl::string_view one) {
++  if (one.empty()) return false;
++  if (kind == "漢") return Util::IsScriptType(one, Util::KANJI);
++  if (kind == "カ") return Util::IsScriptType(one, Util::KATAKANA);
++  if (kind == "数") return Util::IsScriptType(one, Util::NUMBER);
++  return false;
++}
++
++// left で終わる文のすぐ後ろに来てよいか。
++bool FollowsAnyOf(absl::string_view left, absl::string_view list) {
++  const size_t n = Util::CharsLen(left);
++  const absl::string_view last =
++      n > 0 ? Util::Utf8SubString(left, n - 1, 1) : absl::string_view();
++  for (const absl::string_view x : absl::StrSplit(list, '|')) {
++    if (x == "^") {
++      constexpr absl::string_view kBreaks = "、。！？!?「『（(\n 　";
++      if (last.empty() || absl::StrContains(kBreaks, last)) return true;
++    } else if (x == "移") {
++      if (FollowsAnyOf(left, kMoving)) return true;
++    } else if (IsKind(x, last) || absl::EndsWith(left, x)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// right で始まる文のすぐ前に来てよいか。
++bool PrecedesAnyOf(absl::string_view right, absl::string_view list) {
++  const absl::string_view first = right.empty() ? right : Util::Utf8SubString(right, 0, 1);
++  for (const absl::string_view x : absl::StrSplit(list, '|')) {
++    if (x == "$" ? right.empty() : IsKind(x, first) || absl::StartsWith(right, x)) return true;
++  }
++  return false;
++}
++
++std::vector<absl::string_view> Forms(const NotationStyle& style) {
++  return absl::StrSplit(style.forms, '|');
++}
++
++// 同じ名前の最初の行の書き方。覚えた好みは、この行の字で記録する。
++std::vector<absl::string_view> NamedForms(absl::string_view name) {
++  for (const NotationStyle& style : kStyles) {
++    if (style.name == name) return Forms(style);
++  }
++  return {};
++}
++
++// text の中の style の言葉を、index 番目の書き方にする。
++std::string Rewrite(const NotationStyle& style, size_t index, absl::string_view left,
++                    absl::string_view text) {
++  const std::vector<absl::string_view> forms = Forms(style);
++  if (index >= forms.size()) return std::string(text);
++  std::string out;
++  for (size_t at = 0; at < text.size();) {
++    // ここにある書き方のうち、いちばん長いもの(「申込み」を「申込」と見ない)。
++    absl::string_view here;
++    for (const absl::string_view form : forms) {
++      if (form.size() > here.size() && absl::StartsWith(text.substr(at), form)) here = form;
++    }
++    if (here.empty()) {
++      const size_t one = strings::OneCharLen(text.begin() + at);
++      absl::StrAppend(&out, text.substr(at, one));
++      at += one;
++      continue;
++    }
++    const std::string before = absl::StrCat(left, text.substr(0, at));
++    const absl::string_view after = text.substr(at + here.size());
++    const bool fits = (style.before.empty() || FollowsAnyOf(before, style.before)) &&
++                      (style.after.empty() || PrecedesAnyOf(after, style.after)) &&
++                      (style.not_before.empty() || !FollowsAnyOf(before, style.not_before)) &&
++                      (style.not_after.empty() || !PrecedesAnyOf(after, style.not_after));
++    absl::StrAppend(&out, fits ? forms[index] : here);
++    at += here.size();
++  }
++  return out;
++}
++
++}  // namespace
++
++absl::Span<const NotationStyle> NotationStyles() { return kStyles; }
++
++std::string RewriteNotation(const NotationStyle& style, absl::string_view form,
++                            absl::string_view left, absl::string_view text) {
++  const std::vector<absl::string_view> forms = NamedForms(style.name);
++  for (size_t i = 0; i < forms.size(); ++i) {
++    if (forms[i] == form) return Rewrite(style, i, left, text);
++  }
++  return std::string(text);
++}
++
++const NotationStyle* FindNotationChoice(absl::string_view left, absl::string_view offered,
++                                        absl::string_view chosen, std::string* form) {
++  if (offered == chosen) return nullptr;
++  for (const NotationStyle& style : kStyles) {
++    const size_t count = Forms(style).size();
++    for (size_t i = 0; i < count; ++i) {
++      if (Rewrite(style, i, left, offered) != chosen) continue;
++      const std::vector<absl::string_view> forms = NamedForms(style.name);
++      if (i >= forms.size()) continue;
++      *form = std::string(forms[i]);
++      return &style;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace kotori
++}  // namespace mozc
+diff --git a/src/rewriter/kotori_notation_style.h b/src/rewriter/kotori_notation_style.h
+new file mode 100644
+index 000000000..9d50d8be3
+--- /dev/null
++++ b/src/rewriter/kotori_notation_style.h
+@@ -0,0 +1,45 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 書き方の好み(docs/adr/0100)。「お茶を頂く/いただく」「申し込み/申込み/申込」のように、どれでもよい書き方の
++// 組。利用者が選んだ書き方を覚えて、手がかりの語がないほかの文でも同じ書き方を先に出すために使う。
++
++#ifndef MOZC_REWRITER_KOTORI_NOTATION_STYLE_H_
++#define MOZC_REWRITER_KOTORI_NOTATION_STYLE_H_
++
++#include <string>
++
++#include "absl/strings/string_view.h"
++#include "absl/types/span.h"
++
++namespace mozc {
++namespace kotori {
++
++// 表の 1 行。同じ字でも役目が違えば別の組にする(「お茶を頂く」と「確認していただく」)。活用で字が変わる言葉
++// (来る・来た・来て)は、同じ名前の行を続けて置く。
++struct NotationStyle {
++  absl::string_view name;  // 組の名前。記録に残すので、変えると覚えた好みが切れる
++  // 書き方(「|」区切り。「頂|いただ|戴」)。同じ名前の行では、同じ順に並べる。
++  absl::string_view forms;
++  // すぐ前・すぐ後ろに来てよいもの(「|」区切り)。空なら何でもよい。「漢」「カ」「数」はその種類の字 1 つ、「移」は移動の
++  // 言葉(「歩いて」など)、「^」は文の初めと区切りの記号の後ろ、「$」は文節の終わり。
++  absl::string_view before;
++  absl::string_view after;
++  // これが来たら別の言葉(「飛んで|きた」の「でき」、「いく|つ」)。
++  absl::string_view not_before;
++  absl::string_view not_after;
++};
++
++absl::Span<const NotationStyle> NotationStyles();
++
++// text の中の組の言葉を、書き方 form(同じ名前の最初の行の forms の 1 つ)にそろえる。left は text のすぐ前の文。
++std::string RewriteNotation(const NotationStyle& style, absl::string_view form,
++                            absl::string_view left, absl::string_view text);
++
++// offered(AI の書き方)と chosen(利用者が選んだ書き方)の違いが、1 つの組の書き方だけなら、その組を返し、選んだ
++// 書き方(RewriteNotation の form)を form に入れる。なければ nullptr。
++const NotationStyle* FindNotationChoice(absl::string_view left, absl::string_view offered,
++                                        absl::string_view chosen, std::string* form);
++
++}  // namespace kotori
++}  // namespace mozc
++
++#endif  // MOZC_REWRITER_KOTORI_NOTATION_STYLE_H_
+diff --git a/src/rewriter/kotori_notation_style_test.cc b/src/rewriter/kotori_notation_style_test.cc
+new file mode 100644
+index 000000000..9840559f7
+--- /dev/null
++++ b/src/rewriter/kotori_notation_style_test.cc
+@@ -0,0 +1,182 @@
++// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 書き方の好み(docs/adr/0100)の表。
++
++#include "rewriter/kotori_notation_style.h"
++
++#include <cstddef>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "absl/strings/match.h"
++#include "absl/strings/str_cat.h"
++#include "absl/strings/str_split.h"
++#include "absl/strings/string_view.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace kotori {
++namespace {
++
++// 利用者が offered の代わりに chosen を選んだときに覚える、組の名前と書き方。
++std::string Choice(absl::string_view left, absl::string_view offered, absl::string_view chosen) {
++  std::string form;
++  const NotationStyle* style = FindNotationChoice(left, offered, chosen, &form);
++  return style == nullptr ? "" : absl::StrCat(style->name, "=", form);
++}
++
++// 組 name の書き方 form を、text に当てはめる(同じ名前の行をすべて)。
++std::string Apply(absl::string_view name, absl::string_view form, absl::string_view left,
++                  absl::string_view text) {
++  std::string out(text);
++  for (const NotationStyle& style : NotationStyles()) {
++    if (style.name == name) out = RewriteNotation(style, form, left, out);
++  }
++  return out;
++}
++
++// 表のすべての組を、index 番目の書き方にそろえる(その書き方がない組はそのまま)。
++std::string ApplyAll(size_t index, absl::string_view text) {
++  std::string out(text), name, form;
++  for (const NotationStyle& style : NotationStyles()) {
++    if (style.name != name) {
++      name = std::string(style.name);
++      const std::vector<std::string> forms = absl::StrSplit(style.forms, '|');
++      form = index < forms.size() ? forms[index] : "";
++    }
++    if (!form.empty()) out = RewriteNotation(style, form, "", out);
++  }
++  return out;
++}
++
++TEST(NotationStyleTest, RowsAreWellFormed) {
++  std::set<std::string> seen;
++  std::string name;
++  size_t count = 0;
++  for (const NotationStyle& style : NotationStyles()) {
++    ASSERT_FALSE(style.name.empty());
++    // 学習のファイルの区切りの字を、記録に残る名前と書き方に入れない。
++    EXPECT_FALSE(absl::StrContains(style.name, "\t")) << style.name;
++    EXPECT_FALSE(absl::StrContains(style.forms, "\t")) << style.name;
++    const std::vector<std::string> forms = absl::StrSplit(style.forms, '|');
++    EXPECT_GE(forms.size(), 2) << style.name;
++    EXPECT_FALSE(absl::StrContains(absl::StrCat("|", style.forms, "|"), "||")) << style.name;
++    if (style.name != name) {
++      // 同じ名前の行は続けて置く。
++      EXPECT_TRUE(seen.insert(std::string(style.name)).second) << style.name;
++      name = std::string(style.name);
++      count = forms.size();
++      EXPECT_EQ(std::set<std::string>(forms.begin(), forms.end()).size(), forms.size())
++          << style.name;
++    }
++    EXPECT_LE(forms.size(), count) << style.name;
++  }
++}
++
++// 役目が違えば、別の組として覚える(#396 の「お茶を頂く」と「ご確認いただく」)。
++TEST(NotationStyleTest, TellsTheRoleOfTheWord) {
++  EXPECT_EQ(Choice("", "お茶をいただく", "お茶を頂く"), "物を頂く=頂");
++  EXPECT_EQ(Choice("お茶を", "いただきます", "頂きます"), "物を頂く=頂");
++  EXPECT_EQ(Choice("", "ご確認頂く", "ご確認いただく"), "ご〜頂く=いただ");
++  EXPECT_EQ(Choice("", "教えていただく", "教えて頂く"), "〜て頂く=頂");
++  EXPECT_EQ(Choice("駅まで", "歩いていく", "歩いて行く"), "移動して行く=行");
++  EXPECT_EQ(Choice("", "少しずつ慣れて行く", "少しずつ慣れていく"), "〜て行く=い");
++  EXPECT_EQ(Choice("", "お水を一つください", "お水を一つ下さい"), "物を下さい=下さ");
++  EXPECT_EQ(Choice("", "資料を確認して下さい", "資料を確認してください"), "〜て下さい=くださ");
++  // 活用で字が変わっても、記録する書き方は 1 つ。
++  EXPECT_EQ(Choice("", "家へ帰ってきた", "家へ帰って来た"), "移動して来る=来る");
++  EXPECT_EQ(Choice("", "人が増えて来た", "人が増えてきた"), "〜て来る=くる");
++}
++
++// 3 つ以上ある書き方も、選んだ形をそのまま覚える。
++TEST(NotationStyleTest, KnowsMoreThanTwoForms) {
++  EXPECT_EQ(Choice("", "おすすめの店", "オススメの店"), "お勧め=オススメ");
++  EXPECT_EQ(Choice("", "オススメの店", "お勧めの店"), "お勧め=お勧め");
++  EXPECT_EQ(Choice("", "だめだ", "ダメだ"), "駄目=ダメ");
++  EXPECT_EQ(Choice("", "申し込みは明日まで", "申込は明日まで"), "申し込み=申込");
++  EXPECT_EQ(Choice("", "申し込みは明日まで", "申込みは明日まで"), "申し込み=申込み");
++  EXPECT_EQ(Choice("", "3か月", "3ヶ月"), "〜か月=ヶ月");
++  EXPECT_EQ(Apply("お勧め", "オススメ", "", "お薦めのお店はおすすめの順に"),
++            "オススメのお店はオススメの順に");
++  EXPECT_EQ(Apply("〜か月", "ヶ月", "", "3か月で5カ国と2か所"), "3ヶ月で5ヶ国と2ヶ所");
++}
++
++// 送り仮名は、名詞と動詞で書き分ける人が多い(「申込みをする」「申し込む」)ので、混ぜない。
++TEST(NotationStyleTest, KeepsNounsAndVerbsApart) {
++  EXPECT_EQ(Choice("", "大会に申し込んだ", "大会に申込んだ"), "申し込む=申込");
++  EXPECT_EQ(Apply("申し込み", "申込", "", "申し込みは済んだので、もう申し込まない"),
++            "申込は済んだので、もう申し込まない");
++  EXPECT_EQ(Apply("取り消し", "取消", "", "予約の取り消しは、前日までに取り消してください"),
++            "予約の取消は、前日までに取り消してください");
++  EXPECT_EQ(Apply("取り消す", "取消", "", "取り消しの連絡をして取り消した"),
++            "取り消しの連絡をして取消した");
++  EXPECT_EQ(Apply("問い合わせ", "問合せ", "", "お問い合わせ先に問い合わせた"),
++            "お問合せ先に問い合わせた");
++}
++
++// 書き方の違いではない選び直しは、組にならない。
++TEST(NotationStyleTest, IgnoresOtherChoices) {
++  EXPECT_EQ(Choice("", "箸で食べる", "橋で食べる"), "");
++  EXPECT_EQ(Choice("", "お茶をいただく", "お茶をいただく"), "");
++  EXPECT_EQ(Choice("", "すべての人", "全てのひと"), "");
++  // 使い分けのある字は、好みとして広げない。
++  EXPECT_EQ(Choice("", "意味が分かる", "意味が解る"), "");
++  EXPECT_EQ(Choice("", "あなたへ", "貴女へ"), "");
++  EXPECT_EQ(Choice("", "卵を焼く", "玉子を焼く"), "");
++}
++
++TEST(NotationStyleTest, AppliesToOtherSentences) {
++  EXPECT_EQ(Apply("物を頂く", "頂", "", "優勝カップをいただいた"), "優勝カップを頂いた");
++  EXPECT_EQ(Apply("物を頂く", "頂", "", "ご確認いただく"), "ご確認いただく");
++  EXPECT_EQ(Apply("移動して行く", "行", "荷物を", "置いていく"), "置いて行く");
++  EXPECT_EQ(Apply("移動して行く", "行", "", "これから進めていく"), "これから進めていく");
++  EXPECT_EQ(Apply("〜する事", "事", "", "食べることが好きなこと"), "食べる事が好きな事");
++  EXPECT_EQ(Apply("〜する事", "こと", "", "仕事をする事"), "仕事をすること");
++  EXPECT_EQ(Apply("物が良い", "良", "", "気持ちよい朝"), "気持ちよい朝");
++  EXPECT_EQ(Apply("全て", "すべて", "", "全ての人が全て"), "すべての人がすべて");
++  // 表にない書き方(前の版の記録など)では何もしない。
++  EXPECT_EQ(Apply("全て", "総て", "", "全ての人"), "全ての人");
++}
++
++// 続きの読みがたまたま同じ、別の言葉には当てはめない。人が書いた文で見つけたもの。
++TEST(NotationStyleTest, LeavesOtherWordsAlone) {
++  for (const absl::string_view text : {
++           "急がない", "手をつながない", "騒がなかった",              // 助詞の「が」ではない
++           "続けてやっていくつもり", "いろんな子がいくつか",          // 「行くつ」「幾つもり」
++           "参加したがっている", "もう始まったくらい",                // 「従って」「全く」
++           "どこへいったんだ", "気がついていました",                  // 「一旦」「行ました」
++           "空を飛んできた", "ここまできた",                          // 「出来た」
++           "この高さまでは", "思わずかけ寄る",                        // 「様」「僅か」
++           "またはじめる", "およびでない", "ひとつきかかる",          // 「又は」「及び」「一つ」
++           "ひとりごとを言う", "あいつらいいな", "においしかしない",  // 「一人」「辛い」「美味しい」
++           "かわいそうに", "だいぶつを見る",                          // 「可愛い」「大分」
++           "してくれる", "飛んでくれた",                              // 「来れ」
++           "機会がたくさん", "それがたいへんで",                      // 「〜し難い」
++           "雲ひとつない", "読む時間がなくなるほど",                  // 「繋い」「成程」
++           "おとなりの家", "まわりとなり", "いやがおうでも",          // 「大人」「割と」「嫌」
++           "知らないくせに", "のどかな町", "そう考えたからだ",        // 「癖」「喉」「体」
++           "人も多いですし", "ひっくり返した", "かつおぶし",          // 「寿司」「繰り返」「且つ」
++           "まだまだ", "ごもっとも、と言う",                          // 「未だ」「最も」
++       }) {
++    const std::string kanji = ApplyAll(0, text);
++    for (const absl::string_view bad :
++         {"急が無", "つなが無", "騒が無", "行くつ", "幾つもり", "従って",   "全くらい", "一旦だ",
++          "行ま",   "出来",     "高様",   "僅か",   "又は",     "及び",     "一つき",   "一人ごと",
++          "辛い",   "美味し",   "可愛",   "大分",   "来れ",     "難",       "繋い",     "成程",
++          "大人",   "割と",     "嫌",     "癖",     "喉",       "体だ",     "寿司",     "っ繰",
++          "且つ",   "未だ未",   "最も、"}) {
++      EXPECT_FALSE(absl::StrContains(kanji, bad)) << text << " → " << kanji;
++    }
++  }
++  for (const absl::string_view text :
++       {"仕事", "出来事", "荷物の配達", "変更に", "ある程度", "平等の", "仕様の", "10分から",
++        "同様に当たり前の", "罠を仕掛ける"}) {
++    EXPECT_EQ(ApplyAll(1, text), text);
++  }
++  EXPECT_EQ(Apply("今一", "いまいち", "", "今一度"), "今一度");
++  EXPECT_EQ(Apply("見積もり", "見積り", "", "多く見積もられた"), "多く見積もられた");
++}
++
++}  // namespace
++}  // namespace kotori
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_notation_table.inc b/src/rewriter/kotori_notation_table.inc
 new file mode 100644
@@ -40836,10 +41791,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..4c1cd83df
+index 000000000..6eaf7dac3
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6421 @@
+@@ -0,0 +1,6491 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -40898,6 +41853,7 @@ index 000000000..4c1cd83df
 +#include "rewriter/asteria_engine.h"
 +#include "rewriter/asteria_engine_client.h"
 +#include "rewriter/kotori_model_catalog.h"
++#include "rewriter/kotori_notation_style.h"
 +#include "rewriter/kotori_romaji_english.h"
 +#include "rewriter/kotori_light_lattice.h"
 +#include "rewriter/kotori_typo_model.h"
@@ -41898,6 +42854,43 @@ index 000000000..4c1cd83df
 +    }
 +  }
 +  return false;
++}
++
++// Asteria: 覚えた書き方の好み styles を、エンジンの文 choice の文節ごとに当てはめる(docs/adr/0100)。変えたら true。
++// 読みの合わない書き換え(「10 分から」の「分か」など)は、その文節だけやめる。
++bool ApplyNotationStyles(const std::vector<kotori::ContextHistory::Style>& styles,
++                         absl::string_view context, absl::string_view reading,
++                         const dictionary::DictionaryInterface& dictionary,
++                         const dictionary::SingleKanjiDictionary* single_kanji,
++                         AsteriaEngineClient::Choice* choice) {
++  // 覚えた組の行と、その書き方。
++  std::vector<std::pair<const kotori::NotationStyle*, absl::string_view>> rows;
++  if (!styles.empty()) {
++    for (const kotori::NotationStyle& row : kotori::NotationStyles()) {
++      for (const kotori::ContextHistory::Style& style : styles) {
++        if (style.name == row.name) rows.push_back({&row, style.form});
++      }
++    }
++  }
++  if (rows.empty()) return false;
++  bool changed = false;
++  std::string left(context);
++  size_t at = 0;
++  for (AsteriaEngineClient::Segment& seg : choice->segments) {
++    const absl::string_view yomi = Util::Utf8SubString(reading, at, seg.reading_chars);
++    at += seg.reading_chars;
++    for (const auto& [row, form] : rows) {
++      std::string v = kotori::RewriteNotation(*row, form, left, seg.surface);
++      if (v == seg.surface || !MatchesReading(dictionary, single_kanji, v, yomi)) continue;
++      seg.surface = std::move(v);
++      changed = true;
++    }
++    left += seg.surface;
++  }
++  if (!changed) return false;
++  choice->surface.clear();
++  for (const AsteriaEngineClient::Segment& seg : choice->segments) choice->surface += seg.surface;
++  return true;
 +}
 +
 +// 生成した文を、表記と読みの対応(MatchesReading の units)で文節に分ける(docs/adr/0027)。
@@ -43641,14 +44634,33 @@ index 000000000..4c1cd83df
 +  offset = 0;
 +  size_t index = 0;
 +  bool hiragana_commit = false;
++  std::string left = context;  // この文節の前までの、確定した文
 +  for (const Segment& seg : segments.conversion_segments()) {
 +    const size_t at = offset;
 +    const std::string& value = committed[index];
++    const std::string before = left;
++    left += value;
 +    offset += seg.key().size();
 +    ++index;
 +    const auto it = ai_at.find(at);
 +    if (it == ai_at.end() || best.keys[it->second] != seg.key() || value.empty() ||
 +        value == best.values[it->second]) continue;
++    // Asteria: 利用者がこの文節で選んだのが、書き方だけの違い(「いただく」→「頂く」)なら、好みとして数える
++    // (docs/adr/0100)。
++    if (seg.candidate(0).attributes & converter::Attribute::RERANKED) {
++      std::string form;
++      const kotori::NotationStyle* style =
++          kotori::FindNotationChoice(before, best.values[it->second], value, &form);
++      if (style != nullptr) {
++        if (debug) {
++          std::fprintf(stderr, "[context_history] style %s %s<-%s\n", std::string(style->name).c_str(),
++                       value.c_str(), best.values[it->second].c_str());
++        }
++        context_history_->LearnStyle(style->name, form, now);
++        last_learned_.push_back(
++            {kotori::ContextHistory::kStyleReading, std::string(style->name), std::move(form)});
++      }
++    }
 +    // ひらがなのまま確定した文節(F6 など)があれば、文そのものも覚えない(次から同じ文がひらがなになる)。
 +    if (Util::IsScriptType(value, Util::HIRAGANA) &&
 +        Util::ContainsScriptType(best.values[it->second], Util::KANJI)) {
@@ -44903,6 +45915,19 @@ index 000000000..4c1cd83df
 +  // (EngineConverter::Convert)。
 +  if (background && (ai == ASTERIA_ENGINE_AI_NO_SCORER || ai == ASTERIA_ENGINE_AI_FAILED)) {
 +    return std::optional<ResizeSegmentsRequest>(std::nullopt);
++  }
++  // Asteria: 利用者が続けて選んだ書き方(「お茶を頂く」「すべて」など)を、1 番目の文にも当てはめる(docs/adr/0100)。
++  // 元の文は 2 番目に残す。下の文脈つきの学習は、もっと具体的な選択なので、この後に見る。
++  if (context_history_ != nullptr && dictionary_ != nullptr && LearnsContext(request)) {
++    AsteriaEngineClient::Choice styled = choices->front();
++    if (ApplyNotationStyles(context_history_->Styles(), context, reading, *dictionary_, single_kanji_,
++                            &styled)) {
++      if (debug) {
++        std::fprintf(stderr, "[context_history] style %s -> %s\n", choices->front().surface.c_str(),
++                     styled.surface.c_str());
++      }
++      choices->insert(choices->begin(), std::move(styled));
++    }
 +  }
 +  // Asteria: 利用者の文脈つきの学習(docs/adr/0075)をエンジンの結果にも効かせる。エンジンは利用者の学習の
 +  // ファイルを持たず(同梱の手がかりだけ)、C++ の経路の学習の点はエンジンを使うときに通らなかったので、
