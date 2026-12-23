@@ -90,19 +90,27 @@ pub fn rank_surfaces_scored(
 /// 別の語に変えるとき(金麦・綾鷹のように直すものと、票決・宝生流のように壊すもの)は差では分けられないので、
 /// ほぼ同点(0.3 未満)のときだけ辞書の 1 番目を残す。よろしく → 宜しく(差 0.12)を止め、
 /// サムライジャパン → 侍ジャパン(差 0.5)は通す。1.0 にすると侍ジャパンが戻って悪くなった(2026-12-09)。
-/// 送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。
+/// 送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。ただし短い読み(語だけの入力)に限る。
+/// 文章では反対に AI の方が正しい(お話します → お話しします、個人情報の取扱 → 取り扱い)。開発用の 4,000 問ほどで、
+/// 語は辞書が正しいもの 4・AI 0、文章は辞書 2・AI 12 だった(docs/verification/notation-in-sentences-20261223.md)。
 /// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN` で変えられる(0 で歯止めなし。比べるため)。
 pub const DEFAULT_KEEP_MARGIN: f32 = 0.3;
 pub const DEFAULT_KEEP_NOTATION_MARGIN: f32 = 8.0;
+/// 文章(読みが [`SENTENCE_READING`] 字以上)で、送り仮名だけ違うときの差。
+pub const DEFAULT_KEEP_NOTATION_MARGIN_SENTENCE: f32 = 1.0;
+/// 読みがこの字数以上なら、語だけの入力ではなく文章とみなす。
+pub const SENTENCE_READING: usize = 10;
 
-/// 今の歯止めの差(別の語のとき、書き方だけ違うとき)。
-pub(crate) fn keep_margins() -> (f32, f32) {
+/// 今の歯止めの差(別の語のとき、書き方だけ違うとき)。`reading_len` は読みの字数。
+pub(crate) fn keep_margins(reading_len: usize) -> (f32, f32) {
+    let notation = if reading_len < SENTENCE_READING {
+        DEFAULT_KEEP_NOTATION_MARGIN
+    } else {
+        DEFAULT_KEEP_NOTATION_MARGIN_SENTENCE
+    };
     (
         knobs::margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
-        knobs::margin(
-            "ASTERIA_ENGINE_KEEP_NOTATION_MARGIN",
-            DEFAULT_KEEP_NOTATION_MARGIN,
-        ),
+        knobs::margin("ASTERIA_ENGINE_KEEP_NOTATION_MARGIN", notation),
     )
 }
 

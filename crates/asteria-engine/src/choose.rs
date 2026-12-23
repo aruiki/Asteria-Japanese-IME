@@ -460,7 +460,8 @@ fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> Ra
             .map(|p| scores[0] - scores[p]);
         (ranked.first().map(|c| c.0.clone()).unwrap_or_default(), gap)
     });
-    let kept = rank::keep_incumbent(&mut ranked, &mut scores, &incumbent, rank::keep_margins());
+    let margins = rank::keep_margins(input.len);
+    let kept = rank::keep_incumbent(&mut ranked, &mut scores, &incumbent, margins);
     if !kept {
         rank::incumbent_second(&mut ranked, &mut scores, &incumbent);
     }
