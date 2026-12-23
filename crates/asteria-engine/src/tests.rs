@@ -543,22 +543,58 @@ fn repeated_reading_is_reviewed_place_by_place() {
     // 「書き」の頭の字「書」は試さない。
     assert!(!words[0].1.contains(&"書".to_owned()));
     assert!(words[0].1.contains(&"花器".to_owned()));
-    // 1 か所ずつ直すと点が上がる(1 回目は 1 か所目、2 回目は 3 か所目)。
+    // 場所ごとに、ほかの場所の同じ語にかからない所だけで比べる。全体を見せると、AI は同じ語を続ける文を選ぶ(#371)。
+    let review = |scorer: &mut TableScorer| {
+        crate::review::review_repeated(
+            &d,
+            scorer,
+            "アマイカキトウミノカキトハナヲイケタカキヲ",
+            "甘い牡蠣と海の牡蠣と花を生けた牡蠣を",
+            "",
+            "",
+            &no_cancel(),
+        )
+    };
     let mut scorer = TableScorer(&[
-        ("柿牡蠣牡蠣", 3.0),
-        ("牡蠣牡蠣花器", 2.0),
-        ("柿牡蠣花器", 6.0),
+        ("甘い柿と海の", 3.0),
+        ("と海の牡蠣と花を生けた", 1.0),
+        ("と花を生けた花器を", 5.0),
+        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 2.0),
     ]);
-    let got = crate::review::review_repeated(
-        &d,
-        &mut scorer,
-        "カキカキカキ",
-        "牡蠣牡蠣牡蠣",
-        "",
-        "",
-        &no_cancel(),
+    assert_eq!(
+        review(&mut scorer).as_deref(),
+        Some("甘い柿と海の牡蠣と花を生けた花器を")
     );
-    assert_eq!(got.as_deref(), Some("柿牡蠣花器"));
+    // 文全体で見て大きく不自然になる入れ替えはしない。
+    let mut scorer = TableScorer(&[
+        ("甘い柿と海の", 3.0),
+        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 9.0),
+    ]);
+    assert_eq!(review(&mut scorer), None);
+}
+
+#[test]
+fn repeated_word_is_compared_with_words_sharing_a_part_of_speech() {
+    const SURNAME: u16 = 1923;
+    let mut b = DictBuilder::new();
+    for (s, lid, cost) in [
+        ("席", 3, 1000), // 助数詞(一番安い)
+        ("席", 1, 1200),
+        ("咳", 1, 1900),
+        ("隻", 3, 1100),
+        ("籍", 1, 1300),
+        ("関", SURNAME, 1000),
+        ("石", 2, 1100),
+    ] {
+        b.add("セキ", s, lid, lid, cost, 0).unwrap();
+    }
+    b.set_connection(4, 4, vec![0; 16]).unwrap();
+    b.set_pos_classes(vec![PosClass::Content; 4]);
+    let d = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+    let words = crate::review::repeated_words(&d, "セキセキ", "席席", "");
+    assert_eq!(words.len(), 1);
+    // 「席」は名詞でも助数詞でもあるので、どちらの仲間とも比べる。品詞の違う「石」と、名字の「関」は試さない。
+    assert_eq!(words[0].1, ["隻", "籍", "咳"]);
 }
 
 #[test]
