@@ -448,6 +448,8 @@ impl Engine {
 fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> RankedSurfaces {
     // 手がかりのない文で AI が寄りすぎる同音の字(治/直)を戻す。
     rank::apply_homophone_bias(&mut ranked, &mut scores, input.left());
+    // 文の頭の「ことの次第」を「事の次第」にする(#396)。
+    rank::apply_leading_koto(&mut ranked, &mut scores, input.left());
     // 前の文がないときは、AI がはっきり上回らない限り辞書(Mozc)の 1 番目を残す(カード 99)。
     let (true, Some(first)) = (input.left().is_empty(), input.req.extra.first()) else {
         return ranked;
