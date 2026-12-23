@@ -129,21 +129,28 @@ pub fn repeated_words(
                     (!k.is_empty() && k.len() < s.len()).then_some(k)
                 })
                 .collect();
-            let mut entries: Vec<(String, i16, u16)> = Vec::new();
+            // 表記ごとの (品詞, コスト)。1 つの表記に品詞がいくつもある(席 は名詞と助数詞)ので、全部持つ。
+            let mut entries: Vec<(String, Vec<(u16, i16)>)> = Vec::new();
             for (s, cost, lid) in all {
-                if !is_all_kanji(&s) || stems.contains(&s) {
+                if !is_all_kanji(&s) || stems.contains(&s) || PROPER_NOUNS.contains(&lid) {
                     continue;
                 }
-                match entries.iter_mut().find(|(t, _, _)| *t == s) {
-                    Some(e) if cost < e.1 => *e = (s, cost, lid),
-                    Some(_) => {}
-                    None => entries.push((s, cost, lid)),
+                let at = match entries.iter().position(|(t, _)| *t == s) {
+                    Some(at) => at,
+                    None => {
+                        entries.push((s, Vec::new()));
+                        entries.len() - 1
+                    }
+                };
+                match entries[at].1.iter_mut().find(|(l, _)| *l == lid) {
+                    Some(e) => e.1 = e.1.min(cost),
+                    None => entries[at].1.push((lid, cost)),
                 }
             }
             if entries.len() < 2 {
                 continue;
             }
-            for (word, cost, lid) in &entries {
+            for (word, kinds) in &entries {
                 if out.iter().any(|(w, _)| w == word) {
                     continue;
                 }
@@ -151,17 +158,26 @@ pub fn repeated_words(
                 let repeated = times >= 2;
                 let copied = times >= 1 && sentence_context.contains(word.as_str());
                 if repeated || copied {
-                    // 同じ品詞で、コストが近い語だけ(人の名前やまれな字は試さない)。
-                    let mut alts: Vec<&(String, i16, u16)> = entries
+                    // 同じ品詞があり、そのコストが近い語だけ(まれな字は試さない)。
+                    let near = |others: &[(u16, i16)]| -> Option<i16> {
+                        others
+                            .iter()
+                            .filter(|(lid, cost)| {
+                                kinds.iter().any(|(l, c)| {
+                                    l == lid
+                                        && i32::from(*cost) <= i32::from(*c) + REPEAT_COST_RANGE
+                                })
+                            })
+                            .map(|&(_, cost)| cost)
+                            .min()
+                    };
+                    let mut alts: Vec<(i16, &String)> = entries
                         .iter()
-                        .filter(|(s, c, l)| {
-                            s != word
-                                && l == lid
-                                && i32::from(*c) <= i32::from(*cost) + REPEAT_COST_RANGE
-                        })
+                        .filter(|(s, _)| s != word)
+                        .filter_map(|(s, others)| Some((near(others)?, s)))
                         .collect();
-                    alts.sort_by_key(|(_, c, _)| *c);
-                    let alts = alts.into_iter().map(|(s, _, _)| s.clone()).collect();
+                    alts.sort_by_key(|&(cost, _)| cost);
+                    let alts = alts.into_iter().map(|(_, s)| s.clone()).collect();
                     out.push((word.clone(), alts));
                 }
             }
@@ -208,14 +224,15 @@ pub fn review_repeated(
     // 「同じ表記を続ける文」を強く好み(別の表記にした文が 3〜17 低い。2026-12-22)、直せなかった。部分ごとに
     // 変換すると正しく選べる(「海で採れた新鮮なかきを焼き」→ 牡蠣)。
     let (surfaces, _) = clauses(surface, reading);
-    let context = if surfaces.len() >= 2
-        || words
-            .iter()
-            .any(|(w, _)| surface.matches(w.as_str()).count() < 2)
-    {
+    let copied = words
+        .iter()
+        .any(|(w, _)| surface.matches(w.as_str()).count() < 2);
+    // 文全体で比べるときの前の文。前の文の語をまねたかを見るときは、見せない。
+    let whole_context = if copied { "" } else { left_context };
+    let context = if surfaces.len() >= 2 {
         ""
     } else {
-        left_context
+        whole_context
     };
     let mut parts: Vec<Part> = surfaces.iter().map(|s| Part::new(s, &words)).collect();
     // 全部の部分の案を 1 回の採点にまとめる(待ち時間を増やさないため)。直した部分のうち、ほかにも
@@ -229,24 +246,24 @@ pub fn review_repeated(
             break;
         }
         let mut texts: Vec<String> = Vec::new();
-        let mut ranges: Vec<(usize, usize, Tries)> = Vec::new();
+        // (部分の番号, 場所の番号, 今の文の位置, 試す表記)。
+        let mut ranges: Vec<(usize, usize, usize, Vec<String>)> = Vec::new();
         // 採点する文字数に上限を置く(長い文で全部の案を比べると 0.5 秒かかった。2026-12-22)。
         let mut chars = 0usize;
         for &i in &active {
-            let len = parts[i].surface.chars().count();
-            let mut tries = parts[i].tries(&words);
-            let room = REPEAT_MAX_CHARS.saturating_sub(chars + len) / len.max(1);
-            tries.truncate(room);
-            if tries.is_empty() {
-                continue;
+            for (k, mut alts) in parts[i].tries(&words) {
+                let base = parts[i].window(k, None);
+                let len = base.chars().count();
+                alts.truncate(REPEAT_MAX_CHARS.saturating_sub(chars + len) / len.max(1));
+                if alts.is_empty() {
+                    continue;
+                }
+                chars += len * (alts.len() + 1);
+                let start = texts.len();
+                texts.push(base);
+                texts.extend(alts.iter().map(|alt| parts[i].window(k, Some(alt))));
+                ranges.push((i, k, start, alts));
             }
-            chars += len * (tries.len() + 1);
-            let start = texts.len();
-            texts.push(parts[i].text());
-            for (k, alt) in &tries {
-                texts.push(parts[i].text_with(*k, alt));
-            }
-            ranges.push((i, start, tries));
         }
         if ranges.is_empty() {
             break;
@@ -262,14 +279,14 @@ pub fn review_repeated(
         }
         let margin = repeat_margin();
         let mut next = Vec::new();
-        for (i, start, tries) in ranges {
+        for (i, k, start, alts) in ranges {
             let base = f64::from(lp[start]);
-            let best = clearly_better(&lp[start..=start + tries.len()], margin);
+            let best = clearly_better(&lp[start..=start + alts.len()], margin);
             if knobs::trace() {
                 eprintln!(
                     "[repeat] base={base:.2} {} tries={} best={}",
                     texts[start],
-                    tries.len(),
+                    alts.len(),
                     best.map_or(String::new(), |(j, s)| format!(
                         "{} (+{:.2})",
                         texts[start + j],
@@ -278,10 +295,24 @@ pub fn review_repeated(
                 );
             }
             if let Some((j, _)) = best {
-                let (k, alt) = &tries[j - 1];
-                parts[i].chosen[*k] = alt.clone();
+                let whole: String = parts.iter().map(Part::text).collect();
+                let kept = std::mem::replace(&mut parts[i].chosen[k], alts[j - 1].clone());
+                let swapped: String = parts.iter().map(Part::text).collect();
+                // 切り出した所だけでは手がかりが足りず、「線材として使用した場合、線材の折損により」の頭を「洗剤」に
+                // 変えることがある。文全体で見て大きく不自然になるなら、元の語のままにする。
+                let loss = match scorer.lm_scores(whole_context, &[whole, swapped], cancel) {
+                    Some(lp) if lp.len() == 2 => f64::from(lp[0]) - f64::from(lp[1]),
+                    _ => f64::INFINITY,
+                };
+                if knobs::trace() {
+                    eprintln!("[repeat] whole {kept} -> {} loss={loss:.2}", alts[j - 1]);
+                }
+                if loss > repeat_max_loss() {
+                    parts[i].chosen[k] = kept;
+                    continue;
+                }
                 changed = true;
-                if parts[i].places.len() >= 2 {
+                if parts[i].places.len() >= 2 && !next.contains(&i) {
                     next.push(i);
                 }
             }
@@ -290,9 +321,6 @@ pub fn review_repeated(
     }
     changed.then(|| parts.iter().map(Part::text).collect())
 }
-
-/// 1 か所だけ別の表記にする案(場所の番号, 表記)。
-type Tries = Vec<(usize, String)>;
 
 /// 見直す文(の部分)と、同じ読みの語の場所。
 struct Part {
@@ -326,36 +354,55 @@ impl Part {
         }
     }
 
-    /// 1 か所だけ別の表記にする案。元の語に戻す案も入れる(別の場所を直した後で、この場所は元のほうが
+    /// 場所ごとに、別の表記にする案。元の語に戻す案も入れる(別の場所を直した後で、この場所は元のほうが
     /// 合うことがある)。
-    fn tries(&self, words: &[(String, Vec<String>)]) -> Tries {
-        let mut tries = Vec::new();
+    fn tries(&self, words: &[(String, Vec<String>)]) -> Vec<(usize, Vec<String>)> {
+        let mut left = REPEAT_MAX_TEXTS;
+        let mut out = Vec::new();
         for (k, &(_, _, wi)) in self.places.iter().enumerate() {
-            for alt in words[wi].1.iter().take(REPEAT_PER_PLACE) {
-                if *alt != self.chosen[k] {
-                    tries.push((k, alt.clone()));
-                }
-            }
-            if words[wi].0 != self.chosen[k] {
-                tries.push((k, words[wi].0.clone()));
+            let (word, alts) = &words[wi];
+            let mut tries: Vec<String> = alts
+                .iter()
+                .take(REPEAT_PER_PLACE)
+                .chain(std::iter::once(word))
+                .filter(|s| **s != self.chosen[k])
+                .cloned()
+                .collect();
+            tries.truncate(left);
+            left -= tries.len();
+            if !tries.is_empty() {
+                out.push((k, tries));
             }
         }
-        tries.truncate(REPEAT_MAX_TEXTS);
-        tries
+        out
     }
 
     fn text(&self) -> String {
-        self.build(None)
+        self.build(0, self.surface.len(), None)
     }
 
-    fn text_with(&self, k: usize, alt: &str) -> String {
-        self.build(Some((k, alt)))
+    /// 場所 `k` を比べるための文。同じ読みの語が前後にもあるときは、その語にかからないように切る。
+    /// 切らないと、AI は後ろの「橋を渡った」に引かれて「昨日買った橋でお弁当を食べながら橋を渡った」を
+    /// 選ぶ(同じ語を続ける癖。「昨日買った…でお弁当を食べながら」だけなら「箸」を選ぶ。#371)。
+    fn window(&self, k: usize, alt: Option<&str>) -> String {
+        let word = self.places[k].2;
+        let same = |p: &&(usize, usize, usize)| p.2 == word;
+        let from = self.places[..k].iter().rev().find(same).map_or(0, |p| p.1);
+        let to = self.places[k + 1..]
+            .iter()
+            .find(same)
+            .map_or(self.surface.len(), |p| p.0);
+        self.build(from, to, alt.map(|a| (k, a)))
     }
 
-    fn build(&self, swap: Option<(usize, &str)>) -> String {
+    /// `surface` の from..to を、選んでいる表記にして返す(場所 `swap.0` だけは `swap.1` にする)。
+    fn build(&self, from: usize, to: usize, swap: Option<(usize, &str)>) -> String {
         let mut text = String::new();
-        let mut at = 0;
+        let mut at = from;
         for (k, &(s, e, _)) in self.places.iter().enumerate() {
+            if s < from || e > to {
+                continue;
+            }
             text.push_str(&self.surface[at..s]);
             match swap {
                 Some((j, alt)) if j == k => text.push_str(alt),
@@ -363,7 +410,7 @@ impl Part {
             }
             at = e;
         }
-        text.push_str(&self.surface[at..]);
+        text.push_str(&self.surface[at..to]);
         text
     }
 }
@@ -401,11 +448,19 @@ fn repeat_margin() -> f64 {
     knobs::number("ASTERIA_ENGINE_REPEAT_MARGIN", 2.0)
 }
 
+/// 同じ読みの語を入れ替えた文が、文全体の自然さ(自然対数、LLM)で今の文よりどこまで低くてよいか。AI は同じ語を
+/// 続ける文を高く見るので、正しい入れ替えでも少し下がる。ASTERIA_ENGINE_REPEAT_LOSS で変えられる。
+fn repeat_max_loss() -> f64 {
+    knobs::number("ASTERIA_ENGINE_REPEAT_LOSS", 2.5)
+}
+
 /// 同じ読みの語の見直しで、場所ごとに試す別の表記の数、1 回に比べる文の数、繰り返す回数の上限。
 /// かき は 柿・牡蠣・下記・夏季・火気・花器 … と多いので、普段の見直しより広く試す。
 const REPEAT_PER_PLACE: usize = 12;
 /// 試す別の表記のコストの幅(元の語のコスト + この値まで)。
 const REPEAT_COST_RANGE: i32 = 1500;
+/// 固有名詞の品詞(Mozc の id.def)。人や土地の名前は試さない。
+const PROPER_NOUNS: std::ops::RangeInclusive<u16> = 1920..=1929;
 const REPEAT_MAX_TEXTS: usize = 24;
 const REPEAT_MAX_ROUNDS: usize = 4;
 /// 1 回に採点する文の文字数の合計の上限。
