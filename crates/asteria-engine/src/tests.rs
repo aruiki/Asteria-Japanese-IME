@@ -837,6 +837,38 @@ fn ranked(items: &[&str]) -> Vec<(String, i64)> {
     items.iter().map(|s| ((*s).to_owned(), 0)).collect()
 }
 
+/// 語だけの入力では辞書の送り仮名を残し、文章では AI の送り仮名を通す。別の語に変えるときの差は変わらない。
+#[test]
+fn okurigana_follows_the_dictionary_in_words_and_the_ai_in_sentences() {
+    let judge = |reading: &str, ai: &str, dictionary: &str, gap: f32| {
+        let mut ranked = vec![(ai.to_owned(), 0), (dictionary.to_owned(), 0)];
+        let mut scores = vec![-10.0, -10.0 - gap];
+        let margins = crate::rank::keep_margins(reading.chars().count());
+        keep_incumbent(&mut ranked, &mut scores, dictionary, margins);
+        ranked.swap_remove(0).0
+    };
+    assert_eq!(judge("ハレカゼ", "晴風", "晴れ風", 5.2), "晴れ風");
+    assert_eq!(
+        judge(
+            "ショウサイニツイテオハナシシマス",
+            "詳細についてお話しします",
+            "詳細についてお話します",
+            5.2
+        ),
+        "詳細についてお話しします"
+    );
+    // ほぼ同点なら、文章でも辞書のまま。
+    assert_eq!(
+        judge(
+            "ヒキツギノシリョウヲツクッテオイテ",
+            "引継ぎの資料を作っておいて",
+            "引き継ぎの資料を作っておいて",
+            0.4
+        ),
+        "引き継ぎの資料を作っておいて"
+    );
+}
+
 #[test]
 fn keep_incumbent_needs_bigger_gap_for_notation_changes() {
     // 書き方だけの違いは差 5.4 でも辞書の 1 番目を残す。
