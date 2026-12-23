@@ -1,7 +1,7 @@
 import unittest
 
 from stage_ut_lexicon import (COST_OFFSET, POS_ID, SURNAME_ID, SURNAME_VARIANT_OFFSET, build,
-                              read_additions, surname_variants)
+                              WORD_ADDITIONS, WORD_ID, read_additions, surname_variants)
 
 
 class BuildTest(unittest.TestCase):
@@ -33,6 +33,19 @@ class BuildTest(unittest.TestCase):
     def test_rejects_malformed_addition(self):
         with self.assertRaises(ValueError):
             read_additions(["あおにしき"])
+
+    def test_appends_general_words_with_noun_pos(self):
+        mozc = [f"とうきょう\t{POS_ID}\t{POS_ID}\t5000\t東京", f"せいけん\t{WORD_ID}\t{WORD_ID}\t4000\t政権"]
+        words = read_additions(["せいけん\t精検\t検診", "せいけん\t政権\tMozc にある"])
+        rows, cost = build([], mozc, [], (), words)
+        self.assertEqual(rows, [f"せいけん\t{WORD_ID}\t{WORD_ID}\t{cost}\t精検"])
+
+    def test_word_list_is_well_formed(self):
+        lines = WORD_ADDITIONS.read_text(encoding="utf-8").splitlines()
+        pairs = [tuple(x.split("\t")[:2]) for x in lines if x and not x.startswith("#")]
+        self.assertEqual(len(pairs), len(set(pairs)))
+        self.assertEqual(len(pairs), len(read_additions(lines)))
+        self.assertTrue(all(all("ぁ" <= c <= "ん" or c == "ー" for c in r) for r, _ in pairs))
 
     def test_adds_variants_of_common_surnames_only(self):
         mozc = [f"とうきょう\t{POS_ID}\t{POS_ID}\t5000\t東京",

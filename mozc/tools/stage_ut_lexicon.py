@@ -10,6 +10,7 @@ name_lexicon.tsv を作って置く(カード 99、docs/verification/new-words-u
 - 公開辞書に正しい読みで入っていない語は、手で足す一覧 <Mozc>/src/data/kotori/name_additions.tsv(パッチで入る)
   から加える(#295)。品詞とコストは公開辞書の語と同じ。Mozc の辞書にすでにある組は入れない。
   AI もこの一覧を読み、この語を別の語に変えない(rewriter/lm_rewriter.cc)。
+- どの辞書にもない一般の語は mozc/tools/word_additions.tsv から加える。品詞は名詞・一般で、AI はこの語を特別扱いしない。
 
 使い方: python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src <Mozc>/src --out <出力先>... [--cache <取得済みの .bz2>]
 短文の語彙を先に <Mozc>/src/data/kotori/short_lexicon.tsv へ置いておく。
@@ -26,6 +27,8 @@ COMMIT = "cd3c637e2e41042da3d66e6268891d619eb8951f"  # 2026-11-03
 URL = f"https://raw.githubusercontent.com/utuhiro78/mozcdic-ut-jawiki/{COMMIT}/mozcdic-ut-jawiki.txt.bz2"
 SHA256 = "0a90916bd50f9945eeb2eef9878ff3b49801e1fcbcc57360fef99cdbbe5a9a59"
 POS_ID = 1920  # 名詞,固有名詞,一般
+WORD_ID = 1851  # 名詞,一般
+WORD_ADDITIONS = Path(__file__).with_name("word_additions.tsv")
 COST_OFFSET = 1000
 MAX_READING = 40
 # 名字の異体字(#388)。Mozc の辞書には「髙橋」はあるが、「𠮷田」のように抜けているものが多い。よくある名字の字を替えた語を足す。
@@ -74,9 +77,9 @@ def surname_variants(mozc_lines):
     return [(r, cost, s) for (r, s), cost in out.items()]
 
 
-def build(ut_lines, mozc_lines, short_lines, additions=()):
+def build(ut_lines, mozc_lines, short_lines, additions=(), words=()):
     """mozcdic-ut の行から、Mozc にない組だけを TSV の行にする(順序は入力のまま、重複は先を残す)。
-    手で足す語(additions)は最後に加える。"""
+    手で足す固有名詞(additions)と一般の語(words)は最後に加える。"""
     known, costs = set(), []
     for line in mozc_lines:
         r, lid, _rid, cost, s = line.split("\t")[:5]
@@ -89,7 +92,7 @@ def build(ut_lines, mozc_lines, short_lines, additions=()):
             known.add((p[0], p[4]))
     cost = int(statistics.median(costs)) + COST_OFFSET
     out, seen = [], set()
-    for line in list(ut_lines) + list(additions):
+    for pos, line in [(POS_ID, x) for x in (*ut_lines, *additions)] + [(WORD_ID, x) for x in words]:
         p = line.split("\t")
         if len(p) < 5:
             continue
@@ -99,7 +102,7 @@ def build(ut_lines, mozc_lines, short_lines, additions=()):
         if any(c in r + s for c in "\t\r\n\0"):
             continue
         seen.add((r, s))
-        out.append(f"{r}\t{POS_ID}\t{POS_ID}\t{cost}\t{s}")
+        out.append(f"{r}\t{pos}\t{pos}\t{cost}\t{s}")
     for r, c, s in surname_variants(mozc_lines):
         if (r, s) not in known and (r, s) not in seen:
             seen.add((r, s))
@@ -131,14 +134,15 @@ def main():
     if not additions_file.is_file():
         sys.exit(f"{additions_file} がない(パッチを当てた Mozc を指す)")
     additions = read_additions(additions_file.read_text(encoding="utf-8").splitlines())
+    words = read_additions(WORD_ADDITIONS.read_text(encoding="utf-8").splitlines())
     rows, cost = build(fetch(args.cache), mozc_lines, short.read_text(encoding="utf-8").splitlines(),
-                       additions)
+                       additions, words)
     text = "\n".join(rows) + "\n"
     for out in args.out:
         out.mkdir(parents=True, exist_ok=True)
         (out / "name_lexicon.tsv").write_text(text, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    print(f"name_lexicon.tsv {len(rows)} 語(手で足す語 {len(additions)})、コスト {cost}、SHA-256 {digest}")
+    print(f"name_lexicon.tsv {len(rows)} 語(手で足す固有名詞 {len(additions)}・一般の語 {len(words)})、コスト {cost}、SHA-256 {digest}")
 
 
 if __name__ == "__main__":
