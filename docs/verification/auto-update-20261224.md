@@ -3,6 +3,7 @@
 [ADR 0098](../adr/0098-auto-update.md) の自動更新を、Windows Sandbox(使い捨ての Windows)の中で v5.12.6 から通しで試した。利用者の PC には
 入れていない。道具は `mozc/tools/sandbox_autoupdate_test.ps1`。更新役は GitHub の代わりに同じ PC から受け取り、試しの鍵で確かめる
 もの(`test-source`)なので、**本物の GitHub・本物の鍵での更新はまだ試していない**(v5.13.0 の次の版で初めて動く)。
+本物の鍵は、作った署名が exe の公開鍵で確かめられることだけを、単体テスト(`accepts_the_real_signing_key`)で見ている。
 
 ## 結果
 
