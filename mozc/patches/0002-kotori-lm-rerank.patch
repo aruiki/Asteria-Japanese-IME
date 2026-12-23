@@ -1280,7 +1280,7 @@ index ef97855c1..bd645efc4 100644
    CharacterFormManager* manager =
        CharacterFormManager::GetCharacterFormManager();
 diff --git a/src/config/config_handler.cc b/src/config/config_handler.cc
-index a5c2a8d1e..bc4c86fc9 100644
+index a5c2a8d1e..cc77e76dd 100644
 --- a/src/config/config_handler.cc
 +++ b/src/config/config_handler.cc
 @@ -33,6 +33,7 @@
@@ -1326,7 +1326,7 @@ index a5c2a8d1e..bc4c86fc9 100644
  
  #if defined(__ANDROID__) && defined(CHANNEL_DEV)
    config.mutable_general_config().set_upload_usage_stats(true);
-@@ -128,6 +134,42 @@ void SetMetaData(Config* config) {
+@@ -128,6 +134,58 @@ void SetMetaData(Config* config) {
    general_config->set_platform(SystemUtil::GetOSVersionString());
  }
  
@@ -1366,10 +1366,26 @@ index a5c2a8d1e..bc4c86fc9 100644
 +  return true;
 +}
 +
++// Asteria: 設定画面からなくした項目の値を消す。前の版で変えた値が残ると、画面に出ないまま効き続ける。
++void ClearRemovedSettings(Config* config) {
++  config->clear_kotori_lm_model();
++  config->clear_kotori_lm_model_path();
++  config->clear_presentation_mode();
++  config->clear_check_default();
++  // 配色は、設定画面と候補の窓で 1 つにした。別々に選んでいたときは候補の窓の方に合わせる。
++  if (config->asteria_candidate_theme() != config->asteria_settings_theme()) {
++    const uint32_t theme = config->asteria_candidate_theme() != 0
++                               ? config->asteria_candidate_theme()
++                               : config->asteria_settings_theme();
++    config->set_asteria_candidate_theme(theme);
++    config->set_asteria_settings_theme(theme);
++  }
++}
++
  void NormalizeConfig(Config* config) {
  #ifdef NDEBUG
    // Delete the optional field from the config.
-@@ -153,6 +195,17 @@ void NormalizeConfig(Config* config) {
+@@ -153,6 +211,19 @@ void NormalizeConfig(Config* config) {
        !config->has_use_emoji_conversion()) {
      config->set_use_emoji_conversion(true);
    }
@@ -1384,10 +1400,12 @@ index a5c2a8d1e..bc4c86fc9 100644
 +    }
 +    config->set_asteria_character_form_v2(true);
 +  }
++
++  ClearRemovedSettings(config);
  }
  
  class ConfigHandlerImpl final {
-@@ -310,6 +363,17 @@ std::shared_ptr<const Config> ConfigHandler::GetSharedDefaultConfig() {
+@@ -310,6 +381,17 @@ std::shared_ptr<const Config> ConfigHandler::GetSharedDefaultConfig() {
  }
  
  // static
@@ -1421,10 +1439,18 @@ index fe51e6f8c..31d498867 100644
  
    // Reloads config from storage.
 diff --git a/src/config/config_handler_test.cc b/src/config/config_handler_test.cc
-index 35c083be8..586bf8424 100644
+index 35c083be8..a94234f02 100644
 --- a/src/config/config_handler_test.cc
 +++ b/src/config/config_handler_test.cc
-@@ -269,22 +269,23 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
+@@ -29,6 +29,7 @@
+ 
+ #include "config/config_handler.h"
+ 
++#include <cstdint>
+ #include <array>
+ #include <cstddef>
+ #include <memory>
+@@ -269,22 +270,23 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
      Config::CharacterForm conversion_character_form;
    };
  
@@ -1454,10 +1480,50 @@ index 35c083be8..586bf8424 100644
        {"?!", Config::FULL_WIDTH, Config::LAST_FORM},
    }};
    EXPECT_EQ(output.character_form_rules_size(), kTestCases.size());
-@@ -302,6 +303,60 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
+@@ -302,6 +304,100 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
  #endif  // __ANDROID__ && CHANNEL_DEV
  }
  
++// Asteria: 設定画面からなくした項目は、前の版で変えた値を残さない。
++TEST_F(ConfigHandlerTest, AsteriaForgetsSettingsRemovedFromTheScreen) {
++  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
++  ConfigHandler::SetConfigFileNameForTesting(
++      FileUtil::JoinPath(temp_dir.path(), "asteria_removed_settings"));
++  Config input;
++  input.set_kotori_lm_model(Config::KOTORI_LM_MODEL_ZENZ);
++  input.set_kotori_lm_model_path("C:/models/a.gguf");
++  input.set_presentation_mode(true);
++  input.set_check_default(false);
++  // ほかのテストと同じ中身にしない(SetConfig は、前に保存した中身と同じなら何もしない)。
++  input.set_suggestions_size(7);
++  ConfigHandler::SetConfig(input);
++  const Config output = ConfigHandler::GetCopiedConfig();
++  EXPECT_EQ(output.kotori_lm_model(), Config::KOTORI_LM_MODEL_AUTO);
++  EXPECT_TRUE(output.kotori_lm_model_path().empty());
++  EXPECT_FALSE(output.presentation_mode());
++  EXPECT_FALSE(output.has_check_default());
++  EXPECT_EQ(output.suggestions_size(), 7);
++}
++
++// Asteria: 配色は 1 つ。前の版で別々に選んでいたら、候補の窓の方に合わせる。
++TEST_F(ConfigHandlerTest, AsteriaUsesOneThemeForBothWindows) {
++  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
++  ConfigHandler::SetConfigFileNameForTesting(
++      FileUtil::JoinPath(temp_dir.path(), "asteria_one_theme"));
++  const struct {
++    uint32_t candidate, settings, expected;
++  } kCases[] = {{0, 0, 0}, {1, 0, 1}, {0, 2, 2}, {1, 2, 1}, {2, 2, 2}};
++  for (const auto& c : kCases) {
++    Config input;
++    input.set_asteria_candidate_theme(c.candidate);
++    input.set_asteria_settings_theme(c.settings);
++    ConfigHandler::SetConfig(input);
++    const Config output = ConfigHandler::GetCopiedConfig();
++    EXPECT_EQ(output.asteria_candidate_theme(), c.expected);
++    EXPECT_EQ(output.asteria_settings_theme(), c.expected);
++  }
++}
++
 +// Asteria 5.12.4: 前の既定(英数字も全角)のまま保存された表は、読み込むとき新しい既定に置き換える。
 +// 利用者が一つでも変えた表はそのまま。
 +TEST_F(ConfigHandlerTest, AsteriaReplacesPreviousDefaultCharacterFormRules) {
@@ -24871,7 +24937,7 @@ index ec0faf7e7..a75b28272 100644
  
    std::unique_ptr<config::Config> default_config;
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index abbf55d68..1e309b139 100644
+index abbf55d68..f85cef522 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -30,12 +30,63 @@
@@ -25045,7 +25111,7 @@ index abbf55d68..1e309b139 100644
  
    punctuationsSettingComboBox->addItem(QString::fromUtf8("、。"));
    punctuationsSettingComboBox->addItem(QString::fromUtf8("，．"));
-@@ -152,6 +273,537 @@ ConfigDialog::ConfigDialog()
+@@ -152,6 +273,497 @@ ConfigDialog::ConfigDialog()
    symbolsSettingComboBox->addItem(QString::fromUtf8("「」／"));
    symbolsSettingComboBox->addItem(QString::fromUtf8("[]・"));
  
@@ -25208,42 +25274,7 @@ index abbf55d68..1e309b139 100644
 +      l->addWidget(igpu_note);
 +    }
 +
-+    // 3. 詳細設定
-+    {
-+      auto *l = card();
-+      auto *row = new QHBoxLayout();
-+      row->addLayout(heading("AI モデル",
-+                             "自動なら、GPU があるときは日本語 LLM も使い、"
-+                             "ないときは変換用の AI(zenz)だけを CPU で使います。"));
-+      row->addStretch();
-+      kotoriLmModelComboBox_ = new QComboBox(page);
-+      kotoriLmModelComboBox_->addItem(QString::fromUtf8("自動(おすすめ)"));
-+      kotoriLmModelComboBox_->addItem(QString::fromUtf8("zenz のみ(軽い)"));
-+      kotoriLmModelComboBox_->addItem(QString::fromUtf8("zenz + LLM(GPU 向け)"));
-+      kotoriLmModelComboBox_->setMinimumWidth(180);
-+      row->addWidget(kotoriLmModelComboBox_, 0, Qt::AlignTop);
-+      l->addLayout(row);
-+      l->addLayout(heading("LLM のファイル",
-+                           "llama.cpp で読める日本語の LLM(GGUF)に差し替えられます。"
-+                           "空欄なら同梱の TinySwallow-1.5B を使います。"));
-+      auto *path_row = new QHBoxLayout();
-+      kotoriLmModelPathEdit_ = new QLineEdit(page);
-+      kotoriLmModelPathEdit_->setPlaceholderText(
-+          QString::fromUtf8("同梱のモデルを使う"));
-+      auto *browse = new QPushButton(QString::fromUtf8("参照..."), page);
-+      path_row->addWidget(kotoriLmModelPathEdit_);
-+      path_row->addWidget(browse);
-+      l->addLayout(path_row);
-+      QObject::connect(browse, &QPushButton::clicked, this, [this]() {
-+        const QString path = QFileDialog::getOpenFileName(
-+            this, QString::fromUtf8("モデルのファイルを選ぶ"),
-+            kotoriLmModelPathEdit_->text(),
-+            QString::fromUtf8("GGUF (*.gguf);;すべてのファイル (*)"));
-+        if (!path.isEmpty()) kotoriLmModelPathEdit_->setText(path);
-+      });
-+    }
-+
-+    // 4. 診断情報(作業カード 42、SPEC 13.3)。入力した文字は含めない。送信もしない。
++    // 3. 診断情報(作業カード 42、SPEC 13.3)。入力した文字は含めない。送信もしない。
 +    {
 +      auto *l = card();
 +      auto *row = new QHBoxLayout();
@@ -25276,8 +25307,7 @@ index abbf55d68..1e309b139 100644
 +                                                   "Unreal"};
 +        const int q = kotoriLmQualityComboBox_->currentIndex();
 +        in.quality = q >= 0 && q < 4 ? kQuality[q] : "?";
-+        in.model = kotoriLmModelComboBox_->currentText().toUtf8().toStdString();
-+        in.custom_model_path = !kotoriLmModelPathEdit_->text().isEmpty();
++        in.model = "自動";
 +        for (const std::string &path : kotori::PruneCrashLogs(
 +                 kotori::CrashLogDir(), kotori::kMaxCrashLogs)) {
 +          in.crash_logs.emplace_back(FileUtil::Basename(path),
@@ -25355,11 +25385,7 @@ index abbf55d68..1e309b139 100644
 +                     SLOT(EnableApplyButton()));
 +    QObject::connect(kotoriAiTypoCorrectionCheckBox_, SIGNAL(stateChanged(int)), this,
 +                     SLOT(EnableApplyButton()));
-+    QObject::connect(kotoriLmModelPathEdit_, SIGNAL(textChanged(QString)), this,
-+                     SLOT(EnableApplyButton()));
 +    QObject::connect(kotoriLmQualityComboBox_, SIGNAL(currentIndexChanged(int)),
-+                     this, SLOT(EnableApplyButton()));
-+    QObject::connect(kotoriLmModelComboBox_, SIGNAL(currentIndexChanged(int)),
 +                     this, SLOT(EnableApplyButton()));
 +  }
 +
@@ -25583,7 +25609,7 @@ index abbf55d68..1e309b139 100644
    keymapSettingComboBox->addItem(tr("Custom keymap"));
    keymapSettingComboBox->addItem(tr("ATOK"));
    keymapSettingComboBox->addItem(tr("MS-IME"));
-@@ -217,6 +869,14 @@ ConfigDialog::ConfigDialog()
+@@ -217,6 +829,14 @@ ConfigDialog::ConfigDialog()
        ->setText(tr("Cancel"));
    configDialogButtonBox->button(QDialogButtonBox::Apply)->setText(tr("Apply"));
  
@@ -25598,7 +25624,7 @@ index abbf55d68..1e309b139 100644
    // signal/slot
    QObject::connect(configDialogButtonBox, SIGNAL(clicked(QAbstractButton *)),
                     this, SLOT(clicked(QAbstractButton *)));
-@@ -250,8 +910,12 @@ ConfigDialog::ConfigDialog()
+@@ -250,8 +870,12 @@ ConfigDialog::ConfigDialog()
                     SIGNAL(clicked()), this, SLOT(LaunchAdministrationDialog()));
  
    // Event handlers to enable 'Apply' button.
@@ -25613,7 +25639,7 @@ index abbf55d68..1e309b139 100644
    Connect(findChildren<QCheckBox *>(), SIGNAL(clicked()), this,
            SLOT(EnableApplyButton()));
    Connect(findChildren<QComboBox *>(), SIGNAL(activated(int)), this,
-@@ -299,6 +963,49 @@ ConfigDialog::ConfigDialog()
+@@ -299,6 +923,49 @@ ConfigDialog::ConfigDialog()
    dictionaryPreloadingAndUACLabel->setVisible(false);
  #endif  // _WIN32
  
@@ -25663,7 +25689,7 @@ index abbf55d68..1e309b139 100644
  #ifdef __linux__
    // On Linux, disable all fields for UsageStats
    usageStatsLabel->setEnabled(false);
-@@ -312,6 +1019,7 @@ ConfigDialog::ConfigDialog()
+@@ -312,6 +979,7 @@ ConfigDialog::ConfigDialog()
  #endif  // __linux__
  
    GuiUtil::ReplaceWidgetLabels(this);
@@ -25671,7 +25697,7 @@ index abbf55d68..1e309b139 100644
  
    Reload();
  
-@@ -324,6 +1032,278 @@ ConfigDialog::ConfigDialog()
+@@ -324,6 +992,275 @@ ConfigDialog::ConfigDialog()
  #ifdef CHANNEL_DEV
    usageStatsCheckBox->setEnabled(false);
  #endif  // CHANNEL_DEV
@@ -25789,7 +25815,6 @@ index abbf55d68..1e309b139 100644
 +  KotoriSetText(clearUserPredictionButton, "入力履歴をすべて消す");
 +  KotoriSetText(dictionarySuggestCheckBox, "システム辞書から予測する");
 +  KotoriAddNote(dictionarySuggestCheckBox, "辞書の言葉から、続きを補う候補を出します。");
-+  KotoriSetText(clearUnusedUserPredictionButton, "使っていない履歴を消す");
 +  KotoriSetText(SuggestionPreferenceLabel, "予測の出し方");
 +  KotoriSetText(defaultNUmberofSuggestionsLabel, "予測の候補数");
 +  // プライバシー
@@ -25797,22 +25822,20 @@ index abbf55d68..1e309b139 100644
 +  KotoriSetText(incognitoModeCheckBox, "学習・入力履歴からの予測・ユーザー辞書を一時的に止める");
 +  if (incognitoModeMessage != nullptr) incognitoModeMessage->setVisible(false);
 +  KotoriAddNote(incognitoModeCheckBox, "人に画面を見せるときなどに使います。止めている間に打った言葉は覚えません。");
-+  KotoriSetText(label_12, "プレゼンテーションモード");
-+  KotoriSetText(presentationModeCheckBox, "入力中の予測を一時的にすべて止める");
-+  KotoriAddNote(presentationModeCheckBox, "発表などで画面を映している間、入力中の窓を出しません。");
 +  // その他
-+  KotoriSetText(checkDefaultLabel, "既定の IME");
-+  KotoriSetText(checkDefaultCheckBox, "起動したときに Asteria が既定の IME か確かめる");
 +  KotoriSetText(IMEHotKeyDisabledCheckBox, "Ctrl+Shift でキーボードを切り替えない");
-+  KotoriSetText(administrationLabel, "管理");
-+  KotoriSetText(dictionaryPreloadingAndUACLabel, "辞書の先読みと UAC(管理者の権限が要ります)");
-+  KotoriSetText(launchAdministrationDialogButton, "設定…");
 +  KotoriSetText(startupLabel, "起動");
 +  KotoriSetText(startupCheckBox, "ログインしたときに変換エンジンを起動する");
 +
 +  // 2. 製品に合わない項目を外す。Asteria は使い方の情報を送らない(すべて PC の中で動く)ので、Mozc の
 +  // 「使用統計情報と障害レポート」は出さず、何も送らないことを書く。
-+  for (QWidget *w : {static_cast<QWidget *>(usageStatsHeader),
++  // プレゼンテーションモード・既定の IME の確かめ・管理者の設定・使っていない履歴を消すボタンも、なくした。
++  for (QWidget *w : {static_cast<QWidget *>(presentationModeHeader),
++                     static_cast<QWidget *>(presentationModeGroup),
++                     static_cast<QWidget *>(clearUnusedUserPredictionButton),
++                     static_cast<QWidget *>(miscDefaultIMEWidget),
++                     static_cast<QWidget *>(miscAdministrationWidget),
++                     static_cast<QWidget *>(usageStatsHeader),
 +                     static_cast<QWidget *>(usageStatsMessageGroup),
 +                     static_cast<QWidget *>(usageStatsButtonGroup)}) {
 +    if (w != nullptr) w->setVisible(false);
@@ -25950,7 +25973,7 @@ index abbf55d68..1e309b139 100644
  }
  
  bool ConfigDialog::SetConfig(const config::Config &config) {
-@@ -383,6 +1363,27 @@ bool ConfigDialog::Update() {
+@@ -383,6 +1320,27 @@ bool ConfigDialog::Update() {
      return false;
    }
  
@@ -25978,7 +26001,7 @@ index abbf55d68..1e309b139 100644
  #if defined(_WIN32)
    if ((initial_preedit_method_ != static_cast<int>(config.preedit_method())) ||
        (initial_use_keyboard_to_change_preedit_method_ !=
-@@ -405,16 +1406,16 @@ bool ConfigDialog::Update() {
+@@ -405,16 +1363,16 @@ bool ConfigDialog::Update() {
    }
  #endif  // _WIN32
  
@@ -26003,7 +26026,7 @@ index abbf55d68..1e309b139 100644
    }
  #endif  // _WIN32
  
-@@ -430,6 +1431,9 @@ bool ConfigDialog::Update() {
+@@ -430,6 +1388,9 @@ bool ConfigDialog::Update() {
    }
  #endif  // __APPLE__
  
@@ -26013,7 +26036,7 @@ index abbf55d68..1e309b139 100644
    return true;
  }
  
-@@ -524,6 +1528,27 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
+@@ -524,6 +1485,22 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
    custom_keymap_table_ = config.custom_keymap_table();
    custom_roman_table_ = config.custom_roman_table();
  
@@ -26023,8 +26046,6 @@ index abbf55d68..1e309b139 100644
 +  kotoriLmQualityComboBox_->setCurrentIndex(-1);
 +  kotoriLmQualityComboBox_->setCurrentIndex(
 +      static_cast<int>(config.kotori_lm_quality()));
-+  kotoriLmModelComboBox_->setCurrentIndex(
-+      static_cast<int>(config.kotori_lm_model()));
 +  kotoriLmPredictCheckBox_->setChecked(config.kotori_lm_predict());
 +  kotoriShareInputModeCheckBox_->setChecked(config.asteria_share_input_mode());
 +  kotoriLmCorrectionCheckBox_->setChecked(config.kotori_lm_correction());
@@ -26034,14 +26055,11 @@ index abbf55d68..1e309b139 100644
 +  kotoriHomophoneHintsCheckBox_->setChecked(config.kotori_homophone_hints());
 +  kotoriRomajiEnglishCheckBox_->setChecked(config.kotori_romaji_english());
 +  kotoriLmQualityComboBox_->setEnabled(config.kotori_lm_enabled());
-+  kotoriLmModelPathEdit_->setText(
-+      QString::fromUtf8(config.kotori_lm_model_path().data(),
-+                        static_cast<int>(config.kotori_lm_model_path().size())));
 +
    // tab2
    SET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
                 history_learning_level);
-@@ -571,6 +1596,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
+@@ -571,6 +1548,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
  
    suggestionsSizeSpinBox->setValue(
        std::clamp<int>(config.suggestions_size(), 1, 9));
@@ -26050,7 +26068,7 @@ index abbf55d68..1e309b139 100644
  
    // tab5
    SetSendStatsCheckBox();
-@@ -612,6 +1639,24 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
+@@ -612,6 +1591,20 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
      config->set_custom_roman_table(custom_roman_table_);
    }
  
@@ -26058,8 +26076,6 @@ index abbf55d68..1e309b139 100644
 +  config->set_kotori_lm_enabled(kotoriLmEnabledCheckBox_->isChecked());
 +  config->set_kotori_lm_quality(static_cast<config::Config::KotoriLmQuality>(
 +      kotoriLmQualityComboBox_->currentIndex()));
-+  config->set_kotori_lm_model(static_cast<config::Config::KotoriLmModel>(
-+      kotoriLmModelComboBox_->currentIndex()));
 +  config->set_kotori_lm_predict(kotoriLmPredictCheckBox_->isChecked());
 +  config->set_asteria_share_input_mode(
 +      kotoriShareInputModeCheckBox_->isChecked());
@@ -26069,13 +26085,11 @@ index abbf55d68..1e309b139 100644
 +  config->set_asteria_use_integrated_gpu(kotoriIntegratedGpuCheckBox_->isChecked());
 +  config->set_kotori_homophone_hints(kotoriHomophoneHintsCheckBox_->isChecked());
 +  config->set_kotori_romaji_english(kotoriRomajiEnglishCheckBox_->isChecked());
-+  config->set_kotori_lm_model_path(
-+      kotoriLmModelPathEdit_->text().trimmed().toUtf8().toStdString());
 +
    // tab2
    GET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
                 history_learning_level);
-@@ -664,6 +1709,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
+@@ -664,6 +1657,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
  
    config->set_suggestions_size(
        static_cast<uint32_t>(suggestionsSizeSpinBox->value()));
@@ -26084,7 +26098,7 @@ index abbf55d68..1e309b139 100644
  
    // tab5
    GetSendStatsCheckBox();
-@@ -846,6 +1893,11 @@ void ConfigDialog::LaunchAdministrationDialog() {
+@@ -846,6 +1841,11 @@ void ConfigDialog::LaunchAdministrationDialog() {
  
  void ConfigDialog::EnableApplyButton() {
    configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
@@ -26097,7 +26111,7 @@ index abbf55d68..1e309b139 100644
  
  // Catch MouseButtonRelease event to toggle the CheckBoxes
 diff --git a/src/gui/config_dialog/config_dialog.h b/src/gui/config_dialog/config_dialog.h
-index 85e1c0075..6d613b963 100644
+index 85e1c0075..19cffc796 100644
 --- a/src/gui/config_dialog/config_dialog.h
 +++ b/src/gui/config_dialog/config_dialog.h
 @@ -33,6 +33,12 @@
@@ -26113,15 +26127,13 @@ index 85e1c0075..6d613b963 100644
  #include <QTimer>
  #include <map>
  #include <memory>
-@@ -48,6 +54,32 @@ namespace gui {
+@@ -48,6 +54,30 @@ namespace gui {
  class ConfigDialog : public QDialog, private Ui::ConfigDialog {
    Q_OBJECT;
  
 +  // Kotori: 「AI変換」タブ。
 +  QCheckBox *kotoriLmEnabledCheckBox_ = nullptr;
-+  QLineEdit *kotoriLmModelPathEdit_ = nullptr;
 +  QComboBox *kotoriLmQualityComboBox_ = nullptr;
-+  QComboBox *kotoriLmModelComboBox_ = nullptr;
 +  QCheckBox *kotoriLmPredictCheckBox_ = nullptr;
 +  // Kotori: 入力モードを全アプリで共有する(カード 84)。
 +  QCheckBox *kotoriShareInputModeCheckBox_ = nullptr;
@@ -26146,7 +26158,7 @@ index 85e1c0075..6d613b963 100644
   public:
    ConfigDialog();
  
-@@ -80,6 +112,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
+@@ -80,6 +110,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
    bool eventFilter(QObject *obj, QEvent *event) override;
  
   private:
@@ -26932,10 +26944,10 @@ index 000000000..9d49397b8
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_MODEL_DOWNLOAD_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..9f9fb941f
+index 000000000..08cd7f99b
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,705 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -27018,15 +27030,11 @@ index 000000000..9f9fb941f
 +    {"kotori_suggest_min_chars", 1, 5},
 +    // プライバシー
 +    {"incognito_mode", 0, 0},
-+    {"presentation_mode", 0, 0},
-+    // その他
-+    {"check_default", 0, 0},
 +    // AI 変換
 +    {"kotori_lm_enabled", 0, 0},
 +    {"kotori_lm_quality", 0, 3},
 +    {"asteria_think_level", 0, 2},
 +    {"asteria_think_preset", 0, 8},
-+    {"kotori_lm_model", 0, 2},
 +    {"kotori_lm_correction", 0, 0},
 +    {"kotori_ai_typo_correction", 0, 0},
 +    {"kotori_live_conversion", 0, 0},
@@ -27037,7 +27045,6 @@ index 000000000..9f9fb941f
 +    {"asteria_settings_theme", 0, 2},
 +    {"asteria_space_skips_reading_top", 0, 0},
 +    {"kotori_recent_conversions", 0, 0},
-+    {"kotori_lm_model_path", 0, 1024},  // 文字列の長さの上限
 +};
 +
 +constexpr char kLocalUsageDictionary[] = "use_local_usage_dictionary";
@@ -27111,9 +27118,6 @@ index 000000000..9f9fb941f
 +        break;
 +      case FieldDescriptor::CPPTYPE_UINT32:
 +        json[field.name] = static_cast<int>(reflection->GetUInt32(config, f));
-+        break;
-+      case FieldDescriptor::CPPTYPE_STRING:
-+        json[field.name] = QString::fromStdString(reflection->GetString(config, f));
 +        break;
 +      default:
 +        break;
@@ -27230,15 +27234,6 @@ index 000000000..9f9fb941f
 +          reflection->SetUInt32(&config, f, static_cast<uint32_t>(number));
 +        }
 +        break;
-+      case FieldDescriptor::CPPTYPE_STRING: {
-+        if (!value.isString()) return false;
-+        const std::string text = value.toString().trimmed().toStdString();
-+        if (text.size() > static_cast<size_t>(field->max)) return false;
-+        if (text != reflection->GetString(config, f)) {
-+          reflection->SetString(&config, f, text);
-+        }
-+        break;
-+      }
 +      default:
 +        return false;
 +    }
@@ -27443,8 +27438,6 @@ index 000000000..9f9fb941f
 +    done = client_->ClearUserHistory();
 +  } else if (what == "prediction") {
 +    done = client_->ClearUserPrediction();
-+  } else if (what == "unusedPrediction") {
-+    done = client_->ClearUnusedUserPrediction();
 +  } else {
 +    return Fail(QString::fromUtf8("知らない消し方です: ") + what);
 +  }
@@ -27459,22 +27452,9 @@ index 000000000..9f9fb941f
 +    client_->LaunchTool("dictionary_tool", "");
 +    return Ok();
 +  }
-+  if (target == "administration") {
-+    client_->LaunchTool("administration_dialog", "");
-+    return Ok();
-+  }
 +  if (target == "support") {
 +    host_->OpenSupportPage();
 +    return Ok();
-+  }
-+  if (target == "browseModel") {
-+    QString path;
-+    QJsonObject result = Ok();
-+    if (host_->BrowseModel(
-+            QString::fromStdString(base_.kotori_lm_model_path()), &path)) {
-+      result["path"] = path;
-+    }
-+    return result;
 +  }
 +  if (target == "keymap" || target == "romanTable") {
 +    const bool keymap = target == "keymap";
@@ -27658,13 +27638,9 @@ index 000000000..9f9fb941f
 +  in.predict_enabled = base_.kotori_lm_predict();
 +  static constexpr const char *kQuality[] = {"Low", "Standard", "High",
 +                                             "Unreal"};
-+  static constexpr const char *kModel[] = {"自動(おすすめ)", "zenz のみ(軽い)",
-+                                           "zenz + LLM(GPU 向け)"};
 +  const int q = base_.kotori_lm_quality();
-+  const int m = base_.kotori_lm_model();
 +  in.quality = q >= 0 && q < 4 ? kQuality[q] : "?";
-+  in.model = m >= 0 && m < 3 ? kModel[m] : "?";
-+  in.custom_model_path = !base_.kotori_lm_model_path().empty();
++  in.model = "自動";
 +  for (const std::string &path :
 +       kotori::PruneCrashLogs(kotori::CrashLogDir(), kotori::kMaxCrashLogs)) {
 +    in.crash_logs.emplace_back(FileUtil::Basename(path),
@@ -27679,10 +27655,10 @@ index 000000000..9f9fb941f
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..9d7b04e03
+index 000000000..6b94d835a
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,94 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -27718,8 +27694,6 @@ index 000000000..9d7b04e03
 +    // キーの割り当ての編集画面。input は今の表。変えたら true で output に新しい表。
 +    virtual bool EditKeymap(const std::string &input, std::string *output) = 0;
 +    virtual bool EditRomanTable(const std::string &input, std::string *output) = 0;
-+    // LLM のファイルを選ぶ。選ばなければ false。
-+    virtual bool BrowseModel(const QString &current, QString *path) = 0;
 +    // 診断情報を保存する(保存先は利用者が選ぶ)。保存したら true。
 +    virtual bool SaveDiagnostics(const QString &text) = 0;
 +    // 応援のページを既定のブラウザーで開く(このブリッジは kKotoriSupportUrl だけを渡す)。
@@ -27781,10 +27755,10 @@ index 000000000..9d7b04e03
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..d10e85c43
+index 000000000..3db11c2e7
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,477 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -27829,10 +27803,6 @@ index 000000000..d10e85c43
 +  bool EditRomanTable(const std::string &input, std::string *output) override {
 +    *output = roman_output;
 +    return edit_roman;
-+  }
-+  bool BrowseModel(const QString &, QString *path) override {
-+    *path = "C:/models/a.gguf";
-+    return true;
 +  }
 +  bool SaveDiagnostics(const QString &text) override {
 +    saved_diagnostics = text;
@@ -28005,8 +27975,13 @@ index 000000000..d10e85c43
 +      QJsonObject{{"kotori_lm_enabled", 1}}, &base, &error));
 +  EXPECT_FALSE(KotoriSettingsBridge::JsonToConfig(
 +      QJsonObject{{"session_keymap", 100}}, &base, &error));
-+  EXPECT_FALSE(KotoriSettingsBridge::JsonToConfig(
-+      QJsonObject{{"kotori_lm_model_path", QString(2000, 'a')}}, &base, &error));
++  // 画面からなくした項目も書かない。
++  for (const char *removed : {"kotori_lm_model", "kotori_lm_model_path",
++                              "presentation_mode", "check_default"}) {
++    EXPECT_FALSE(KotoriSettingsBridge::JsonToConfig(
++        QJsonObject{{removed, 1}}, &base, &error));
++    EXPECT_EQ(error, removed);
++  }
 +  // 失敗したときは base を変えない(途中まで書かない)。
 +  EXPECT_FALSE(KotoriSettingsBridge::JsonToConfig(
 +      QJsonObject{{"kotori_live_conversion", true}, {"kotori_lm_quality", 9}},
@@ -28120,6 +28095,10 @@ index 000000000..d10e85c43
 +  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "clear"}, {"what", "history"}})
 +                  .value("ok").toBool());
 +  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "clear"}, {"what", "prediction"}})
++                   .value("ok").toBool());
++  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "clear"}, {"what", "unusedPrediction"}})
++                   .value("ok").toBool());
++  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "open"}, {"target", "administration"}})
 +                   .value("ok").toBool());
 +  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "clear"}, {"what", "everything"}})
 +                   .value("ok").toBool());
@@ -28259,7 +28238,7 @@ index 000000000..d10e85c43
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..538683c1c
+index 000000000..4d032941f
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
 @@ -0,0 +1,430 @@
@@ -28368,7 +28347,7 @@ index 000000000..538683c1c
 +      // AI を載せるのは専用 GPU で VRAM が 3 GB 以上のときだけ(rewriter/llama_runtime.h)。
 +      // 内蔵 GPU(専用の VRAM が少ない)は、設定「内蔵 GPU で AI を動かす」(既定オン)で使う(docs/adr/0078)。
 +      if (gb >= 3.0) {
-+        text = QString::fromUtf8("このPCのGPU: %1（VRAM %2 GB）。Standard以上を使えます。")
++        text = QString::fromUtf8("このPCのGPU: %1（VRAM %2 GB）。AI はこの GPU で動きます。")
 +                   .arg(name)
 +                   .arg(gb, 0, 'f', 0);
 +      } else {
@@ -28382,7 +28361,7 @@ index 000000000..538683c1c
 +    }
 +  }
 +#endif  // _WIN32
-+  return "AIに使えるGPUが見つかりません。どの品質を選んでもLow（CPU）で動きます。";
++  return "AI に使える GPU が見つかりません。CPU で動く軽い AI を使います。";
 +}
 +
 +// Kotori: 実際に動いている AI の状態(変換サーバーがユーザーのプロファイルの
@@ -28791,10 +28770,10 @@ index 000000000..15b999a85
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..01be05d67
+index 000000000..7527e1fe6
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,546 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -29288,15 +29267,6 @@ index 000000000..01be05d67
 +  return RomanTableEditorDialog::Show(this, input, output);
 +}
 +
-+bool KotoriWebSettingsWindow::BrowseModel(const QString &current, QString *path) {
-+  const QString chosen = QFileDialog::getOpenFileName(
-+      this, QString::fromUtf8("モデルのファイルを選ぶ"), current,
-+      QString::fromUtf8("GGUF (*.gguf);;すべてのファイル (*)"));
-+  if (chosen.isEmpty()) return false;
-+  *path = chosen;
-+  return true;
-+}
-+
 +bool KotoriWebSettingsWindow::SaveDiagnostics(const QString &text) {
 +  const QString name =
 +      QStandardPaths::writableLocation(QStandardPaths::DesktopLocation) +
@@ -29352,10 +29322,10 @@ index 000000000..01be05d67
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..aa16ccae8
+index 000000000..9d457e7ac
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,81 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +//
@@ -29399,7 +29369,6 @@ index 000000000..aa16ccae8
 +  // KotoriSettingsBridge::Host
 +  bool EditKeymap(const std::string &input, std::string *output) override;
 +  bool EditRomanTable(const std::string &input, std::string *output) override;
-+  bool BrowseModel(const QString &current, QString *path) override;
 +  bool SaveDiagnostics(const QString &text) override;
 +  void OpenSupportPage() override;
 +  bool GetImeHotKeyDisabled() override;
@@ -29527,10 +29496,10 @@ index 000000000..410f0b127
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..af30c139a
+index 000000000..2329568d5
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,970 @@
+@@ -0,0 +1,949 @@
 +/* Asteria の設定画面(docs/adr/0084)。濃紺と金のブランドの色、Windows 11 の部品の形。
 +   明るい・暗いは Windows の設定に従い、ハイコントラストでは Windows の配色だけを使う。 */
 +
@@ -29836,7 +29805,6 @@ index 000000000..af30c139a
 +  border: 1px solid var(--border-strong);
 +  color: var(--text-2);
 +}
-+.tag.recommended { border-color: transparent; background: var(--gold-soft); color: var(--text); }
 +.tag.lab { border-style: dashed; }
 +
 +mark {
@@ -29927,7 +29895,7 @@ index 000000000..af30c139a
 +.segmented {
 +  display: inline-grid;
 +  grid-auto-flow: column;
-+  grid-auto-columns: minmax(max-content, 1fr);
++  grid-auto-columns: max-content;
 +  width: max-content;
 +  background: var(--surface-2);
 +  border: 1px solid var(--border-strong);
@@ -29961,15 +29929,13 @@ index 000000000..af30c139a
 +}
 +
 +/* 思考時間のつまみ(1〜8) */
-+.think { display: grid; gap: 4px; width: 260px; position: relative; }
++.think { display: grid; gap: 4px; width: 260px; }
 +.think-head { display: flex; justify-content: flex-end; }
 +.think-name { font-weight: 600; font-variant-numeric: tabular-nums; white-space: pre; }
 +.think-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-3); }
 +.think-range {
 +  --fill: 71%;
 +  --k: .71;
-+  position: relative;
-+  z-index: 1;
 +  -webkit-appearance: none;
 +  appearance: none;
 +  width: 100%;
@@ -29997,11 +29963,6 @@ index 000000000..af30c139a
 +    0 0 calc(var(--k) * 18px) calc(var(--k) * 4px) rgba(191, 90, 242, calc(.1 + var(--k) * .6));
 +  transition: box-shadow .25s var(--ease);
 +}
-+/* 最大(8)は光が脈打つ */
-+.think.max .think-range::-webkit-slider-thumb { animation: think-pulse 1.4s ease-in-out infinite; }
-+@keyframes think-pulse {
-+  50% { box-shadow: 0 0 0 1px var(--border-strong), 0 0 26px 8px rgba(255, 55, 95, .7); }
-+}
 +.think-name {
 +  background: var(--spec);
 +  -webkit-background-clip: text;
@@ -30009,9 +29970,7 @@ index 000000000..af30c139a
 +  color: transparent;
 +  filter: saturate(calc(.25 + var(--k)));
 +}
-+/* つまみから出る火花(段が上がるほど多く・速く)。settings.js の startSparks */
-+.think-sparks { position: absolute; inset: -24px -16px; pointer-events: none; z-index: 0; }
-+.think-range:disabled::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--border-strong); animation: none; }
++.think-range:disabled::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--border-strong); }
 +.think-range:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 +.think-range:disabled { opacity: .4; cursor: default; }
 +
@@ -30062,26 +30021,17 @@ index 000000000..af30c139a
 +.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 +.btn.primary:hover { background: var(--accent-hover); }
 +.btn.danger { color: var(--bad); }
-+.btn .shield { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
-+
-+.text-input {
-+  width: 320px;
-+  height: 34px;
-+  border-radius: var(--radius-s);
-+  border: 1px solid var(--border-strong);
-+  border-bottom-color: var(--text-3);
-+  background: var(--surface-2);
-+  padding: 0 10px;
-+}
-+
-+.text-input:focus { border-bottom: 2px solid var(--accent); }
 +
 +/* 全角・半角の表 */
++/* 開いたときだけ見せる表 */
++.row.fold { flex-wrap: wrap; }
++.fold-body { flex-basis: 100%; min-width: 0; }
++.fold-body .row-desc { margin-bottom: 8px; }
 +.forms { width: 100%; border-collapse: collapse; }
-+.forms th, .forms td { padding: 10px 18px; text-align: left; }
++.forms th, .forms td { padding: 8px 10px; text-align: left; }
 +.forms th { font-size: 12px; color: var(--text-2); font-weight: 600; background: var(--surface-2); }
 +.forms tr + tr td { border-top: 1px solid var(--border); }
-+.forms td:first-child { font-weight: 600; width: 30%; }
++.forms td:first-child { font-weight: 600; min-width: 5.5em; }
 +.forms .chars { display: block; font-weight: 400; font-size: 12px; color: var(--text-3); letter-spacing: .1em; }
 +
 +/* 追加の AI */
@@ -30096,15 +30046,11 @@ index 000000000..af30c139a
 +  background: var(--surface-2);
 +}
 +.model-info { flex: 1; min-width: 0; }
-+.model-ok { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); font-size: 13px; }
-+.model-ok svg { width: 16px; height: 16px; }
-+.progress-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 200px; }
-+.progress { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
-+.progress span { display: block; height: 100%; background: var(--accent); transition: width .3s var(--ease); }
-+.segmented button.unavailable { opacity: .6; cursor: not-allowed; }
 +
 +/* 押して切り替える札(句読点の変換の記号など) */
 +.chips { display: flex; gap: 8px; }
++/* 候補に出すもの。オンが多いので、塗りつぶさず印と枠で見せる */
++.toggles { flex-wrap: wrap; margin-top: 10px; }
 +.chip {
 +  display: inline-flex;
 +  align-items: center;
@@ -30124,6 +30070,10 @@ index 000000000..af30c139a
 +.chip .chip-mark svg { width: 14px; height: 14px; }
 +.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 +.chip[aria-pressed="true"] .chip-mark { width: 14px; }
++.toggles .chip { font-weight: 400; color: var(--text-3); background: transparent; }
++.toggles .chip:hover { background: var(--surface-hover); }
++.toggles .chip[aria-pressed="true"] { background: var(--surface-2); border-color: transparent; color: var(--text); }
++.toggles .chip[aria-pressed="true"] .chip-mark { color: var(--focus); }
 +.forms .segmented button { padding: 4px 10px; font-size: 13px; }
 +
 +/* ---------- ホーム ---------- */
@@ -30387,6 +30337,7 @@ index 000000000..af30c139a
 +  .app { grid-template-columns: 220px 1fr; }
 +  .page { padding: 24px 24px 64px; }
 +  .row { flex-wrap: wrap; }
++  .row-text { min-width: 150px; }
 +  .select select { min-width: 180px; }
 +}
 +
@@ -30421,8 +30372,6 @@ index 000000000..af30c139a
 +}
 +.segmented button[aria-checked="true"] { color: #ffffff; }
 +.btn.primary { border-radius: 999px; }
-+.progress span { background: var(--spec); }
-+.tag.recommended { background: var(--gold-soft); color: #d7c8ff; }
 +.hero { background: #000000; border: 1px solid #2c2c2e; color: var(--text); }
 +.hero-moon svg { filter: drop-shadow(0 0 28px rgba(142, 123, 255, .35)); }
 +.hero-ai { color: var(--text-2); }
@@ -30465,7 +30414,6 @@ index 000000000..af30c139a
 +:root[data-theme="light"] .switch input::after { box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
 +:root[data-theme="light"] .segmented .thumb { background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
 +:root[data-theme="light"] .segmented button[aria-checked="true"] { color: #1d1d1f; }
-+:root[data-theme="light"] .tag.recommended { color: #7a2fb0; }
 +:root[data-theme="light"] .hero { background: #ffffff; border-color: var(--border); }
 +:root[data-theme="light"] .hero-moon svg { filter: drop-shadow(0 0 24px rgba(142, 123, 255, .28)); }
 +:root[data-theme="light"] .hero-meta span { color: var(--text); background: var(--bg); border-color: var(--border); }
@@ -30503,10 +30451,10 @@ index 000000000..af30c139a
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..bbe55c8ea
+index 000000000..36167709b
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1550 @@
+@@ -0,0 +1,1330 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -30543,13 +30491,9 @@ index 000000000..bbe55c8ea
 +    ai: '<path d="M12 2.5l1.9 4.6 4.6 1.9-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.9zM18.5 14l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/>',
 +    input: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10"/>',
 +    convert: '<path d="M4 5h9M8.5 3v2M6 5c0 4 3 7 7 8M11 5c-1 4-4 7-7 8M14 21l4-10 4 10M15.5 17.5h5"/>',
-+    assist: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3"/>',
-+    suggest: '<path d="M4 6h16M4 12h10M4 18h6"/><path d="M17 15l3 3-3 3"/>',
-+    privacy: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
 +    other: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
 +    check: '<path d="M4 12.5l5 5L20 6.5"/>',
 +    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
-+    shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
 +  };
 +
 +  function icon(name, cls) {
@@ -30568,11 +30512,7 @@ index 000000000..bbe55c8ea
 +
 +  if (native) {
 +    native.addEventListener('message', (event) => {
-+      const { id, result, event: pushed } = event.data || {};
-+      if (pushed) {
-+        onPushed(pushed);
-+        return;
-+      }
++      const { id, result } = event.data || {};
 +      const resolve = pending.get(id);
 +      if (resolve) {
 +        pending.delete(id);
@@ -30621,70 +30561,86 @@ index 000000000..bbe55c8ea
 +      search: 'AI の状態 今日の使い方 変換した回数 正答率 メモリ 応援',
 +    },
 +    {
-+      id: 'ai', title: 'AI 変換', icon: 'ai',
++      id: 'convert', title: '変換', icon: 'ai',
 +      groups: [
 +        {
-+          title: '変換', items: [
++          title: 'AI', items: [
 +            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換を使う', desc: 'オフでは Mozc と同じ変換になります。' },
 +            {
 +              type: 'think', key: 'asteria_think_preset', label: '思考時間',
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
-+            { type: 'live', id: 'ai-status', label: 'この PC', desc: () => gpuChips().join(' ・ ') },
++            {
++              // 専用の GPU(VRAM 3 GB 以上)がある PC では何も変わらないので出さない。
++              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
++              desc: 'オフでは、CPU で動く軽い AI になります。再起動で反映します。',
++              when: () => state.gpuVramGb < 3,
++              disabledWhen: () => !cfg().kotori_lm_enabled,
++            },
 +          ],
 +        },
 +        {
-+          title: '追加の AI', when: () => (state.models || []).some((m) => m.installed), items: [
-+            { type: 'models', label: '追加の AI', search: 'ダウンロード High Unreal Swallow 判定役 追加 モデル' },
-+          ],
-+        },
-+        {
-+          title: '入力中の動き', items: [
++          title: '入力中', items: [
 +            {
 +              type: 'switch', key: 'kotori_live_conversion', label: 'ライブ変換',
-+              desc: '手が止まると、変換した文字に入れ替わります。',
-+              example: 'きょうはいいてんき → 今日はいい天気', disabledWhen: () => !cfg().kotori_lm_enabled,
++              desc: '手が止まると、変換した文字に入れ替わります。', disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            {
 +              type: 'switch', key: 'kotori_lm_correction', label: '打ち間違いを補正する',
-+              desc: '打ち間違えた読みを直して変換します。どれだけ念入りに直すかは思考時間で変わります。',
 +              example: 'ありがとうごさいます → ありがとうございます',
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            {
++              type: 'switch', key: 'kotori_romaji_english', label: '英語の名前をローマ字のまま打つ',
++              example: 'ubuntuwoirete → Ubuntuを入れて',
++            },
++            { type: 'switch', key: 'use_auto_conversion', label: '句読点を打ったら変換する', search: '自動で変換 変換する記号' },
++            {
++              type: 'checks', key: 'auto_conversion_key', label: '変換する記号',
++              bits: [[1, '。', '句点'], [2, '、', '読点'], [4, '?', '疑問符'], [8, '!', '感嘆符']],
++              when: () => cfg().use_auto_conversion,
++            },
++          ],
++        },
++        {
++          title: '候補', items: [
++            {
++              type: 'toggles', label: '候補に出すもの', search: '特別な変換',
++              chips: [
++                ['use_single_kanji_conversion', '漢字 1 字', 'か → 火・課・蚊'],
++                ['use_symbol_conversion', '記号', 'やじるし → →・⇒'],
++                ['use_emoticon_conversion', '顔文字', 'かおもじ → (^_^)'],
++                ['use_emoji_conversion', '絵文字', 'はーと → ❤'],
++                ['use_t13n_conversion', 'カタカナ語の英語', 'こんぴゅーたー → computer'],
++                ['use_zip_code_conversion', '郵便番号の住所', '100-0001 → 東京都千代田区千代田'],
++                ['use_date_conversion', '日付と時刻', 'きょう → 今日の日付'],
++                ['use_number_conversion', '数字の書き方', '12 → 十二・Ⅻ'],
++                ['use_calculator', '計算', '1+2= → 3'],
++                ['use_spelling_correction', '読みの覚え違い', '間違えて覚えやすい読みを直した語'],
++                ['use_local_usage_dictionary', '言葉の使い分け', '候補の横に意味を出す'],
++              ],
++            },
++            {
 +              type: 'switch', key: 'kotori_homophone_hints', label: '同音語のヒント',
-+              desc: '同じ読みの語に、見分ける手がかりを添えます。',
 +              example: '足 ― 靴・靴下 / 脚 ― 椅子・机',
 +            },
 +            {
-+              type: 'switch', key: 'kotori_romaji_english', label: '英語の名前をローマ字のまま打つ',
-+              desc: '文に合えば英語の名前にします。',
-+              example: 'ubuntuwoirete → Ubuntuを入れて',
++              type: 'switch', key: 'asteria_space_skips_reading_top', label: 'ひらがなのままの候補を飛ばす',
++              desc: '1 番目が打った読みと同じなら、1 回目の Space で次の候補へ進みます。',
 +            },
 +          ],
 +        },
 +        {
-+          title: 'GPU', items: [
++          title: '予測', items: [
++            { type: 'switch', key: 'use_history_suggest', label: '入力履歴から予測する' },
++            { type: 'switch', key: 'use_dictionary_suggest', label: '辞書から予測する' },
 +            {
-+              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
-+              desc: '専用の GPU がない PC で、専用の GPU と同じ AI で動かします。再起動で反映します。',
++              type: 'switch', key: 'use_realtime_conversion', label: '1 番目に変換結果を出す',
++              example: 'きょうはいいてんき → 今日はいい天気',
 +            },
-+          ],
-+        },
-+        {
-+          title: '詳しい設定', items: [
++            { type: 'stepper', key: 'suggestions_size', label: '予測の候補数', min: 1, max: 9, unit: '件' },
 +            {
-+              type: 'select', key: 'kotori_lm_model', label: 'AI モデル',
-+              options: [[0, '自動(おすすめ)'], [1, 'zenz のみ(軽い)'], [2, 'zenz + LLM(GPU 向け)']],
-+            },
-+            {
-+              type: 'text', key: 'kotori_lm_model_path', label: 'LLM のファイル',
-+              desc: 'GGUF のファイル。空なら同梱のモデル。',
-+              placeholder: '同梱のモデルを使う', browse: true,
-+            },
-+            {
-+              type: 'button', label: '診断情報', button: '診断情報を見る…', action: showDiagnostics,
-+              desc: '不具合の報告用。入力した文字は含みません。',
++              type: 'stepper', key: 'kotori_suggest_min_chars', label: '予測を出し始める文字数', min: 1, max: 5, unit: '文字',
 +            },
 +          ],
 +        },
@@ -30694,7 +30650,7 @@ index 000000000..bbe55c8ea
 +      id: 'input', title: '入力', icon: 'input',
 +      groups: [
 +        {
-+          title: '基本', items: [
++          title: '文字', items: [
 +            {
 +              type: 'select', label: '入力のしかた',
 +              options: [[0, 'ローマ字'], [1, 'かな'], [2, 'ローマ字(キーで切り替え)'], [3, 'かな(キーで切り替え)']],
@@ -30718,197 +30674,90 @@ index 000000000..bbe55c8ea
 +              options: [[0, '入力モードに従う'], [1, 'いつも全角'], [2, 'いつも半角']],
 +            },
 +            {
-+              type: 'select', key: 'selection_shortcut', label: '数字キーで候補を選ぶ',
-+              options: [[0, '使わない'], [1, '1〜9'], [2, 'A〜L']],
-+            },
-+            {
 +              type: 'select', key: 'numpad_character_form', label: 'テンキーの数字',
 +              options: [[0, '入力モードに従う'], [1, '全角'], [2, '半角'], [3, '直接入力']],
 +            },
++            { type: 'switch', key: 'auto_switch_composition_mode', label: '英数字を自動で半角にする' },
++            { type: 'forms', label: '文字ごとの全角・半角', search: '文字の形 カタカナ 数字 英字 記号 前回と同じ' },
 +          ],
 +        },
 +        {
-+          title: 'キー操作', items: [
++          title: 'キー', items: [
 +            {
 +              type: 'select', key: 'session_keymap', label: 'キーの割り当て',
 +              options: [[-1, '既定(MS-IME と同じ)'], [2, 'MS-IME'], [1, 'ATOK'], [3, 'ことえり'], [0, '自分で変えた割り当て']],
 +              filter: ([v]) => v !== 0 || state.env.keymapCustomized || cfg().session_keymap === 0,
 +            },
 +            {
-+              type: 'button', label: 'キーを 1 つずつ変える', button: 'カスタマイズ…', action: () => openNative('keymap'),
++              type: 'button', label: 'キーを 1 つずつ変える', button: '変える…', action: () => openNative('keymap'),
 +            },
 +            {
-+              type: 'button', label: 'ローマ字の表', button: 'カスタマイズ…', action: () => openNative('romanTable'),
++              type: 'button', label: 'ローマ字の表', button: '変える…', action: () => openNative('romanTable'),
 +              desc: () => (state.env.romanTableCustomized ? '自分で変えた表を使っています。' : ''),
 +              disabledWhen: () => cfg().preedit_method !== 0,
 +            },
-+          ],
-+        },
-+      ],
-+    },
-+    {
-+      id: 'convert', title: '変換と辞書', icon: 'convert',
-+      groups: [
-+        {
-+          title: '学習', items: [
 +            {
-+              type: 'select', key: 'history_learning_level', label: '選んだ言葉を覚える',
-+              desc: '選び直した文も、次から同じ文で出します。',
-+              options: [[0, '覚える'], [1, '覚えた分だけ使う(新しく覚えない)'], [2, '覚えない']],
-+            },
-+            {
-+              type: 'button', label: '覚えた言葉を消す', button: '消す…', danger: true,
-+              action: () => clear('history', '覚えた言葉を消しますか?', '変換で覚えた言葉と、選び直した文をすべて消します。元には戻せません。'),
-+            },
-+          ],
-+        },
-+        {
-+          title: 'ユーザー辞書', items: [
-+            {
-+              type: 'button', label: 'ユーザー辞書', button: '開く…', action: () => openNative('dictionary'),
-+            },
-+          ],
-+        },
-+        {
-+          title: '特別な変換', items: [
-+            { type: 'switch', key: 'use_single_kanji_conversion', label: '漢字 1 字', example: 'か → 火・課・蚊' },
-+            { type: 'switch', key: 'use_symbol_conversion', label: '記号', example: 'やじるし → →・⇒' },
-+            { type: 'switch', key: 'use_emoticon_conversion', label: '顔文字', example: 'かおもじ → (^_^)' },
-+            { type: 'switch', key: 'use_emoji_conversion', label: '絵文字', example: 'はーと → ❤' },
-+            { type: 'switch', key: 'use_t13n_conversion', label: 'カタカナ語を英語に', example: 'こんぴゅーたー → computer' },
-+            { type: 'switch', key: 'use_zip_code_conversion', label: '郵便番号から住所', example: '100-0001 → 東京都千代田区千代田', desc: 'ハイフンを入れて打ちます。' },
-+            { type: 'switch', key: 'use_date_conversion', label: '日付と時刻', example: 'きょう → 今日の日付' },
-+            { type: 'switch', key: 'use_number_conversion', label: '数字の書き方', example: '12 → 十二・Ⅻ' },
-+            { type: 'switch', key: 'use_calculator', label: '計算', example: '1+2= → 3' },
-+            { type: 'switch', key: 'use_spelling_correction', label: '読みの覚え違いを候補に出す' },
-+            { type: 'switch', key: 'use_local_usage_dictionary', label: '言葉の使い分けを候補の横に出す' },
-+            {
-+              type: 'switch', key: 'asteria_space_skips_reading_top', label: '1 番目がひらがなのままなら、Space で 2 番目を選ぶ',
-+              desc: '打った読みと同じ候補で止まらず、1 回目の Space で次の候補へ進みます。',
-+            },
-+          ],
-+        },
-+      ],
-+    },
-+    {
-+      id: 'assist', title: '入力の補助', icon: 'assist',
-+      groups: [
-+        {
-+          title: '入力の補助', items: [
-+            {
-+              type: 'switch', key: 'auto_switch_composition_mode', label: '英数字を自動で半角にする',
-+            },
-+            {
-+              type: 'switch', key: 'use_auto_conversion', label: '句読点を打ったら変換する',
-+              desc: '下の記号を打つと、そこまでを変換します。',
-+            },
-+            {
-+              type: 'checks', key: 'auto_conversion_key', label: '変換する記号',
-+              bits: [[1, '。', '句点'], [2, '、', '読点'], [4, '?', '疑問符'], [8, '!', '感嘆符']],
-+              disabledWhen: () => !cfg().use_auto_conversion,
++              type: 'select', key: 'selection_shortcut', label: '数字キーで候補を選ぶ',
++              options: [[0, '使わない'], [1, '1〜9'], [2, 'A〜L']],
 +            },
 +            {
 +              type: 'select', key: 'shift_key_mode_switch', label: 'Shift を押しながら英字を打ったとき',
 +              options: [[0, '切り替えない'], [1, '英数字にする'], [2, 'カタカナにする']],
 +            },
-+            {
-+              type: 'switch', key: 'use_mode_indicator', label: '入力モード(あ・A)をカーソルの近くに出す',
-+            },
-+            {
-+              type: 'switch', key: 'asteria_share_input_mode', label: '入力モードをすべてのアプリで共有する',
-+            },
++            { type: 'env', key: 'imeHotKeyDisabled', label: 'Ctrl+Shift でキーボードを切り替えない' },
 +          ],
 +        },
 +        {
-+          title: '見た目', items: [
-+            {
-+              type: 'segmented', key: 'asteria_settings_theme', label: '設定画面の配色',
-+              options: [[0, 'Windows に合わせる'], [1, '明るい'], [2, '暗い']],
-+              search: 'ライト ダーク テーマ 色 明るい 暗い 配色 白 黒',
-+              recommended: 0, fallback: 0,
-+            },
-+            {
-+              // issue #353: 明るい表示の Windows でも読みやすいように、候補の窓の配色を選べるようにする。
-+              type: 'segmented', key: 'asteria_candidate_theme', label: '候補の窓の配色',
-+              options: [[0, 'Windows に合わせる'], [1, '明るい'], [2, '暗い']],
-+              desc: '「Windows に合わせる」は、Windows の設定の「アプリ モード」に合わせます。次に候補の窓を出すときから変わります。',
-+              search: 'ライト ダーク テーマ 色 明るい 暗い 配色',
-+              recommended: 0, fallback: 0,
-+            },
-+          ],
-+        },
-+        {
-+          title: '全角・半角', items: [
-+            { type: 'forms', label: '文字の形', search: '全角 半角 カタカナ 数字 英字 記号 前回と同じ' },
++          title: '入力モード', items: [
++            { type: 'switch', key: 'use_mode_indicator', label: '入力モード(あ・A)をカーソルの近くに出す' },
++            { type: 'switch', key: 'asteria_share_input_mode', label: '入力モードをすべてのアプリで共有する' },
 +          ],
 +        },
 +      ],
 +    },
 +    {
-+      id: 'suggest', title: '予測', icon: 'suggest',
-+      lead: '続きになる言葉があるときだけ窓に出します。Space の変換の結果は変わりません。',
-+      groups: [
-+        {
-+          title: '予測の元', items: [
-+            { type: 'switch', key: 'use_history_suggest', label: '入力履歴から予測する' },
-+            { type: 'switch', key: 'use_dictionary_suggest', label: 'システム辞書から予測する' },
-+          ],
-+        },
-+        {
-+          title: '出し方', items: [
-+            {
-+              type: 'switch', key: 'use_realtime_conversion', label: '1 番目に変換結果を出す',
-+              desc: '打っている読みを変換した結果を、入力中の窓の 1 番目に出します。Tab や ↓ で選べます。',
-+              example: 'きょうはいいてんき → 今日はいい天気',
-+            },
-+            { type: 'stepper', key: 'suggestions_size', label: '予測の候補数', min: 1, max: 9, unit: '件' },
-+            {
-+              type: 'stepper', key: 'kotori_suggest_min_chars', label: '予測を出し始める文字数', min: 1, max: 5, unit: '文字',
-+            },
-+          ],
-+        },
-+        {
-+          title: '入力履歴', items: [
-+            {
-+              type: 'button', label: '使っていない履歴を消す', button: '消す…',
-+              action: () => clear('unusedPrediction', '使っていない履歴を消しますか?', 'しばらく使っていない入力履歴を消します。'),
-+            },
-+            {
-+              type: 'button', label: '入力履歴をすべて消す', button: 'すべて消す…', danger: true,
-+              action: () => clear('prediction', '入力履歴をすべて消しますか?', '予測に使う入力履歴をすべて消します。元には戻せません。'),
-+            },
-+          ],
-+        },
-+      ],
-+    },
-+    {
-+      id: 'privacy', title: 'プライバシー', icon: 'privacy',
++      id: 'learn', title: '学習と辞書', icon: 'convert',
 +      lead: '入力した文字・覚えた言葉・使い方は外に送りません。AI もこの PC の中だけで動きます。',
 +      groups: [
 +        {
-+          title: '一時的に止める', items: [
++          title: '学習', items: [
 +            {
-+              type: 'switch', key: 'incognito_mode', label: 'シークレットモード',
-+              desc: '学習・履歴・ユーザー辞書を止めます。',
++              type: 'select', key: 'history_learning_level', label: '選んだ言葉を覚える',
++              options: [[0, '覚える'], [1, '覚えた分だけ使う(新しく覚えない)'], [2, '覚えない']],
 +            },
 +            {
-+              type: 'switch', key: 'presentation_mode', label: 'プレゼンテーションモード',
-+              desc: '入力中の予測の窓を出しません。',
-+              disabledWhen: () => !cfg().use_history_suggest && !cfg().use_dictionary_suggest,
++              type: 'switch', key: 'incognito_mode', label: 'シークレットモード',
++              desc: '学習・履歴・ユーザー辞書を止めます。', search: 'プライバシー',
 +            },
 +          ],
 +        },
 +        {
-+          title: '誤変換の報告',
-+          items: [
++          title: '辞書', items: [
++            { type: 'button', label: 'ユーザー辞書', button: '開く…', action: () => openNative('dictionary') },
++          ],
++        },
++        {
++          title: '誤変換の記録', items: [
 +            {
 +              type: 'switch', key: 'kotori_recent_conversions', label: '直近の変換をこの PC に残す',
-+              desc: '誤変換を見つけたときに、読み・前の文・候補・確定した語をあとから確かめられます。直近の 20 件と、1 番目の候補から選び直した変換を 300 件まで残します。外へは送りません。',
++              desc: '直近の 20 件と、1 番目から選び直した変換を 300 件まで残し、あとから確かめられます。外へは送りません。',
++              search: '誤変換 報告 プライバシー',
 +            },
 +            {
-+              type: 'recent', label: '直近の変換',
-+              search: '誤変換 報告 直近 候補 読み 前の文 書き出す 消す',
-+              desc: '確認したいときにだけ、この PC の記録を読みます。',
++              type: 'recent', label: '直近の変換', when: () => cfg().kotori_recent_conversions,
++              search: '誤変換 報告 候補 読み 前の文 書き出す 消す',
++            },
++          ],
++        },
++        {
++          title: '消す', items: [
++            {
++              type: 'button', label: '覚えた言葉', button: '消す…', danger: true, search: '学習 履歴 消去',
++              action: () => clear('history', '覚えた言葉を消しますか?', '変換で覚えた言葉と、選び直した文をすべて消します。元には戻せません。'),
++            },
++            {
++              type: 'button', label: '予測に使う入力履歴', button: '消す…', danger: true, search: '予測 消去',
++              action: () => clear('prediction', '入力履歴をすべて消しますか?', '予測に使う入力履歴をすべて消します。元には戻せません。'),
 +            },
 +          ],
 +        },
@@ -30918,25 +30767,36 @@ index 000000000..bbe55c8ea
 +      id: 'other', title: 'その他', icon: 'other',
 +      groups: [
 +        {
-+          title: 'Windows', items: [
-+            { type: 'switch', key: 'check_default', label: '起動したときに Asteria が既定の IME か確かめる' },
-+            { type: 'env', key: 'imeHotKeyDisabled', label: 'Ctrl+Shift でキーボードを切り替えない' },
++          title: '見た目', items: [
 +            {
-+              type: 'button', label: '辞書の先読みと管理者の設定', button: '開く…', shield: true, action: () => openNative('administration'),
-+              desc: '管理者の権限が要ります。',
++              // 設定画面と候補の窓(issue #353)をいつも同じ配色にする。
++              type: 'segmented', key: 'asteria_settings_theme', also: 'asteria_candidate_theme', label: '配色',
++              options: [[0, 'Windows に合わせる'], [1, '明るい'], [2, '暗い']],
++              desc: 'この画面と候補の窓の色です。',
++              search: 'ライト ダーク テーマ 色 白 黒',
++              fallback: 0,
 +            },
 +          ],
 +        },
 +        {
-+          title: 'お知らせ', items: [
-+            { type: 'env', key: 'supportReminder', label: 'GitHub での応援のお願いを通知で表示する', desc: '3 日に 1 回です。' },
++          title: '追加の AI', when: () => (state.models || []).some((m) => m.installed), items: [
++            { type: 'models', label: '追加の AI', search: 'High Unreal Swallow 判定役 モデル 消す' },
 +          ],
 +        },
 +        {
-+          title: '初期設定', items: [
++          title: 'お知らせ', items: [
++            { type: 'env', key: 'supportReminder', label: 'GitHub での応援のお願いを通知で出す', desc: '3 日に 1 回です。' },
++          ],
++        },
++        {
++          title: '困ったとき', items: [
 +            {
-+              type: 'button', label: '設定を初期設定に戻す', button: '戻す…', danger: true, action: resetDefaults,
-+              desc: '覚えた言葉と辞書は残ります。',
++              type: 'button', label: '診断情報', button: '見る…', action: showDiagnostics,
++              desc: '不具合の報告用。入力した文字は含みません。',
++            },
++            {
++              type: 'button', label: '設定を最初の状態に戻す', button: '戻す…', danger: true, action: resetDefaults,
++              desc: '覚えた言葉と辞書は残ります。', search: '初期設定 初期化 リセット',
 +            },
 +          ],
 +        },
@@ -30946,8 +30806,8 @@ index 000000000..bbe55c8ea
 +
 +  // ---------------------------------------------------------------- 状態
 +  const state = {
-+    config: {}, env: {}, page: 'home', query: '', status: null,
-+    models: [], downloads: {}, gpuVramGb: 0,
++    config: {}, env: {}, page: 'home', query: '', status: null, formsOpen: false,
++    models: [], gpuVramGb: 0,
 +  };
 +  const rows = [];  // 今の画面の行(状態が変わったら見直す)
 +
@@ -31092,7 +30952,7 @@ index 000000000..bbe55c8ea
 +
 +  async function resetDefaults() {
 +    if (!await confirmDialog('設定を初期設定に戻しますか?',
-+      'すべての設定を最初の状態に戻します。覚えた言葉・入力履歴・ユーザー辞書・管理者の設定はそのまま残ります。',
++      'すべての設定を最初の状態に戻します。覚えた言葉・入力履歴・ユーザー辞書はそのまま残ります。',
 +      '初期設定に戻す', true)) return;
 +    const result = await call('defaults');
 +    if (!result.ok) return;
@@ -31168,17 +31028,12 @@ index 000000000..bbe55c8ea
 +    group.append(thumb);
 +    const options = item.options.filter(item.filter || (() => true));
 +    const buttons = options.map(([v, label]) => {
-+      const off = item.optionDisabled ? item.optionDisabled(v) : false;
-+      const button = h('button', { type: 'button', role: 'radio', 'data-value': v, text: label,
-+        'aria-disabled': off ? 'true' : null, class: off ? 'unavailable' : null });
-+      button.addEventListener('click', () => {
-+        if (!(item.optionDisabled && item.optionDisabled(v))) choose(v, true);
-+      });
++      const button = h('button', { type: 'button', role: 'radio', 'data-value': v, text: label });
++      button.addEventListener('click', () => choose(v, true));
 +      group.append(button);
 +      return button;
 +    });
-+    const note = h('div', { class: 'row-desc' });
-+    const row = rowShell(item, group, note);
++    const row = rowShell(item, group);
 +    group.setAttribute('aria-labelledby', row.labelId);
 +    const place = () => {
 +      const current = buttons.find((b) => b.getAttribute('aria-checked') === 'true');
@@ -31189,6 +31044,7 @@ index 000000000..bbe55c8ea
 +    function choose(v, user) {
 +      if (user) {
 +        cfg()[item.key] = v;
++        if (item.also) cfg()[item.also] = v;
 +        scheduleSave();
 +      }
 +      for (const b of buttons) {
@@ -31197,20 +31053,17 @@ index 000000000..bbe55c8ea
 +        b.tabIndex = on ? 0 : -1;
 +        if (on && user) b.focus();
 +      }
-+      const recommended = item.recommended === v ? ' ' : '';
-+      note.textContent = item.note ? item.note(v) + recommended : '';
 +      requestAnimationFrame(place);
 +    }
 +    group.addEventListener('keydown', (e) => {
 +      const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 +      if (!(e.key in keys)) return;
 +      e.preventDefault();
-+      const values = options.map(([v]) => v).filter((v) => !(item.optionDisabled && item.optionDisabled(v)));
++      const values = options.map(([v]) => v);
 +      const index = values.indexOf(cfg()[item.key]);
 +      choose(values[(index + keys[e.key] + values.length) % values.length], true);
 +    });
 +    new ResizeObserver(place).observe(group);
-+    // 今の値が選べない段階(追加の AI のない High・Unreal など)なら、実際に動いている Standard を選んで見せる。
 +    row.refresh = () => {
 +      const v = cfg()[item.key];
 +      choose(options.some(([o]) => o === v) ? v : (item.fallback ?? v), false);
@@ -31224,8 +31077,7 @@ index 000000000..bbe55c8ea
 +    const name = h('output', { class: 'think-name', 'aria-live': 'polite' });
 +    const ends = h('div', { class: 'think-ends', 'aria-hidden': 'true' },
 +      h('span', { text: '速い' }), h('span', { text: '正確' }));
-+    const canvas = h('canvas', { class: 'think-sparks', 'aria-hidden': 'true' });
-+    const box = h('div', { class: 'think' }, canvas, h('div', { class: 'think-head' }, name), input, ends);
++    const box = h('div', { class: 'think' }, h('div', { class: 'think-head' }, name), input, ends);
 +    const row = rowShell(item, box);
 +    input.setAttribute('aria-labelledby', row.labelId);
 +    const show = (p) => {
@@ -31236,10 +31088,7 @@ index 000000000..bbe55c8ea
 +      input.style.setProperty('--fill', `${k * 100}%`);
 +      box.style.setProperty('--k', k);
 +      input.style.setProperty('--k', k);
-+      box.classList.toggle('max', p === 8);
-+      if (kickSparks) kickSparks();
 +    };
-+    const kickSparks = startSparks(canvas, input);
 +    input.addEventListener('input', () => show(Number(input.value)));
 +    input.addEventListener('change', () => {
 +      const p = Number(input.value);
@@ -31254,72 +31103,6 @@ index 000000000..bbe55c8ea
 +      show(p);
 +    };
 +    return row;
-+  }
-+
-+  // 思考時間のつまみから出る火花。段が上がるほど多く・速く出す。見えている間だけ描き、粒がなくなったら止める
-+  // (設定画面を開いたままでも CPU を使い続けない)。動きを減らす設定と、つまみが使えないときは出さない。
-+  function startSparks(canvas, input) {
-+    const ctx = canvas.getContext('2d');
-+    const colors = ['#2997ff', '#8e7bff', '#bf5af2', '#ff375f'];
-+    const still = matchMedia('(prefers-reduced-motion: reduce)');
-+    const parts = [];
-+    let visible = false;
-+    let running = false;
-+    const rate = () => {
-+      if (!visible || still.matches || input.disabled || document.hidden) return 0;
-+      const k = (Number(input.value) - 1) / 7;
-+      return k * k * 2.6;
-+    };
-+    const frame = () => {
-+      const dpr = devicePixelRatio || 1;
-+      const w = canvas.clientWidth, hgt = canvas.clientHeight;
-+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) {
-+        canvas.width = Math.round(w * dpr);
-+        canvas.height = Math.round(hgt * dpr);
-+      }
-+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-+      const cr = canvas.getBoundingClientRect();
-+      const ir = input.getBoundingClientRect();
-+      const k = (Number(input.value) - 1) / 7;
-+      const x = ir.left - cr.left + 9 + k * (ir.width - 18);
-+      const y = ir.top - cr.top + ir.height / 2;
-+      for (let n = Math.floor(rate() + Math.random()); n > 0; n--) {
-+        const a = Math.random() * Math.PI * 2;
-+        const s = (0.4 + Math.random()) * (0.5 + k * 1.8);
-+        parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 0.3, life: 1,
-+          c: colors[(Math.random() * colors.length) | 0] });
-+      }
-+      ctx.clearRect(0, 0, w, hgt);
-+      for (let i = parts.length - 1; i >= 0; i--) {
-+        const p = parts[i];
-+        p.x += p.vx; p.y += p.vy; p.vy += 0.02; p.life -= 0.025;
-+        if (p.life <= 0) { parts.splice(i, 1); continue; }
-+        ctx.globalAlpha = p.life;
-+        ctx.fillStyle = p.c;
-+        ctx.beginPath();
-+        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
-+        ctx.fill();
-+      }
-+      ctx.globalAlpha = 1;
-+      if (parts.length || rate() > 0) {
-+        requestAnimationFrame(frame);
-+      } else {
-+        running = false;
-+      }
-+    };
-+    const kick = () => {
-+      if (running || rate() <= 0) return;
-+      running = true;
-+      requestAnimationFrame(frame);
-+    };
-+    new IntersectionObserver((entries) => {
-+      visible = entries.some((e) => e.isIntersecting);
-+      kick();
-+    }).observe(canvas);
-+    input.addEventListener('input', kick);
-+    document.addEventListener('visibilitychange', kick);
-+    still.addEventListener('change', kick);
-+    return kick;
 +  }
 +
 +  function buildStepper(item) {
@@ -31364,34 +31147,29 @@ index 000000000..bbe55c8ea
 +    return row;
 +  }
 +
-+  function buildText(item) {
-+    const input = h('input', { class: 'text-input', type: 'text', placeholder: item.placeholder, spellcheck: 'false' });
-+    const browse = item.browse ? h('button', { class: 'btn', type: 'button', text: '参照…' }) : null;
-+    const row = rowShell(item, [input, browse]);
-+    input.setAttribute('aria-labelledby', row.labelId);
-+    input.addEventListener('change', () => {
-+      cfg()[item.key] = input.value.trim();
-+      scheduleSave();
-+    });
-+    if (browse) {
-+      browse.addEventListener('click', async () => {
-+        const result = await call('open', { target: 'browseModel' });
-+        if (result.ok && result.path) {
-+          input.value = result.path;
-+          cfg()[item.key] = result.path;
-+          scheduleSave();
-+        }
++  // 1 つずつオン・オフする小さなボタンの並び。例は、指したときに出す。
++  function buildToggles(item) {
++    const chips = item.chips.map(([key, label, example]) => {
++      const chip = h('button', { type: 'button', class: 'chip', 'aria-pressed': 'false', title: example },
++        h('span', { class: 'chip-mark', 'aria-hidden': 'true' }, icon('check')), label);
++      chip.addEventListener('click', () => {
++        cfg()[key] = !cfg()[key];
++        scheduleSave();
++        row.refresh();
 +      });
-+    }
++      return [key, chip];
++    });
++    const row = rowShell(item, null,
++      h('div', { class: 'chips toggles', role: 'group' }, chips.map(([, chip]) => chip)));
++    row.querySelector('.toggles').setAttribute('aria-labelledby', row.labelId);
 +    row.refresh = () => {
-+      if (document.activeElement !== input) input.value = cfg()[item.key] || '';
++      for (const [key, chip] of chips) chip.setAttribute('aria-pressed', cfg()[key] ? 'true' : 'false');
 +    };
 +    return row;
 +  }
 +
 +  function buildButton(item) {
-+    const button = h('button', { class: `btn${item.danger ? ' danger' : ''}`, type: 'button' },
-+      item.shield ? icon('shield', 'shield') : null, item.button);
++    const button = h('button', { class: `btn${item.danger ? ' danger' : ''}`, type: 'button', text: item.button });
 +    button.addEventListener('click', item.action);
 +    const row = rowShell(item, button);
 +    button.setAttribute('aria-describedby', row.labelId);
@@ -31419,7 +31197,7 @@ index 000000000..bbe55c8ea
 +
 +    async function load() {
 +      if (!cfg().kotori_recent_conversions) {
-+        status.textContent = '上のスイッチを入れると、ここに直近の変換が出ます。まだ何も保存していません。';
++        status.textContent = '';
 +        list.replaceChildren();
 +        exportButton.disabled = clearButton.disabled = true;
 +        return;
@@ -31474,19 +31252,6 @@ index 000000000..bbe55c8ea
 +    return row;
 +  }
 +
-+  function buildLive(item) {
-+    const status = h('div', { class: 'row-desc', id: item.id });
-+    const row = rowShell(item, null, status);
-+    row.refresh = () => {
-+      const desc = row.querySelector('.row-desc:not([id="' + item.id + '"])');
-+      if (desc) desc.textContent = gpuChips().join(' ・ ');
-+      const st = state.status;
-+      // 動いていない・縮小動作中のときだけ理由の文を出し、ふだんは短い言葉にする。
-+      status.textContent = !st ? '確かめています' : (st.state === 'error' || st.state === 'degraded') ? st.ai : (STATE_WORDS[st.state] || ['確かめています'])[0];
-+    };
-+    return row;
-+  }
-+
 +  const FORM_GROUPS = {
 +    'ア': 'カタカナ', 'A': '英字', '0': '数字', '(){}[]': 'かっこ', '.,': 'ピリオド・カンマ',
 +    '。、': '句読点', '・「」': '中黒・かぎかっこ', '"\'': '引用符', ':;': 'コロン・セミコロン',
@@ -31495,16 +31260,27 @@ index 000000000..bbe55c8ea
 +  // 名前のない組は「記号」と、その文字を並べて出す。
 +  const formGroupName = (group) => FORM_GROUPS[group] || `記号 ${[...group].join(' ')}`;
 +  const formGroupChars = (group) => (FORM_GROUPS[group] && !['ア', '0', 'A'].includes(group) ? [...group].join(' ') : '');
-+  const FORMS = [[1, '全角'], [0, '半角'], [2, '前回と同じ']];
++  const FORMS = [[1, '全角'], [0, '半角'], [2, '前回']];
 +
 +  function buildForms(item) {
 +    const table = h('table', { class: 'forms' });
-+    const wrap = h('div', {},
-+      h('div', { class: 'row-desc', text: '「前回と同じ」は最後に選んだ形を使います。' }),
++    const body = h('div', { class: 'fold-body', id: newId('fold') },
++      h('div', { class: 'row-desc', text: '「前回」は、最後に選んだ形と同じにします。' }),
 +      table);
-+    const row = h('div', { class: 'row', 'data-search': searchText(item) }, h('div', { class: 'row-text' },
-+      h('div', { class: 'row-label' }, highlight(item.label)), wrap));
++    const toggle = h('button', { class: 'btn', type: 'button', 'aria-controls': body.id });
++    const row = rowShell(item, toggle);
++    row.classList.add('fold');
++    row.append(body);
++    toggle.setAttribute('aria-describedby', row.labelId);
++    toggle.addEventListener('click', () => {
++      state.formsOpen = !state.formsOpen;
++      row.refresh();
++    });
 +    row.refresh = () => {
++      toggle.textContent = state.formsOpen ? '閉じる' : '変える…';
++      toggle.setAttribute('aria-expanded', state.formsOpen ? 'true' : 'false');
++      body.hidden = !state.formsOpen;
++      if (!state.formsOpen) return;
 +      const rules = cfg().character_form_rules || [];
 +      table.replaceChildren(h('tr', {},
 +        h('th', { text: '文字' }), h('th', { text: '打っている間' }), h('th', { text: '変換した後' })));
@@ -31554,25 +31330,8 @@ index 000000000..bbe55c8ea
 +        const info = h('div', { class: 'model-info' },
 +          h('div', { class: 'row-label' }, m.title, h('span', { class: 'tag', text: tier })),
 +          h('div', { class: 'row-desc', text: `${gb(m.size)} ・ GPU のメモリ約 ${m.vramGb} GB ・ ${m.license}` }));
-+        const actions = h('div', { class: 'control' });
-+        const dl = state.downloads[m.id];
-+        if (m.installed) {
-+          actions.append(h('span', { class: 'model-ok' }, icon('check'), '入っています'),
-+            h('button', { class: 'btn danger', type: 'button', text: '削除…', onclick: () => deleteModel(m) }));
-+        } else if (dl && dl.running) {
-+          const pct = dl.total ? Math.floor((dl.received / dl.total) * 100) : 0;
-+          const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': `${m.title}を受け取っています` },
-+            h('span', {}));
-+          bar.firstChild.style.setProperty('width', `${pct}%`);
-+          actions.append(h('div', { class: 'progress-wrap' }, bar,
-+            h('span', { class: 'row-desc', text: `${gb(dl.received)} / ${gb(dl.total)}(${pct}%)` })),
-+          h('button', { class: 'btn', type: 'button', text: '取り消す', onclick: () => call('cancelDownload', { model: m.id }) }));
-+        } else if (!m.fits) {
-+          actions.append(h('span', { class: 'row-desc', text: `この PC の GPU(${state.gpuVramGb.toFixed(0)} GB)では動かせません` }));
-+        } else {
-+          const resume = m.received ? '続きを受け取る' : `ダウンロード(${gb(m.size)})`;
-+          actions.append(h('button', { class: 'btn primary', type: 'button', text: resume, onclick: () => downloadModel(m) }));
-+        }
++        const actions = h('div', { class: 'control' },
++          h('button', { class: 'btn danger', type: 'button', text: '削除…', onclick: () => deleteModel(m) }));
 +        return h('div', { class: 'model' }, info, actions);
 +      }));
 +    };
@@ -31584,28 +31343,10 @@ index 000000000..bbe55c8ea
 +    if (!result.ok) return;
 +    state.models = result.models;
 +    state.gpuVramGb = result.gpuVramGb || 0;
-+    for (const m of state.models) {
-+      if (m.downloading) state.downloads[m.id] = { running: true, received: m.received || 0, total: m.size };
-+    }
-+  }
-+
-+  async function downloadModel(m) {
-+    if (!await confirmDialog(`${m.title} をダウンロードしますか?`,
-+      `大きさ ${gb(m.size)}。Hugging Face から受け取り、決めた指紋と一致したものだけを使います。\n` +
-+      `受け取るだけで、打った文字・覚えた言葉・使い方は送りません。\nライセンス: ${m.license}(${m.source})`,
-+      'ダウンロード', false)) return;
-+    state.downloads[m.id] = { running: true, received: m.received || 0, total: m.size };
-+    refreshRows();
-+    const result = await call('download', { model: m.id });
-+    if (!result.ok) {
-+      state.downloads[m.id] = null;
-+      toast(result.message, 'bad');
-+      refreshRows();
-+    }
 +  }
 +
 +  async function deleteModel(m) {
-+    if (!await confirmDialog(`${m.title} を消しますか?`, `${gb(m.size)} を空けます。必要になったら、もう一度ダウンロードできます。`, '消す', true)) return;
++    if (!await confirmDialog(`${m.title} を消しますか?`, `${gb(m.size)} を空けます。今の版では使っていないので、変換は変わりません。`, '消す', true)) return;
 +    const result = await call('deleteModel', { model: m.id });
 +    if (!result.ok) {
 +      toast(result.message, 'bad');
@@ -31615,19 +31356,6 @@ index 000000000..bbe55c8ea
 +    await loadModels();
 +    render();
 +    toast('消しました。');
-+  }
-+
-+  async function onPushed(e) {
-+    if (e.event === 'download') {
-+      state.downloads[e.id] = { running: true, received: e.received, total: e.total };
-+      refreshRows();
-+    } else if (e.event === 'downloadDone') {
-+      state.downloads[e.id] = null;
-+      await loadModels();
-+      render();
-+      if (e.state === 'done') toast('受け取りました。変換の品質で選べます。');
-+      else if (e.state === 'error') toast(e.message || '受け取れませんでした。', 'bad');
-+    }
 +  }
 +
 +  function buildRow(item) {
@@ -31651,9 +31379,8 @@ index 000000000..bbe55c8ea
 +      case 'stepper': row = buildStepper(item); break;
 +      case 'think': row = buildThink(item); break;
 +      case 'checks': row = buildChecks(item); break;
-+      case 'text': row = buildText(item); break;
++      case 'toggles': row = buildToggles(item); break;
 +      case 'button': row = buildButton(item); break;
-+      case 'live': row = buildLive(item); break;
 +      case 'forms': row = buildForms(item); break;
 +      case 'models': row = buildModels(item); break;
 +      case 'recent': row = buildRecent(item); break;
@@ -31668,6 +31395,7 @@ index 000000000..bbe55c8ea
 +    applyTheme();
 +    for (const row of rows) {
 +      if (row.refresh) row.refresh();
++      row.hidden = row.item.when ? !row.item.when() : false;
 +      const disabled = row.item.disabledWhen ? row.item.disabledWhen() : false;
 +      row.classList.toggle('disabled', disabled);
 +      row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
@@ -31683,7 +31411,8 @@ index 000000000..bbe55c8ea
 +
 +  function searchText(item) {
 +    return normalize([item.label, text(item.desc), item.example, item.search,
-+      ...(item.options || []).map(([, label]) => label)].join(' '));
++      ...(item.options || []).map(([, label]) => label),
++      ...(item.chips || []).flatMap(([, label, example]) => [label, example])].join(' '));
 +  }
 +
 +  function highlight(value) {
@@ -31711,7 +31440,7 @@ index 000000000..bbe55c8ea
 +    for (const page of PAGES) {
 +      let count = 0;
 +      if (q && page.groups) {
-+        for (const group of page.groups) for (const item of group.items) if (matches(page, group, item)) count++;
++        for (const group of page.groups) if (!group.when || group.when()) for (const item of group.items) if ((!item.when || item.when()) && matches(page, group, item)) count++;
 +      }
 +      if (q && !count) continue;
 +      const button = h('button', {
@@ -31726,6 +31455,7 @@ index 000000000..bbe55c8ea
 +    for (const group of groups) {
 +      if (group.when && !group.when()) continue;
 +      const items = group.items.filter((item) => matches(page, group, item));
++      if (state.query && !items.some((item) => !item.when || item.when())) continue;
 +      if (!items.length) continue;
 +      const card = h('div', { class: 'card' }, items.map(buildRow));
 +      container.append(h('section', { class: 'group', 'aria-label': group.title },
@@ -31786,7 +31516,7 @@ index 000000000..bbe55c8ea
 +        row.classList.add('flash');
 +      }
 +    }
-+    if (id === 'home' || id === 'ai') refreshStatus();
++    if (id === 'home') refreshStatus();
 +  }
 +
 +  // ---------------------------------------------------------------- ホーム
@@ -31908,10 +31638,8 @@ index 000000000..bbe55c8ea
 +    if (result.ok) {
 +      state.status = result;
 +      updateHome();
-+      const live = document.getElementById('ai-status');
-+      if (live) live.textContent = result.state === 'error' ? result.ai : (STATE_WORDS[result.state] || ['確かめています'])[0];
 +    }
-+    if (!state.query && (state.page === 'home' || state.page === 'ai') && !document.hidden) {
++    if (!state.query && state.page === 'home' && !document.hidden) {
 +      statusTimer = setTimeout(refreshStatus, 2000);
 +    }
 +  }
@@ -31990,17 +31718,17 @@ index 000000000..bbe55c8ea
 +      use_spelling_correction: true, auto_switch_composition_mode: true, use_auto_conversion: false,
 +      auto_conversion_key: 13, shift_key_mode_switch: 1, use_mode_indicator: true, asteria_share_input_mode: false,
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
-+      incognito_mode: false, presentation_mode: false, check_default: true, kotori_lm_enabled: true,
-+      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_lm_model: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
++      incognito_mode: false, kotori_lm_enabled: true,
++      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_lm_correction: true, kotori_ai_typo_correction: false, kotori_live_conversion: false,
 +      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false,
-+      kotori_lm_model_path: '', use_local_usage_dictionary: true, kotori_recent_conversions: false,
++      use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
 +        ['"\'', 1, 2], [':;', 0, 2], ['#%&@$^_|`\\', 0, 2], ['~', 1, 2], ['<>=+-/*', 0, 2], ['?!', 1, 2],
 +      ].map(([group, preedit, conversion]) => ({ group, preedit, conversion })),
 +    },
 +    env: {
-+      version: '3.34.6470.100(見本)', gpu: 'このPCのGPU: NVIDIA GeForce RTX 3060(VRAM 12 GB)。Standard以上を使えます。',
++      version: '3.34.6470.100(見本)', gpu: 'このPCのGPU: NVIDIA GeForce RTX 3060(VRAM 12 GB)。AI はこの GPU で動きます。',
 +      imeHotKeyDisabled: false, supportReminder: true, keymapCustomized: false, romanTableCustomized: false,
 +    },
 +    conversions: 1234,
@@ -35047,6 +34775,182 @@ index b3bf25072..ff43d8e8f 100644
  TEST_F(CollocationRewriterTest, MagurowoKaitai) {
    // Make the following Segments:
    // "まぐろを" | "かいたい"
+diff --git a/src/rewriter/command_rewriter.cc b/src/rewriter/command_rewriter.cc
+index eed4bcdca..320a5a174 100644
+--- a/src/rewriter/command_rewriter.cc
++++ b/src/rewriter/command_rewriter.cc
+@@ -53,16 +53,13 @@ constexpr char kDescription[] = "設定を変更します";
+ 
+ constexpr char kIncoginitoModeOn[] = "シークレットモードをオン";
+ constexpr char kIncoginitoModeOff[] = "シークレットモードをオフ";
+-constexpr char kDisableAllSuggestionOn[] = "サジェスト機能の一時停止";
+-constexpr char kDisableAllSuggestionOff[] = "サジェスト機能を元に戻す";
+ 
+ // Trigger CommandRewriter if and only if the Segment::key is one of
+ // kTriggerKeys[]
++// Asteria: 予測をまとめて止める設定(プレゼンテーションモード)はないので、その候補も出さない。
+ constexpr absl::string_view kTriggerKeys[] = {
+-    "こまんど",      "しーくれっと", "しーくれっともーど", "ひみつ",
+-    "ぷらいばしー",  "ぷらいべーと", "さじぇすと",         "ぷれぜんてーしょん",
+-    "ぷれぜん",      "よそく",       "よそくにゅうりょく", "よそくへんかん",
+-    "すいそくこうほ"};
++    "こまんど", "しーくれっと", "しーくれっともーど",
++    "ひみつ",   "ぷらいばしー", "ぷらいべーと"};
+ 
+ // Trigger Values for all commands
+ constexpr absl::string_view kCommandValues[] = {"コマンド"};
+@@ -72,10 +69,6 @@ constexpr absl::string_view kIncognitoModeValues[] = {
+     "秘密", "シークレット", "シークレットモード", "プライバシー",
+     "プライベート"};
+ 
+-constexpr absl::string_view kDisableAllSuggestionValues[] = {
+-    "サジェスト",         "予測",    "予測入力", "予測変換",
+-    "プレゼンテーション", "プレゼン"};
+-
+ bool FindString(const absl::string_view query,
+                 const absl::Span<const absl::string_view> values) {
+   return absl::c_find(values, query) != values.end();
+@@ -97,11 +90,6 @@ converter::Candidate* InsertCommandCandidate(Segment* segment,
+   candidate->inner_segment_boundary.clear();
+   return candidate;
+ }
+-
+-bool IsSuggestionEnabled(const config::Config& config) {
+-  return config.use_history_suggest() || config.use_dictionary_suggest() ||
+-         config.use_realtime_conversion();
+-}
+ }  // namespace
+ 
+ void CommandRewriter::InsertIncognitoModeToggleCommand(
+@@ -120,27 +108,6 @@ void CommandRewriter::InsertIncognitoModeToggleCommand(
+   candidate->content_value = candidate->value;
+ }
+ 
+-void CommandRewriter::InsertDisableAllSuggestionToggleCommand(
+-    const config::Config& config, Segment* segment, size_t reference_pos,
+-    size_t insert_pos) const {
+-  if (!IsSuggestionEnabled(config)) {
+-    return;
+-  }
+-
+-  converter::Candidate* candidate =
+-      InsertCommandCandidate(segment, reference_pos, insert_pos);
+-
+-  DCHECK(candidate);
+-  if (config.presentation_mode()) {
+-    candidate->value = kDisableAllSuggestionOff;
+-    candidate->command = converter::Candidate::DISABLE_PRESENTATION_MODE;
+-  } else {
+-    candidate->value = kDisableAllSuggestionOn;
+-    candidate->command = converter::Candidate::ENABLE_PRESENTATION_MODE;
+-  }
+-  candidate->content_value = candidate->value;
+-}
+-
+ bool CommandRewriter::RewriteSegment(const config::Config& config,
+                                      Segment* segment) const {
+   DCHECK(segment);
+@@ -149,7 +116,6 @@ bool CommandRewriter::RewriteSegment(const config::Config& config,
+     absl::string_view value = segment->candidate(i).value;
+     if (FindString(value, kCommandValues)) {
+       // insert command candidate at an fixed position.
+-      InsertDisableAllSuggestionToggleCommand(config, segment, i, 6);
+       InsertIncognitoModeToggleCommand(config, segment, i, 6);
+       return true;
+     }
+@@ -157,10 +123,6 @@ bool CommandRewriter::RewriteSegment(const config::Config& config,
+       InsertIncognitoModeToggleCommand(config, segment, i, i + 3);
+       return true;
+     }
+-    if (FindString(value, kDisableAllSuggestionValues)) {
+-      InsertDisableAllSuggestionToggleCommand(config, segment, i, i + 3);
+-      return true;
+-    }
+   }
+ 
+   return false;
+diff --git a/src/rewriter/command_rewriter.h b/src/rewriter/command_rewriter.h
+index 05221cf37..3cd20acdb 100644
+--- a/src/rewriter/command_rewriter.h
++++ b/src/rewriter/command_rewriter.h
+@@ -41,7 +41,7 @@ namespace mozc {
+ 
+ // CommandRewriter is a Rewriter which inserts
+ // "Command candidates" with which user can change the configurations
+-// of Suggestions and/or Incogito mode.
++// of Incogito mode.
+ class CommandRewriter : public RewriterInterface {
+  public:
+   CommandRewriter() = default;
+@@ -60,15 +60,6 @@ class CommandRewriter : public RewriterInterface {
+   void InsertIncognitoModeToggleCommand(const config::Config& config,
+                                         Segment* segment, size_t reference_pos,
+                                         size_t insert_pos) const;
+-
+-  // Insert a new IncogitoModeToggle Command candidate.
+-  // Use segment->candidate(base_pos) as a reference candidate.
+-  // |insert_pos| is the actual position where the new candidate
+-  // is inserted.
+-  void InsertDisableAllSuggestionToggleCommand(const config::Config& config,
+-                                               Segment* segment,
+-                                               size_t reference_pos,
+-                                               size_t insert_pos) const;
+ };
+ 
+ }  // namespace mozc
+diff --git a/src/rewriter/command_rewriter_test.cc b/src/rewriter/command_rewriter_test.cc
+index 596a82875..871b4915e 100644
+--- a/src/rewriter/command_rewriter_test.cc
++++ b/src/rewriter/command_rewriter_test.cc
+@@ -103,7 +103,7 @@ TEST_F(CommandRewriterTest, Rewrite) {
+     seg->set_key("こまんど");
+     candidate->value = "コマンド";
+     EXPECT_TRUE(rewriter.Rewrite(convreq, &segments));
+-    EXPECT_EQ(CommandCandidatesSize(*seg), 2);
++    EXPECT_EQ(CommandCandidatesSize(*seg), 1);
+     seg->clear_candidates();
+   }
+ 
+@@ -111,8 +111,8 @@ TEST_F(CommandRewriterTest, Rewrite) {
+     converter::Candidate* candidate = seg->add_candidate();
+     seg->set_key("さじぇすと");
+     candidate->value = "サジェスト";
+-    EXPECT_TRUE(rewriter.Rewrite(convreq, &segments));
+-    EXPECT_EQ(CommandCandidatesSize(*seg), 1);
++    EXPECT_FALSE(rewriter.Rewrite(convreq, &segments));
++    EXPECT_EQ(CommandCandidatesSize(*seg), 0);
+     seg->clear_candidates();
+   }
+ 
+@@ -153,28 +153,6 @@ TEST_F(CommandRewriterTest, ValueCheck) {
+   Segments segments;
+   Segment* seg = segments.push_back_segment();
+ 
+-  {
+-    converter::Candidate* candidate = seg->add_candidate();
+-    seg->set_key("さじぇすと");
+-    candidate->value = "サジェスト";
+-    config_.set_presentation_mode(false);
+-    const ConversionRequest convreq = ConvReq(config_, request_);
+-    EXPECT_TRUE(rewriter.Rewrite(convreq, &segments));
+-    EXPECT_EQ(GetCommandCandidateValue(*seg), "サジェスト機能の一時停止");
+-    seg->clear_candidates();
+-  }
+-
+-  {
+-    converter::Candidate* candidate = seg->add_candidate();
+-    seg->set_key("さじぇすと");
+-    candidate->value = "サジェスト";
+-    config_.set_presentation_mode(true);
+-    const ConversionRequest convreq = ConvReq(config_, request_);
+-    EXPECT_TRUE(rewriter.Rewrite(convreq, &segments));
+-    EXPECT_EQ(GetCommandCandidateValue(*seg), "サジェスト機能を元に戻す");
+-    seg->clear_candidates();
+-  }
+-
+   {
+     converter::Candidate* candidate = seg->add_candidate();
+     seg->set_key("ひみつ");
 diff --git a/src/rewriter/correction_rewriter.cc b/src/rewriter/correction_rewriter.cc
 index 28b2823d0..76fd91544 100644
 --- a/src/rewriter/correction_rewriter.cc
