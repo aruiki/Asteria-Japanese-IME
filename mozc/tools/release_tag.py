@@ -40,9 +40,11 @@ def next_release(base: str, channel: str, tags: list[str]) -> dict:
 
 
 def check_notes(channel: str, notes: str) -> None:
-    """正式版のリリースノートに、ベータ版の案内が残っていないか。"""
+    """正式版のリリースノートに、ベータ版の案内や、前の版の変更が残っていないか。"""
     if channel == "stable" and "ベータ版" in notes:
         raise ValueError("正式版のリリースノートに「ベータ版」が残っている(mozc/release-notes.md)")
+    if channel == "stable" and len(re.findall(r"^## v[\d.]+ で変わったこと", notes, re.M)) > 1:
+        raise ValueError("リリースノートに前の版の変更が残っている。docs/CHANGELOG.md に移す(mozc/release-notes.md)")
 
 
 def remote_tags(repo: str) -> list[str]:

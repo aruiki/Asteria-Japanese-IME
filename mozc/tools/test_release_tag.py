@@ -42,6 +42,12 @@ class NotesTest(unittest.TestCase):
         check_notes("rc", "Windows 版です(ベータ版、未署名)。")
         check_notes("stable", "Windows 版です。")
 
+    def test_stable_notes_hold_one_version(self):
+        one = "## v5.12.6 で変わったこと\n\n- 直した\n"
+        check_notes("stable", one)
+        with self.assertRaises(ValueError):
+            check_notes("stable", one + "\n## v5.12.5 で変わったこと\n")
+
 
 if __name__ == "__main__":
     unittest.main()
