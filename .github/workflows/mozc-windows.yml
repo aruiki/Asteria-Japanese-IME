@@ -252,6 +252,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -m unittest discover -s mozc/tools -p test_parts.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 -m unittest discover -s mozc/tools -p test_prune_disk_cache.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -m unittest discover -s training/lexicon -p 'test_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # windows-2025 ランナーが Visual Studio 2026 (MSVC 14.52+) へ更新され、STL の yvals_core.h が
@@ -345,7 +347,9 @@ jobs:
         run: if exist third_party\qt_src rmdir third_party\qt_src /s /q
       # Bazel の結果を使い回し、パッチを変えたときは変わったところだけ作り直す。
       # 読むときは同じ Mozc のコミットの最新のもの(同じ ref の前の実行)を使う。
-      # ビルドが通れば保存し、1 回 2.7 GB あるので同じ ref には最新の 1 つだけを残す(下の後始末)。
+      # ビルドが通れば、今回使った結果だけを保存し、同じ ref には最新の 1 つだけを残す(下の後始末)。前の回までの結果も
+      # 足して保存し直していたときは、1 回に 0.35〜1.8 GB ずつ増えて 8.7 GB になり、10 GB の上限で Qt と AI のモデルの
+      # 保存を押し出していた(2026-12-24)。
       # Rust のキャッシュは main でだけ保存する(ci.yml)。PR ごとの Rust の保存が 10 GB の上限を埋めて、
       # この保存を押し出していた(2026-11-25)。
       - uses: actions/cache/restore@v4
@@ -354,6 +358,10 @@ jobs:
           key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
           restore-keys: |
             mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-
+      - name: ビルドを始める時刻を控える
+        id: start
+        shell: bash
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: ビルドする
         id: build
         shell: cmd
@@ -388,6 +396,7 @@ jobs:
           ANDROID_NDK_HOME: ""
         run: bazelisk test //rewriter:kotori_light_lattice_test //converter:immutable_converter_test //converter:nbest_generator_test //request:conversion_request_test //engine:engine_converter_test //engine:engine_output_test //engine:asteria_mistake_notice_test //engine:asteria_quiet_notices_test //rewriter:asteria_wording_test //rewriter:kotori_model_identity_test //rewriter:kotori_nuance_rewriter_test //rewriter:kotori_homophone_hint_rewriter_test //rewriter:kotori_typo_model_test //rewriter:asteria_typed_english_rewriter_test //rewriter:kotori_romaji_english_test //rewriter:lm_rewriter_test //rewriter:kotori_context_history_test //rewriter:kotori_notation_style_test //rewriter:collocation_rewriter_test //rewriter:correction_rewriter_test //rewriter:english_variants_rewriter_test //rewriter:user_boundary_history_rewriter_test //rewriter:number_rewriter_test //base:kotori_diagnostics_test //session:session_test //session:session_handler_test //session:kotori_usage_stats_test //session:kotori_recent_conversions_test //session:session_handler_scenario_test //win32/tip:tip_shared_input_mode_test //win32/tip:tip_input_mode_manager_test //win32/tip:asteria_mistake_text_test //win32/tip:tip_display_attributes_test //win32/tip:tip_enum_display_attributes_test //renderer/win32:asteria_mistake_window_test --config release_build --disk_cache=D:\bazel-disk-cache --test_output=errors
       - name: 応援案内の保存と画面を確かめる
+        id: last_bazel
         shell: pwsh
         working-directory: .\mozc-src\src
         run: |
@@ -414,6 +423,13 @@ jobs:
           path: installer-smoke
           if-no-files-found: ignore
           retention-days: 14
+      # 途中のテストで落ちた回は、まだ順番が来ていないだけの結果もあるので消さない(次に通った回が消す)。
+      - name: 今回使わなかった Bazel の結果を消す
+        if: always() && steps.last_bazel.outcome == 'success'
+        # 消せなくてもビルドの結果には関係しない(保存が大きくなるだけ)。
+        continue-on-error: true
+        shell: pwsh
+        run: python -X utf8 kotori/mozc/tools/prune_disk_cache.py D:\bazel-disk-cache --since ${{ steps.start.outputs.epoch }}
       # 後のテストや確認が落ちても、ビルドが通っていれば保存する(直して push したときに作り直さないため)。
       - if: always() && steps.build.outcome == 'success'
         uses: actions/cache/save@v4
