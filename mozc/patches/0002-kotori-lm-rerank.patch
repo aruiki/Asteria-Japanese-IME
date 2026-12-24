@@ -36249,7 +36249,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..7e0299f97 100644
+index 4bbcddeca..83582dacf 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -36356,7 +36356,13 @@ index 4bbcddeca..7e0299f97 100644
          "//engine:modules",
          "//protocol:commands_cc_proto",
          "//protocol:config_cc_proto",
-@@ -1454,11 +1486,15 @@ mozc_cc_test(
+@@ -1449,18 +1481,24 @@ mozc_cc_test(
+     deps = [
+         ":correction_rewriter",
+         ":rewriter_interface",
++        ":user_segment_history_rewriter",
+         "//base/container:serialized_string_array",
+         "//config:config_handler",
          "//converter:attribute",
          "//converter:segments",
          "//data_manager/testing:mock_data_manager",
@@ -36371,8 +36377,11 @@ index 4bbcddeca..7e0299f97 100644
 +        "//request:options",
          "//testing",
          "//testing:gunit_main",
++        "//testing:mozctest",
          "@com_google_absl//absl/container:flat_hash_map",
-@@ -1535,7 +1571,11 @@ mozc_cc_library(
+         "@com_google_absl//absl/strings",
+         "@com_google_absl//absl/types:span",
+@@ -1535,7 +1573,11 @@ mozc_cc_library(
          ":focus_candidate_rewriter",
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
@@ -36384,7 +36393,7 @@ index 4bbcddeca..7e0299f97 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1783,428 @@ mozc_cc_test(
+@@ -1743,3 +1785,428 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -39562,7 +39571,7 @@ index 596a82875..871b4915e 100644
      converter::Candidate* candidate = seg->add_candidate();
      seg->set_key("ひみつ");
 diff --git a/src/rewriter/correction_rewriter.cc b/src/rewriter/correction_rewriter.cc
-index 28b2823d0..9dff0505f 100644
+index 28b2823d0..dd49c72eb 100644
 --- a/src/rewriter/correction_rewriter.cc
 +++ b/src/rewriter/correction_rewriter.cc
 @@ -38,6 +38,7 @@
@@ -39648,7 +39657,7 @@ index 28b2823d0..9dff0505f 100644
  bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
                                   Segments* segments) const {
    if (!request.config().use_spelling_correction()) {
-@@ -252,19 +307,38 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+@@ -252,19 +307,41 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
      // TODO(taku): In order to provide all miss reading corrections
      // defined in the tsv file, we want to add miss-read entries to
      // the system dictionary.
@@ -39690,11 +39699,14 @@ index 28b2823d0..9dff0505f 100644
 +            absl::StrCat(result.error, top_candidate.functional_key());
 +        new_candidate->value =
 +            absl::StrCat(result.value, top_candidate.functional_value());
++        // Asteria: 1 番目から写した自立語(外出)のままだと、この候補(既出です)を選んでも、学習は「外出」のほうを
++        // 覚え、助詞が変わると(既出を)効かなかった。
++        new_candidate->content_value = std::string(result.value);
 +      }
        new_candidate->inner_segment_boundary.clear();
        SetCandidate(result, capability, new_candidate.get());
  
-@@ -273,6 +347,12 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+@@ -273,6 +350,12 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
      }
    }
  
@@ -39724,10 +39736,18 @@ index 415a85d19..1988b7b1e 100644
    SerializedStringArray error_array_;
    SerializedStringArray correction_array_;
 diff --git a/src/rewriter/correction_rewriter_test.cc b/src/rewriter/correction_rewriter_test.cc
-index 0e58a942e..3e7bdf90b 100644
+index 0e58a942e..71336e10c 100644
 --- a/src/rewriter/correction_rewriter_test.cc
 +++ b/src/rewriter/correction_rewriter_test.cc
-@@ -44,11 +44,15 @@
+@@ -36,6 +36,7 @@
+ #include <vector>
+ 
+ #include "absl/container/flat_hash_map.h"
++#include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
+ #include "base/container/serialized_string_array.h"
+@@ -44,14 +45,20 @@
  #include "converter/candidate.h"
  #include "converter/segments.h"
  #include "data_manager/testing/mock_data_manager.h"
@@ -39741,9 +39761,23 @@ index 0e58a942e..3e7bdf90b 100644
  #include "request/conversion_request.h"
 +#include "request/options.h"
  #include "rewriter/rewriter_interface.h"
++#include "rewriter/user_segment_history_rewriter.h"
  #include "testing/gmock.h"
  #include "testing/gunit.h"
-@@ -164,6 +168,134 @@ TEST_F(CorrectionRewriterTest, RewriteTest) {
++#include "testing/mozctest.h"
+ 
+ using ::testing::_;
+ 
+@@ -78,7 +85,7 @@ converter::Candidate* AddCandidate(const absl::string_view key,
+ }
+ }  // namespace
+ 
+-class CorrectionRewriterTest : public ::testing::Test {
++class CorrectionRewriterTest : public testing::TestWithTempUserProfile {
+  protected:
+   static ConversionRequest ConvReq(const config::Config& config) {
+     return ConversionRequestBuilder().SetConfig(config).Build();
+@@ -164,6 +171,191 @@ TEST_F(CorrectionRewriterTest, RewriteTest) {
              "<もしかして>");
  }
  
@@ -39781,6 +39815,63 @@ index 0e58a942e..3e7bdf90b 100644
 +    AddCandidate("こんにちわ", "紺ニチワ", "こん", "紺", segment);
 +    EXPECT_TRUE(rewriter->Rewrite(ConvReq(config), &segments));
 +    EXPECT_EQ(segments.conversion_segment(0).candidate(1).value, "こんにちは");
++  }
++}
++
++// Asteria: 足した「もしかして」の候補(既出です)を選んだら、学習はその言葉を覚え、助詞が変わっても(既出を)先に出す。
++TEST_F(CorrectionRewriterTest, AsteriaRemembersTheChosenCorrection) {
++  std::unique_ptr<engine::Modules> modules =
++      engine::ModulesPresetBuilder()
++          .Build(std::make_unique<testing::MockDataManager>())
++          .value();
++  std::unique_ptr<CorrectionRewriter> rewriter =
++      CreateRewriter(*modules, {"既出", "作務衣"}, {"がいしゅつ", "さむい"},
++                     {"きしゅつ", "さむえ"});
++  UserSegmentHistoryRewriter history(modules->GetPosMatcher(),
++                                     modules->GetPosGroup());
++  config::Config config;
++  config::ConfigHandler::GetDefaultConfig(&config);
++  config.set_use_spelling_correction(true);
++  const ConversionRequest request = ConvReq(config);
++
++  struct Word {
++    absl::string_view reading, top, correction;
++  };
++  // 1 番目と字数が違う言葉(寒い、作務衣)でも、語と助詞の切れ目がずれないこと。
++  for (const Word& word : {Word{"がいしゅつ", "外出", "既出"},
++                           Word{"さむい", "寒い", "作務衣"}}) {
++    SCOPED_TRACE(word.correction);
++    const std::string key = absl::StrCat(word.reading, "です");
++    Segments segments;
++    Segment* segment = AddSegment(key, &segments);
++    AddCandidate(key, absl::StrCat(word.top, "です"), word.reading, word.top,
++                 segment)
++        ->attributes |= converter::Attribute::BEST_CANDIDATE;
++    ASSERT_TRUE(rewriter->Rewrite(request, &segments));
++    ASSERT_EQ(segment->candidates_size(), 2);
++    EXPECT_EQ(segment->candidate(1).value,
++              absl::StrCat(word.correction, "です"));
++    EXPECT_EQ(segment->candidate(1).content_key, word.reading);
++    EXPECT_EQ(segment->candidate(1).content_value, word.correction);
++    EXPECT_EQ(segment->candidate(1).functional_value(), "です");
++
++    // 選んで確定する(Converter と同じ)。
++    segment->move_candidate(1, 0);
++    segment->mutable_candidate(0)->attributes |=
++        converter::Attribute::RERANKED;
++    segment->set_segment_type(Segment::FIXED_VALUE);
++    history.Finish(request, segments);
++
++    const std::string next_key = absl::StrCat(word.reading, "を");
++    Segments next;
++    Segment* next_segment = AddSegment(next_key, &next);
++    AddCandidate(next_key, absl::StrCat(word.top, "を"), word.reading, word.top,
++                 next_segment);
++    AddCandidate(next_key, absl::StrCat(word.correction, "を"), word.reading,
++                 word.correction, next_segment);
++    EXPECT_TRUE(history.Rewrite(request, &next));
++    EXPECT_EQ(next_segment->candidate(0).value,
++              absl::StrCat(word.correction, "を"));
 +  }
 +}
 +
