@@ -22,6 +22,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import asteria_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
@@ -857,6 +860,41 @@ def server_restart(a):
             return want
 
 
+def fixed_from_start(a):
+    """間違いを「自動で直す」設定: Space のときにもう直っていて、Esc で打ったとおりに戻る(#394)。橙の点線は画像で見る"""
+    typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
+    config = asteria_paths.profile_dir() / "config1.db"
+    before = config.read_bytes() if config.exists() else b""
+
+    def restart_with(data):
+        subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+        time.sleep(0.5)
+        config.write_bytes(data)
+
+    def look(noticed, want):
+        wait(lambda: bool(a.d.notice()) == noticed, 5)
+        need(bool(a.d.notice()) == noticed, f"知らせの窓が{'ない' if noticed else '出ている'}: {want}")
+        need(not isinstance(a, Web) or a.text() == want, f"画面の文: 期待 {want!r} / 実際 {a.text()!r}")
+
+    restart_with(before + b"\x98\x0e\x01")  # asteria_mistake_action(227 番)を「自動で直す」(1)に
+    try:
+        ime_ready(a)
+        a.d.type("asunokaiginihakorerutoomoimasu")
+        a.d.press("space")
+        # 直した文には窓が出ない。確定前の文を読めないアプリでは、変換が終わるだけの時間を待つ(GPU のない PC に合わせる)。
+        wait(lambda: a.text() == fixed, 15) if isinstance(a, Web) else time.sleep(12)
+        shot(a.out / f"{a.name}-fixed-from-start.png")
+        look(False, fixed)
+        a.d.press("esc")
+        look(True, typed)
+        a.d.press("tab")
+        look(False, fixed)
+        a.d.press("enter", gap=0.5)
+    finally:
+        restart_with(before)
+    return fixed
+
+
 # 最後まで試せたが、外れた操作があったときの終了コード(道具が途中で止まったときの 1 と分ける)。
 OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
@@ -972,8 +1010,9 @@ def run_app(name, desk, out, cases):
             print(f"  {name:14}{row['case']:20}{row['result']:6}{errors[0] if errors else ''}", flush=True)
         after = asteria_pids()
         result["restarted"] = sorted(k for k in before if after.get(k) != before[k])
-        result["cases"].append(run_case(a, server_restart, out))
-        print(f"  {name:14}{'server_restart':20}{result['cases'][-1]['result']}", flush=True)
+        for case in (server_restart, fixed_from_start):  # 変換サーバーを止めるので、最後に試す
+            result["cases"].append(run_case(a, case, out))
+            print(f"  {name:14}{case.__name__:20}{result['cases'][-1]['result']}", flush=True)
     except Failed as e:
         shot(out / f"{name}-start.png")
         result["error"] = str(e)
@@ -1061,7 +1100,7 @@ def report(results):
     lines = ["# アプリの表", "", "○ 通った、△ たまに外れる、× いつも外れる、空欄 試していない", ""]
     if apps:
         lines += ["| 操作 | " + " | ".join(r["app"] for r in apps) + " |", "| --- |" + " --- |" * len(apps)]
-        for c in [*CASES, server_restart]:
+        for c in [*CASES, server_restart, fixed_from_start]:
             cells = [next((mark[x["result"]] for x in r["cases"] if x["case"] == c.__name__), "") for r in apps]
             lines.append(f"| {c.__doc__}({c.__name__}) | " + " | ".join(cells) + " |")
     lines += [f"\n- {r['app']}: " + "、".join(f"{c['case']} {mark[c['result']]}" for c in r["cases"]) for r in results if r not in apps]
