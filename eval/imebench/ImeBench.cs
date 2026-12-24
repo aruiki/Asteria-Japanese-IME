@@ -121,23 +121,32 @@ class Bench : Form {
     try {
       Guid clsid = new Guid(args[0]), profile = new Guid(args[1]);
       int afterSpace = args.Length > 4 ? int.Parse(args[4]) : 1200;
-      OnUi(() => {
-        var mgr = (ITfInputProcessorProfileMgr)Activator.CreateInstance(
-            Type.GetTypeFromCLSID(new Guid("33C53A50-F456-4884-B049-85FD643ECFED")));
-        // TF_PROFILETYPE_INPUTPROCESSOR、日本語、このプロセスだけ・今の入力言語に関係なく
-        // 前に使った IME のままになることがある(2026-11-11、Google の計測が Asteria で変換されていた)。
-        // 有効になった IME を確かめ、違えば何回かやり直し、それでも違えば止める。
-        Guid keyboard = new Guid("34745C63-B2F0-4784-8B67-5E12C8701A31");  // GUID_TFCAT_TIP_KEYBOARD
-        for (int attempt = 0; ; attempt++) {
+      // 有効になった IME を確かめ、違えば少し待ってやり直し、それでも違えば止める。前に使った IME のままになる
+      // ことがある(2026-11-11、Google の計測が Asteria で変換されていた)。IME を入れ直した直後は、Windows が
+      // 登録に気づくまで 0x80004005 が返ることがある(2026-12-24、GitHub の速いランナーで、導入から 0.2 秒後)。
+      Guid keyboard = new Guid("34745C63-B2F0-4784-8B67-5E12C8701A31");  // GUID_TFCAT_TIP_KEYBOARD
+      ITfInputProcessorProfileMgr mgr = null;
+      for (int attempt = 0; ; attempt++) {
+        string problem = null;
+        OnUi(() => {
+          if (mgr == null) {
+            mgr = (ITfInputProcessorProfileMgr)Activator.CreateInstance(
+                Type.GetTypeFromCLSID(new Guid("33C53A50-F456-4884-B049-85FD643ECFED")));
+          }
+          // TF_PROFILETYPE_INPUTPROCESSOR、日本語、このプロセスだけ・今の入力言語に関係なく
           int hr = mgr.ActivateProfile(1, 0x0411, ref clsid, ref profile, IntPtr.Zero, 0x10000000 | 0x4 | 0x1);
-          if (hr != 0) throw new Exception("ActivateProfile 0x" + hr.ToString("x"));
           TfInputProcessorProfile active;
-          if (mgr.GetActiveProfile(ref keyboard, out active) == 0 && active.clsid == clsid &&
-              active.guidProfile == profile) break;
-          if (attempt >= 4) throw new Exception("指定の IME が有効にならない(有効なのは " + active.clsid + ")");
-          Thread.Sleep(500);
-        }
-      });
+          if (hr != 0) {
+            problem = "ActivateProfile 0x" + hr.ToString("x");
+          } else if (mgr.GetActiveProfile(ref keyboard, out active) != 0 || active.clsid != clsid ||
+                     active.guidProfile != profile) {
+            problem = "指定の IME が有効にならない(有効なのは " + active.clsid + ")";
+          }
+        });
+        if (problem == null) break;
+        if (attempt >= 9) throw new Exception(problem);
+        Thread.Sleep(500);  // 画面の処理を止めずに待つ(登録の知らせは、窓へのメッセージで届く)。
+      }
       Thread.Sleep(1500);
       using (var w = new StreamWriter(args[3], false, new UTF8Encoding(false))) {
         foreach (string line in File.ReadAllLines(args[2], Encoding.UTF8)) {
