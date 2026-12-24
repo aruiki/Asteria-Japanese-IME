@@ -92,6 +92,9 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
   (別の作業ツリーで Bazel のサーバーが開いていた)、`&&` でつないだせいで止まらずに `~/mz` のまま続け、ファイルを自分自身に
   写して 13 個を空にした。今は 1 行ずつ確かめて止まる。`~/mz` 以外の所で Bazel を動かしたら `bazelisk shutdown` してから
   作り直す。壊れたときは、素の Mozc に main のパッチを当てた木から写して戻す(`git worktree add`)。
+- **手元で作った版の辞書が、製品と違っていた(2026-12-24)**: `setup_mozc_tree.ps1` が `D:\Asteria\mozc\base` にあった古い名前の辞書を
+  確かめずに写し、`-Snapshot` は名前の辞書を入れずにビルドしていた。今は、どちらもその版の製品と同じ辞書になる。2026-12-24 までに
+  `-Snapshot` で保存した版は、新しく作った版と比べない(作り直してから比べる)。
 - **作業ツリー ~/ag16 でのテスト**: `--repo_env=BAZEL_LLVM=C:/Users/aruik/mz/src/third_party/llvm` を付けないと、
   「absolute path inclusion(s) found」で止まる。Qt を使うテスト(`//gui/tool:asteria_support_reminder_test`・`//gui/config_dialog:asteria_dashboard_test`)は、
   CI と同じく PowerShell で `$env:PATH` に `third_party/qt/bin`、`QT_PLUGIN_PATH` に `third_party/qt/plugins` を入れ、

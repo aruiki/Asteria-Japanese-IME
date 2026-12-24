@@ -47,7 +47,11 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 `--define=asteria_name_lexicon=true` は新しい固有名詞の辞書(製品と同じ)。先に `python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ~/mz/src --out ~/mz/src/data/kotori` で `data/kotori/name_lexicon.tsv` を置く(短文の語彙を置いた後)。AI のエンジンの辞書を手元で作るときも、同じファイルを `data/dict-src/mozc/` に写す。
 
 単漢字の一覧にない字(JIS 第 3 水準など)は `python -X utf8 mozc/tools/gen_single_kanji_extra.py --mozc-src ~/mz/src` が作る。パッチを当てた後に 1 回
-実行する(`setup_mozc_tree.ps1` は自動で実行する)。ないとビルドが止まる。
+実行する。ないとビルドが止まる。
+
+`mozc/tools/setup_mozc_tree.ps1` は、この 2 つを `-AsteriaRef` の版の道具で作って置く。木を作った後で足す語の一覧(`word_additions.tsv`・
+`name_additions.tsv`)を変えたら、`stage_ut_lexicon.py` で作り直す。MSI にだけ要る `asteria_engine.dll`・`asteria_system.dict`・`asteria_updater.exe` は
+置かない。ワークフロー(`mozc-windows.yml`)の「AI の選び直しのエンジンと辞書を作る」と同じコマンドで作り、`data/kotori/` に置く。
 
 評価と計測はリポジトリで(`eval/fetch.sh` で AJIMEE-Bench を取得しておく)。変換器とモデルの場所は
 `ASTERIA_CONVERTER_MAIN`・`ASTERIA_INSTALL_DIR`、または環境変数(`mozc/README.md` の一覧)で変える。
@@ -133,7 +137,7 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 | `D:\Asteria\repo` | このリポジトリ(main)。作業は直接しない |
 | `D:\Asteria\work\<名前>` | 作業ごとの枝(`git -C D:\Asteria\repo worktree add ...`) |
 | `D:\Asteria\mozc\base` | Mozc の元(固定コミット + パッチ、LLVM・MSYS2・Qt、`src/data/kotori` のモデルと語彙)。`make_patches.sh` の基点 |
-| `D:\Asteria\mozc\trees\<名前>` | Mozc の作業ツリー。`src/data/kotori` のモデルと辞書は、`base` やほかのツリーとハードリンクで中身を共有している。差し替えるときは上書きせず、別の名前で置いてから名前を替える(上書きすると、ほかのツリーの中身まで変わる) |
+| `D:\Asteria\mozc\trees\<名前>` | Mozc の作業ツリー。`src/data/kotori` のモデル(2026-12-24 までに作ったツリーでは辞書も)は、`base` やほかのツリーとハードリンクで中身を共有している。差し替えるときは上書きせず、別の名前で置いてから名前を替える(上書きすると、ほかのツリーの中身まで変わる) |
 | `D:\Asteria\builds` | テスト版の MSI、評価用のバイナリ(`bins\<名前>`) |
 | `D:\Asteria\cache` | Bazel(`bazel`)と Cargo の一時保存 |
 | `D:\Asteria\backup` | 利用者の学習データ・設定のバックアップ(消さない) |
