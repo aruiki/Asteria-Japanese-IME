@@ -66,7 +66,7 @@ Asteria のインストーラーはコード署名をしていないため、こ
 これで通常のAsteriaインストーラーが起動します。
 **SmartScreenやMicrosoft Defenderを無効にする必要はありません。**
 
-SmartScreen や Microsoft Defender を無効にする必要はありません。画面の意味は [Microsoft の説明](https://learn.microsoft.com/ja-jp/windows/apps/package-and-deploy/smartscreen-reputation) にあります。
+画面の意味は [Microsoft の説明](https://learn.microsoft.com/ja-jp/windows/apps/package-and-deploy/smartscreen-reputation) にあります。
 
 > [!WARNING]
 > Microsoft Defender などから**具体的な脅威名やマルウェア名**が表示された場合は、実行しないでください。

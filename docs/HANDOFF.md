@@ -1,14 +1,14 @@
-# 現在の引き継ぎ(2026-12-24、公開版は v5.12.6)
+# 現在の引き継ぎ(2026-12-24、公開版は v5.13.0)
 
-**次にやること**: v5.13.0 を公開する(利用者、2026-12-24「区切りが着いたらリリースしてほしい」。12/29 を待たない)。その後は
-[カード 103](tasks/103-point-out-mistakes.md)(仕事の文の間違いの指摘、#394)。ふだんの公開は週 1 回にまとめる(利用者、2026-12-22。
+**次にやること**: [カード 103](tasks/103-point-out-mistakes.md)(仕事の文の間違いの指摘、#394。見た目を先に利用者と決める)。ふだんの公開は週 1 回にまとめる(利用者、2026-12-22。
 入力できないなどの重い不具合だけすぐ出す)。
 利用者の PC に試しの版を入れない。キーやマウスを送る道具は、GitHub の使い捨ての Windows か Sandbox の中だけで動かす。
 
-公開の前にすること: `mozc/tools/ab_suite.py` で判定用の組を 1 回だけ流して v5.12.6 と比べる → 最後の MSI でアプリの表(「App matrix」)→
-Sandbox で v5.12.6 からの更新 → 公開の文は、その版で変わったことだけを書き、前の版の節は `docs/CHANGELOG.md` へ移す(#389)。
+公開の前にすること: `mozc/tools/ab_suite.py` で判定用の組を 1 回だけ流して前の版と比べる → 最後の MSI でアプリの表(「App matrix」)→
+Sandbox で前の版からの更新 → 公開の文は、その版で変わったことだけを書き、前の版の節は `docs/CHANGELOG.md` へ移す(#389)。
 
-**v5.13.0 に入るもの(main に入った。まだ公開していない)**:
+**v5.13.0(2026-12-24)**: CI で作った MSI は 5.13.6640.100。確かめた結果は [release-v5130](verification/release-v5130-20261224.md)。利用者の PC には
+まだ入れていない(「入れて」と言われてから)。
 
 変換
 - **打ち間違いの直し**([ADR 0101](adr/0101-typo-fix-by-engine.md)、[数字](verification/typo-fix-20261223.md)): どの PC でも、エンジンが AI で確かめて
@@ -117,7 +117,7 @@ v5.12.1 を入れ、mitsume が答えても落ちないことを確かめた。
   **再現と観察**をし、直したものはデスクトップ(`D:\Asteria\mozc\trees\<名前>`、`setup_mozc_tree.ps1`)でビルドする、と分けるのが早い。
   ノートでビルドまでしたいと言われたら、`docs/DEVELOPMENT.md` の 1 章で環境を作る(初回 70 分ほど)。
 - 入っている版を確かめる: `Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | ? DisplayName -match Asteria`。
-  公開中の最新は v5.12.6(5.12.6613.100)。
+  公開中の最新は v5.13.0(5.13.6640.100)。
 - 見るファイル: `%USERPROFILE%\AppData\LocalLow\Asteria\`(設定 `config1.db`、AI の状態 `kotori_ai_status.txt`、
   `asteria_usage.txt`、落ちたときの `crash\`)。設定や学習を変える試験の前は、このフォルダの `.db .txt .tsv .ini` を控えて、
   終わったら戻す(`mozc/tools/live_conversion_check.py` のやり方)。
