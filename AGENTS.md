@@ -128,6 +128,10 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 - **PR の MSI のビルドは、Bazel の保存がないと 1 時間半かかる**: PR ごとの Rust のキャッシュが 10 GB の上限を埋めて、
   Bazel の保存(2.7 GB)を押し出していた。Rust の保存は main だけ、Bazel は PR でも保存する(#264)。CI を待つ間は
   別の作業を進める。
+- **GitHub の保存の合計が 10 GB を超えると、公開が急に長くなる**: 使わなくなった結果を消さずに足し続けた Bazel の保存が
+  8.7 GB になり、Qt(作り直しに 16〜26 分)と AI のモデルの保存が消えていた(2026-12-24)。今は、その回に使わなかった結果を
+  保存の前に消す(`mozc/tools/prune_disk_cache.py`)。大きさは `gh cache list --limit 100 --sort size_in_bytes` で見る。
+  新しい保存を足すときは、合計が上限に収まるかを先に数える。
 - **配る DLL を CI の実行機の CPU 向けに作らない(v5.12.0)**: mitsume-engine の CMake が `GGML_NATIVE ON` を固定していて、
   `mitsume_ggml.dll` が CI の実行機(AVX-512 あり)向けに作られた。AVX-512 のない CPU(Ryzen 7 5700X など)で変換サーバーが
   起動のたびに不正な命令(0xC000001D)で落ち、入力が止まった。CI のテストは実行機で走るので通り、手元の確認は手元で作った
