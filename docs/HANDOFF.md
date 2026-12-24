@@ -10,6 +10,14 @@
 作り直す。12/24 までにこの道具で保存した版には、製品の名前の辞書が入っていない)→ 最後の MSI でアプリの表(「App matrix」)→
 Sandbox で前の版からの更新 → 公開の文は、その版で変わったことだけを書き、前の版の節は `docs/CHANGELOG.md` へ移す(#389)。
 
+**次の版に入れるもの(main に入っている。まだ公開していない)**
+- **変換した後の Space は、間違っていそうな言葉から変える**(REQ-11-5・11-6、[ADR 0104](adr/0104-start-from-doubtful-words.md)、
+  [数字](verification/doubtful-words-20261225.md)): 太い線を先頭の文節ではなく、次に変わる言葉に付け、Space は文全体を意味の通りそうな順に
+  変える。窓には変わる言葉だけを並べる。← → で動いた後は、その言葉の候補。1 番目の変換と待ちは変えていない。設定は
+  `asteria_doubtful_words_first`(**はじめからオン**。利用者が選んだ、2026-12-24)で、オフなら前と同じ動き。並べ方は
+  `src/engine/asteria_sentence_walk.cc`、キーとのつなぎは `src/engine/engine_converter.cc` の `AsteriaShowSentence` のまわり。
+  はじめからオンなので全員の動きが変わる。公開の文では、オフに戻す方法も書く(`docs/CHANGELOG.md` の「次の版」に下書きがある)。
+
 **v5.14.0(2026-12-24)**: CI で作った MSI は 5.14.6647.100。確かめた結果は [release-v5140](verification/release-v5140-20261224.md)。利用者の PC には
 入れていない(「入れて」と言われてから)。
 - **「もしかして」から選んだ言葉を覚える**(REQ-8-5、[数字](verification/learn-chosen-correction-20261224.md)): 「ふせんです」で「伏線です」を
