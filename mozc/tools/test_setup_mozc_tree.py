@@ -98,8 +98,9 @@ class SetupMozcTreeTest(unittest.TestCase):
 
     def run_tool(self, version, *args):
         env = dict(os.environ, PATH=f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}", TMP=str(self.dir), TEMP=str(self.dir))
-        # pwsh から python を通して呼ぶと、PowerShell 7 用のモジュールの場所が残って Windows PowerShell が動かない。
-        env.pop('PSModulePath', None)
+        # pwsh から python を通して呼ぶと、PowerShell 7 用のモジュールの場所が残って Windows PowerShell が Get-FileHash などを
+        # 見つけられない。os.environ の名前は、Windows では大文字になっている。
+        env.pop('PSMODULEPATH', None)
         self.result = subprocess.run(
             ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(self.repo / 'mozc/tools/setup_mozc_tree.ps1'),
              '-Name', version, '-AsteriaRef', version, '-Root', str(self.dir / 'trees'), '-MozcRepo', str(self.dir / 'mozc'),
