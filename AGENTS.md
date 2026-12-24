@@ -55,6 +55,7 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 | 単体テスト | `bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test` | 通る(CI でも回る) |
 | 設定画面 | `mozc/tools/capture_window.py`(MSI を展開した mozc_tool) | 崩れない。倍率・ダークモード |
 | アプリでの動き | `gh workflow run app-matrix.yml -f run_id=<「Mozc (Windows)」の実行の番号>`(`mozc/tools/app_matrix.py`。GitHub の使い捨ての Windows で、メモ帳・ブラウザーなどに打つ) | ×(いつも外れる)がない。△(たまに)は中身を見て、試験の揺れか製品の不具合かを分ける |
+| アプリでの動き(main に入れる前) | `mozc/tools/sandbox_app_matrix.ps1`(手元で作った MSI を Windows Sandbox に入れ、同じ表のうち Sandbox にあるアプリに打つ。窓が開くので、使っている人には先に知らせる) | 同じ |
 | 更新の経路(導入) | `mozc/tools/sandbox_upgrade_test.ps1 -Old <前の版> -New <新しい MSI か Setup.exe>`(Windows Sandbox) | 古い IME の登録・一覧の項目・「アプリ」の項目が残らず、新しい IME が一覧にある |
 
 評価と調整の環境変数は `mozc/README.md` の一覧。性能表は `docs/PERFORMANCE.md`。
