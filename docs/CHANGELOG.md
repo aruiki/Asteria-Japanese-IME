@@ -3,7 +3,7 @@
 新しい版が上です。最新版は [ダウンロードのページ](https://github.com/aruiki/Asteria-Japanese-IME/releases/latest) から入れられます。
 数字に「専用 GPU のある PC」とあるものは、その PC で測った結果です。
 
-## 次の版(まだ公開していません)
+## v5.15.0
 
 ### 間違っていそうな言葉から直せます
 
