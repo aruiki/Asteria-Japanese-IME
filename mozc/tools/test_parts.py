@@ -1,6 +1,7 @@
 """parts.py のテスト。`python -m unittest discover -s mozc/tools -p "test_*.py"` で動く。"""
 import json
 import pathlib
+import subprocess
 import tempfile
 import unittest
 
@@ -9,10 +10,16 @@ import parts
 NAME = "AsteriaMitsume64.msi"
 
 
+def git(root: pathlib.Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=false", *args], check=True, capture_output=True)
+
+
 def tree(root: pathlib.Path, newline: bytes = b"\n") -> pathlib.Path:
     for folder in parts.INPUTS[NAME]:
         (root / folder).mkdir(parents=True)
         (root / folder / "a.txt").write_bytes(b"one" + newline + b"two" + newline)
+    git(root, "init", "-q")
+    git(root, "add", "-A")
     return root
 
 
@@ -33,11 +40,21 @@ class PartsTest(unittest.TestCase):
         self.assertIsNone(parts.reusable(NAME, {}, root))
         added = root / parts.INPUTS[NAME][1] / "b.txt"
         added.write_bytes(b"")
+        git(root, "add", "-A")
         self.assertIsNone(parts.reusable(NAME, table, root))
         added.unlink()
+        git(root, "add", "-A")
         self.assertIsNotNone(parts.reusable(NAME, table, root))
         (root / parts.INPUTS[NAME][0] / "a.txt").write_bytes(b"changed\n")
         self.assertIsNone(parts.reusable(NAME, table, root))
+
+    def test_files_received_during_the_build_do_not_count(self):
+        root = tree(self.dir / "r")
+        table = {NAME: {"inputs": parts.inputs_hash(NAME, root)}}
+        models = root / parts.INPUTS[NAME][1] / "models" / "small"
+        models.mkdir(parents=True)
+        (models / "model.safetensors").write_bytes(b"weights")
+        self.assertIsNotNone(parts.reusable(NAME, table, root))
 
     def test_a_different_file_is_refused(self):
         p = self.dir / "x.msi"

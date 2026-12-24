@@ -6,6 +6,7 @@ from check_release import choose_asset_name, check_generator, check_collocations
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 
 class AssetNameTest(unittest.TestCase):
@@ -51,6 +52,27 @@ class ProductReleasePairTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             product_release_pair(releases, listing_truncated=True)
         self.assertEqual(product_release_pair(releases), ('v1.1.3', ''))
+
+
+class RedownloadedPartsTest(unittest.TestCase):
+    def test_only_a_changed_part_is_reported(self):
+        def asset(name, digest, size=100):
+            return dict(name=name, digest="sha256:" + digest, size=size)
+        releases = {
+            "v5.13.0": [asset("Asteria64.msi", "a"), asset("AsteriaCuda64.msi", "c"), asset("AsteriaModels64.msi", "m")],
+            "v5.14.0": [asset("Asteria64.msi", "b"), asset("AsteriaCuda64.msi", "c"),
+                        asset("AsteriaModels64.msi", "n", 1500), asset("AsteriaNew64.msi", "x")],
+        }
+
+        def run(cmd):
+            tag = cmd[-1].rsplit("/", 1)[1]
+            if tag not in releases:
+                raise subprocess.CalledProcessError(1, cmd)
+            return json.dumps(dict(assets=releases[tag]))
+        with mock.patch.object(check_release, "run", run):
+            self.assertEqual(check_release.redownloaded_parts("v5.14.0", "v5.13.0"), [("AsteriaModels64.msi", 1500)])
+            self.assertEqual(check_release.redownloaded_parts("v5.14.0", "v5.14.0"), [])
+            self.assertEqual(check_release.redownloaded_parts("v5.14.0", "v5.5.2"), [])
 
 
 class LocalUpgradeGateTest(unittest.TestCase):

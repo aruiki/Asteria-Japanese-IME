@@ -32,11 +32,16 @@ INPUTS = {
 
 
 def inputs_hash(name: str, root: pathlib.Path = ROOT) -> str:
-    """材料のファイルの名前と中身のハッシュ。改行の違い(Windows の checkout)は数えない。"""
+    """材料のファイルの名前と中身のハッシュ。改行の違い(Windows の checkout)は数えない。
+
+    数えるのは git が管理しているファイルだけ。ビルドの途中で training/zenz/models/ などに受け取ったモデルまで数えると、
+    「材料が変わった」とみなして作り直してしまう(v5.14.0 の公開で起き、更新する人が 1.5 GB を受け取り直した)。
+    """
     out = hashlib.sha256()
     for folder in INPUTS[name]:
-        files = sorted((p for p in (root / folder).rglob("*") if p.is_file()),
-                       key=lambda p: p.relative_to(root).as_posix())
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", folder],
+                                 check=True, capture_output=True, encoding="utf-8").stdout
+        files = [root / p for p in sorted(tracked.split("\0")) if p]
         if not files:
             raise FileNotFoundError(root / folder)
         for p in files:

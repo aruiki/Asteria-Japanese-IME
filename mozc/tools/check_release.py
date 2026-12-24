@@ -10,6 +10,7 @@ GitHub の出す SHA-256 と比べる。
 - MSI の ProductVersion が、比べる版(既定は 1 つ前のリリース)より大きい(上書きで入れ替わるための条件)
 - 展開した中身に、同梱するモデルと実行ファイルと第三者の表示がそろっていて、入れない物(通信の部品)がない
 - `mozc_server.exe` のファイルの版が ProductVersion と一致する
+前の版と違う部品(AI のモデル・高速化・mitsume の MSI)があれば「注意」と出す。材料を変えたときのほかは、出ないのが正しい。
 
 使い方: python mozc/tools/check_release.py [タグ(既定は Latest)] [--work フォルダ]
        python mozc/tools/check_release.py --local <MSI>(手元でビルドした MSI の中身だけを確かめる)
@@ -135,6 +136,18 @@ def download(tag: str, dest: pathlib.Path, check=None) -> pathlib.Path:
     run(["gh", "release", "download", tag, "--repo", REPO, "--pattern", name + "*",
          "--dir", str(dest), "--clobber"])
     return dest / name
+
+
+def redownloaded_parts(tag: str, prev: str) -> list:
+    """前の版から上げる人が受け取り直す部品の、名前とバイト数。本体はいつも変わるので数えない。"""
+    def parts(t):
+        try:
+            assets = json.loads(run(["gh", "api", f"repos/{DOWNLOADS_REPO}/releases/tags/{t}"]))["assets"]
+        except subprocess.CalledProcessError:  # 配布用のリポジトリを使う前の版
+            return {}
+        return {a["name"]: a for a in assets if a["name"].endswith(".msi") and a["name"] != "Asteria64.msi"}
+    old = parts(prev)
+    return [(name, a["size"]) for name, a in parts(tag).items() if name in old and a["digest"] != old[name]["digest"]]
 
 
 def as_tuple(v: str):
@@ -336,6 +349,9 @@ def main() -> int:
             prev_ver = msi_version(download(prev, work / prev))
             check(as_tuple(ver)[:3] > as_tuple(prev_ver)[:3],
                   f"ProductVersion {ver} > {prev}({prev_ver})(先頭 3 つで比べる)")
+            for name, size in redownloaded_parts(tag, prev):
+                print(f"注意  {name} が {prev} と違う部品。上げる人は {size / 2**20:.0f} MB を受け取り直す。"
+                      "材料を変えていないなら、自動更新で配る前に原因を調べる(mozc/tools/parts.py)")
         else:
             print(f"--  ProductVersion {ver}(比べる前の版がない)")
         check_contents(msi, work, check, args.require_generator, args.require_collocations,
