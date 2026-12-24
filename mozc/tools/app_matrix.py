@@ -734,6 +734,29 @@ def long_sentence(a):
     return t
 
 
+def space_through_sentence(a):
+    """文の途中の言葉が、矢印を使わずに Space だけで変わる(docs/adr/0104)。太い線と候補の窓は画像で見る"""
+    texts = []
+    for times in (1, 2):
+        a.clear()
+        a.d.type("kokonosobayanohasihakitanai", gap=0.01)
+        a.d.press("space", gap=4.0)  # GPU のない PC では、変換に何秒かかかることがある
+        if times == 2:
+            a.d.press("space")
+            need(wait(a.d.candidates, 15), "候補の窓が出ない")
+            time.sleep(0.6)
+        shot(a.out / f"{a.name}-sentence-{times}.png")
+        a.d.press("enter", gap=0.5)
+        a.flush()
+        wait(lambda: a.text().strip(), 4)
+        texts.append(a.settled())
+    first, second = texts
+    # 先頭の「ここの」はそのままで、後ろの言葉が変わる。
+    need(first.startswith("ここの") and second.startswith("ここの") and first != second,
+         f"文の途中が変わっていない: {first!r} → {second!r}")
+    return second
+
+
 def mode_per_app(a):
     """このアプリで切っても別のアプリはオンのまま、戻っても切れたまま"""
     a.ime(False)
@@ -903,8 +926,8 @@ OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction, mistake_notice, mistake_left,
-         click_back, mode_per_app]
+         toggle_key, reconvert, reconvert_cancel, long_sentence, space_through_sentence, katakana_key, tab_prediction,
+         mistake_notice, mistake_left, click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
 
