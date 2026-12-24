@@ -1608,10 +1608,10 @@ index e28482f5f..5502cdd5d 100644
      deps = [
          "//base:bits",
 diff --git a/src/converter/candidate.cc b/src/converter/candidate.cc
-index 18a83698f..32124c39f 100644
+index 18a83698f..b276124f4 100644
 --- a/src/converter/candidate.cc
 +++ b/src/converter/candidate.cc
-@@ -59,6 +59,11 @@ void Candidate::Clear() {
+@@ -59,6 +59,12 @@ void Candidate::Clear() {
    content_value.clear();
    content_key.clear();
    consumed_key_size = 0;
@@ -1620,14 +1620,15 @@ index 18a83698f..32124c39f 100644
 +  kotori_corrected_reading.clear();
 +  kotori_nuance_alternative = false;
 +  asteria_typed_value.clear();
++  asteria_quiet_correction = false;
    converted_segment_count = 1;
    prefix.clear();
    suffix.clear();
 diff --git a/src/converter/candidate.h b/src/converter/candidate.h
-index b75c095d5..7611f9241 100644
+index b75c095d5..4da7383f5 100644
 --- a/src/converter/candidate.h
 +++ b/src/converter/candidate.h
-@@ -84,6 +84,18 @@ class Candidate {
+@@ -84,6 +84,21 @@ class Candidate {
  
    uint32_t consumed_key_size = 0;
  
@@ -1642,6 +1643,9 @@ index b75c095d5..7611f9241 100644
 +  // Asteria: 間違いの知らせ(#394)のために作った候補の、直す前の表記。空なら、ふつうの候補。
 +  // 確定した後に覚えるときは、この候補の代わりに、直す前の表記の候補を使う。
 +  std::string asteria_typed_value;
++  // Asteria: 「もしかして」の候補(既出)のうち、1 番目が、打った読みの別の言葉として正しい(外出)もの。
++  // 一覧には並べるが、これを見せるために一覧を自分から開くことはしない。
++  bool asteria_quiet_correction = false;
 +
    // Number of whole conversion segments covered/consumed by this candidate,
    // starting from the current segment.
@@ -1953,20 +1957,21 @@ index dff166325..79a50027f 100644
  };
  
 diff --git a/src/converter/segments_matchers.h b/src/converter/segments_matchers.h
-index 2bfeb844c..bcc73dcc2 100644
+index 2bfeb844c..e7a88628a 100644
 --- a/src/converter/segments_matchers.h
 +++ b/src/converter/segments_matchers.h
-@@ -81,6 +81,9 @@ MATCHER_P(EqualsCandidate, candidate, "") {
+@@ -81,6 +81,10 @@ MATCHER_P(EqualsCandidate, candidate, "") {
    COMPARE_FIELD(style);
    COMPARE_FIELD(command);
    COMPARE_FIELD(inner_segment_boundary);
 +  COMPARE_FIELD(kotori_confident_prediction);
 +  COMPARE_FIELD(kotori_ai_evaluated);
 +  COMPARE_FIELD(asteria_typed_value);
++  COMPARE_FIELD(asteria_quiet_correction);
  #undef COMPARE_FIELD
    return true;
  }
-@@ -227,6 +230,8 @@ MATCHER_P(EqualsSegments, segments, "") {
+@@ -227,6 +231,8 @@ MATCHER_P(EqualsSegments, segments, "") {
    }
    COMPARE_PROPERTY(max_history_segments_size);
    COMPARE_PROPERTY(resized);
@@ -23193,7 +23198,7 @@ index 70719c951..c272859c1 100644
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..c479f9fc0 100644
+index fd03a6c0c..ff10f898d 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -44,8 +44,10 @@
@@ -24278,7 +24283,7 @@ index fd03a6c0c..c479f9fc0 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1562,15 +2290,51 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,15 +2290,53 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -24323,14 +24328,18 @@ index fd03a6c0c..c479f9fc0 100644
      // if candidate has spelling correction attribute,
      // always display the candidate to let user know the
      // miss spelled candidate.
-     if (i < 10 && (segment.candidate(i).attributes &
-                    converter::Attribute::SPELLING_CORRECTION)) {
+-    if (i < 10 && (segment.candidate(i).attributes &
+-                   converter::Attribute::SPELLING_CORRECTION)) {
++    // Asteria: 1 番目がもう正しいとき(外出に「もしかして: 既出」)は、開かない。
++    if (i < 10 && !c.asteria_quiet_correction &&
++        (segment.candidate(i).attributes &
++         converter::Attribute::SPELLING_CORRECTION)) {
 +      // Asteria: 間違いの知らせを出すときは、代わりにこの一覧を閉じる(#394)。
 +      if (!candidate_list_visible_) asteria_list_opened_by_itself_ = true;
        candidate_list_visible_ = true;
      }
    }
-@@ -1621,6 +2385,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +2387,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -24346,7 +24355,7 @@ index fd03a6c0c..c479f9fc0 100644
    AppendCandidateList();
  }
  
-@@ -1712,6 +2485,26 @@ void EngineConverter::FillCandidateWindow(
+@@ -1712,6 +2487,26 @@ void EngineConverter::FillCandidateWindow(
    output::FillCandidateWindow(segment, candidate_list_, position,
                                candidate_window);
  
@@ -24373,7 +24382,7 @@ index fd03a6c0c..c479f9fc0 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1820,15 +2613,248 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,15 +2615,248 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -24622,7 +24631,7 @@ index fd03a6c0c..c479f9fc0 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +2862,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +2864,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -24900,7 +24909,7 @@ index f8e3b43ec..e1e4ed51d 100644
        config::Config::SelectionShortcut selection_shortcut) = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..cfdfc350b 100644
+index 808058c64..d19689275 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -43,12 +43,17 @@
@@ -25609,7 +25618,7 @@ index 808058c64..cfdfc350b 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5471,815 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5471,826 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -26107,7 +26116,7 @@ index 808058c64..cfdfc350b 100644
 +
 +TEST_F(EngineConverterMistakeNoticeTest, DidYouMeanForWordsThatAreRight) {
 +  // 1 番目がもう正しい言葉のときや、打った読みに別の言葉があるときは、間違いではないので知らせない。
-+  // 「もしかして」の一覧は、これまでどおり開く。
++  // 読みのほうが違うときは、「もしかして」の一覧を自分から開いて見せる。
 +  Segments segments = MakeSegments(
 +      {{"このきにおよんで", {"この期に及んで", "この気に及んで"}}});
 +  SetDidYouMean("このごにおよんで",
@@ -26116,11 +26125,22 @@ index 808058c64..cfdfc350b 100644
 +  EXPECT_EQ(Window(Pop()), "一覧");
 +  converter_->Cancel();
 +
++  // 1 番目が、打った読みの別の言葉として正しければ(CorrectionRewriter が見分ける)、開かない。
 +  segments = MakeSegments({{"いちよう", {"一様", "一葉", "いちよう", "一応"}}});
-+  SetDidYouMean("いちおう",
-+                segments.mutable_conversion_segment(0)->mutable_candidate(3));
++  converter::Candidate* another =
++      segments.mutable_conversion_segment(0)->mutable_candidate(3);
++  SetDidYouMean("いちおう", another);
++  another->asteria_quiet_correction = true;
 +  Convert(segments);
-+  EXPECT_EQ(Window(Pop()), "一覧");
++  EXPECT_FALSE(IsCandidateListVisible(*converter_));
++  EXPECT_EQ(Window(Pop()), "");
++  // Space でもう一度開いた一覧には、これまでどおり「もしかして」がある。
++  converter_->CandidateNext(*composer_);
++  const commands::Output list = Pop();
++  EXPECT_EQ(Window(list), "一覧");
++  EXPECT_EQ(list.candidate_window().candidate(3).value(), "一応");
++  EXPECT_EQ(list.candidate_window().candidate(3).annotation().description(),
++            "<もしかして: いちおう>");
 +}
 +
 +TEST_F(EngineConverterMistakeNoticeTest, KeepsTheChosenCandidate) {
@@ -36229,7 +36249,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..95a78e22c 100644
+index 4bbcddeca..7e0299f97 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -36327,7 +36347,32 @@ index 4bbcddeca..95a78e22c 100644
          "//converter:attribute",
          "//converter:segments",
          "//dictionary:pos_matcher",
-@@ -1535,7 +1565,11 @@ mozc_cc_library(
+@@ -1433,6 +1463,8 @@ mozc_cc_library(
+         "//base/container:serialized_string_array",
+         "//converter:attribute",
+         "//converter:segments",
++        "//dictionary:dictionary_interface",
++        "//dictionary:dictionary_token",
+         "//engine:modules",
+         "//protocol:commands_cc_proto",
+         "//protocol:config_cc_proto",
+@@ -1454,11 +1486,15 @@ mozc_cc_test(
+         "//converter:attribute",
+         "//converter:segments",
+         "//data_manager/testing:mock_data_manager",
++        "//dictionary:dictionary_interface",
++        "//dictionary:dictionary_mock",
++        "//dictionary:dictionary_token",
+         "//engine:modules",
+         "//engine:supplemental_model_mock",
+         "//protocol:commands_cc_proto",
+         "//protocol:config_cc_proto",
+         "//request:conversion_request",
++        "//request:options",
+         "//testing",
+         "//testing:gunit_main",
+         "@com_google_absl//absl/container:flat_hash_map",
+@@ -1535,7 +1571,11 @@ mozc_cc_library(
          ":focus_candidate_rewriter",
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
@@ -36339,7 +36384,7 @@ index 4bbcddeca..95a78e22c 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1777,428 @@ mozc_cc_test(
+@@ -1743,3 +1783,428 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -39517,10 +39562,93 @@ index 596a82875..871b4915e 100644
      converter::Candidate* candidate = seg->add_candidate();
      seg->set_key("ひみつ");
 diff --git a/src/rewriter/correction_rewriter.cc b/src/rewriter/correction_rewriter.cc
-index 28b2823d0..76fd91544 100644
+index 28b2823d0..9dff0505f 100644
 --- a/src/rewriter/correction_rewriter.cc
 +++ b/src/rewriter/correction_rewriter.cc
-@@ -252,19 +252,38 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+@@ -38,6 +38,7 @@
+ #include <vector>
+ 
+ #include "absl/log/check.h"
++#include "absl/strings/match.h"
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+ #include "base/container/serialized_string_array.h"
+@@ -46,6 +47,8 @@
+ #include "converter/attribute.h"
+ #include "converter/candidate.h"
+ #include "converter/segments.h"
++#include "dictionary/dictionary_interface.h"
++#include "dictionary/dictionary_token.h"
+ #include "protocol/config.pb.h"
+ #include "request/conversion_request.h"
+ 
+@@ -55,6 +58,43 @@ namespace mozc {
+ using ::mozc::converter::Attribute;
+ using ::mozc::converter::Candidate;
+ 
++namespace {
++
++// Asteria: 「もしかして」の候補(既出です)と同じ読み(がいしゅつ)の別の言葉(外出)で、1 番目の候補(外出です)が
++// 始まっているか。
++class AnotherWordFinder : public dictionary::DictionaryInterface::Callback {
++ public:
++  AnotherWordFinder(absl::string_view top, absl::string_view suggestion)
++      : top_(top), suggestion_(suggestion) {}
++
++  ResultType OnToken(absl::string_view key, absl::string_view actual_key,
++                     dictionary::Token token) override {
++    const absl::string_view word = token.value;
++    if (!absl::StartsWith(top_, word) || absl::StartsWith(suggestion_, word)) {
++      return TRAVERSE_CONTINUE;
++    }
++    // 読みのまま(ふいんき、こんにちわ)か、カタカナの書き違い(シュミレーション)なら、辞書にあっても、間違いが
++    // そのまま残っただけかもしれない。
++    const bool both_katakana =
++        Util::IsScriptType(word, Util::KATAKANA) &&
++        Util::GetFirstScriptType(suggestion_) == Util::KATAKANA;
++    if (word == key || both_katakana) {
++      return TRAVERSE_CONTINUE;
++    }
++    found_ = true;
++    return TRAVERSE_DONE;
++  }
++
++  bool found() const { return found_; }
++
++ private:
++  const absl::string_view top_;
++  const absl::string_view suggestion_;
++  bool found_ = false;
++};
++
++}  // namespace
++
+ // Returns "アボ*カ*ド" from {content_key=あぼがど, content_value=アボカド}
+ // It extracts the minimum span where the reading is different.
+ std::optional<std::string> CorrectionRewriter::GetDisplayValueForKatakana(
+@@ -198,6 +238,21 @@ CorrectionRewriter::CorrectionRewriter(const engine::Modules& modules,
+   DCHECK_EQ(value_array_.size(), correction_array_.size());
+ }
+ 
++void CorrectionRewriter::KeepListClosedIfTopIsRight(
++    const ConversionRequest& request, Segment* segment) const {
++  const Candidate& top = segment->candidate(0);
++  // 1 番目が「もしかして」の言葉そのもの(せんたっき → 洗濯機)なら、読みのほうが違うことを見せる。
++  if (top.attributes & Attribute::SPELLING_CORRECTION) return;
++  for (size_t i = 1; i < segment->candidates_size(); ++i) {
++    Candidate* candidate = segment->mutable_candidate(i);
++    if (!(candidate->attributes & Attribute::SPELLING_CORRECTION)) continue;
++    AnotherWordFinder finder(top.value, candidate->value);
++    modules_.GetDictionary().LookupExact(candidate->content_key,
++                                         request.options(), &finder);
++    candidate->asteria_quiet_correction = finder.found();
++  }
++}
++
+ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+                                  Segments* segments) const {
+   if (!request.config().use_spelling_correction()) {
+@@ -252,19 +307,38 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
      // TODO(taku): In order to provide all miss reading corrections
      // defined in the tsv file, we want to add miss-read entries to
      // the system dictionary.
@@ -39566,11 +39694,56 @@ index 28b2823d0..76fd91544 100644
        new_candidate->inner_segment_boundary.clear();
        SetCandidate(result, capability, new_candidate.get());
  
+@@ -273,6 +347,12 @@ bool CorrectionRewriter::Rewrite(const ConversionRequest& request,
+     }
+   }
+ 
++  for (Segment& segment : segments->conversion_segments()) {
++    if (segment.candidates_size() > 0) {
++      KeepListClosedIfTopIsRight(request, &segment);
++    }
++  }
++
+   return modified;
+ }
+ }  // namespace mozc
+diff --git a/src/rewriter/correction_rewriter.h b/src/rewriter/correction_rewriter.h
+index 415a85d19..1988b7b1e 100644
+--- a/src/rewriter/correction_rewriter.h
++++ b/src/rewriter/correction_rewriter.h
+@@ -92,6 +92,11 @@ class CorrectionRewriter : public RewriterInterface {
+   bool LookupCorrection(absl::string_view key, absl::string_view value,
+                         std::vector<ReadingCorrectionItem>* results) const;
+ 
++  // Asteria: 1 番目の候補が、打った読みの別の言葉として正しければ、「もしかして」の候補に、一覧を自分から
++  // 開かせない印を付ける。
++  void KeepListClosedIfTopIsRight(const ConversionRequest& request,
++                                  Segment* segment) const;
++
+   SerializedStringArray value_array_;
+   SerializedStringArray error_array_;
+   SerializedStringArray correction_array_;
 diff --git a/src/rewriter/correction_rewriter_test.cc b/src/rewriter/correction_rewriter_test.cc
-index 0e58a942e..0b49ace82 100644
+index 0e58a942e..3e7bdf90b 100644
 --- a/src/rewriter/correction_rewriter_test.cc
 +++ b/src/rewriter/correction_rewriter_test.cc
-@@ -164,6 +164,43 @@ TEST_F(CorrectionRewriterTest, RewriteTest) {
+@@ -44,11 +44,15 @@
+ #include "converter/candidate.h"
+ #include "converter/segments.h"
+ #include "data_manager/testing/mock_data_manager.h"
++#include "dictionary/dictionary_interface.h"
++#include "dictionary/dictionary_mock.h"
++#include "dictionary/dictionary_token.h"
+ #include "engine/modules.h"
+ #include "engine/supplemental_model_mock.h"
+ #include "protocol/commands.pb.h"
+ #include "protocol/config.pb.h"
+ #include "request/conversion_request.h"
++#include "request/options.h"
+ #include "rewriter/rewriter_interface.h"
+ #include "testing/gmock.h"
+ #include "testing/gunit.h"
+@@ -164,6 +168,134 @@ TEST_F(CorrectionRewriterTest, RewriteTest) {
              "<もしかして>");
  }
  
@@ -39609,6 +39782,97 @@ index 0e58a942e..0b49ace82 100644
 +    EXPECT_TRUE(rewriter->Rewrite(ConvReq(config), &segments));
 +    EXPECT_EQ(segments.conversion_segment(0).candidate(1).value, "こんにちは");
 +  }
++}
++
++// Asteria: 1 番目が、打った読みの別の言葉として正しければ、「もしかして」の候補があっても一覧を自分から開かない。
++TEST_F(CorrectionRewriterTest, AsteriaKeepsTheListClosedWhenTheTopIsRight) {
++  using ::mozc::dictionary::DictionaryInterface;
++  // 読みと表記。「もしかして」の言葉(既出)も、本物の辞書と同じように、打った読みで入れておく。
++  const std::vector<std::pair<std::string, std::string>> words = {
++      {"がいしゅつ", "既出"},
++      {"がいしゅつ", "外出"},
++      {"さむい", "作務衣"},
++      {"さむい", "寒い"},
++      {"きす", "キス"},
++      {"ふいんき", "ふいんき"},
++      {"しゅ", "種"},
++      {"しゅずつ", "手術"},
++      {"しゅみれーしょん", "シュミレーション"},
++      {"せんたっき", "洗濯機"},
++  };
++  auto dictionary =
++      std::make_unique<::testing::NiceMock<dictionary::MockDictionary>>();
++  ON_CALL(*dictionary, LookupExact(_, _, _))
++      .WillByDefault([&words](absl::string_view key,
++                              const ConversionOptions& options,
++                              DictionaryInterface::Callback* callback) {
++        for (const auto& [reading, value] : words) {
++          if (reading == key &&
++              callback->OnToken(key, key, dictionary::Token(reading, value)) !=
++                  DictionaryInterface::Callback::TRAVERSE_CONTINUE) {
++            return;
++          }
++        }
++      });
++  std::unique_ptr<engine::Modules> modules =
++      engine::ModulesPresetBuilder()
++          .PresetDictionary(std::move(dictionary))
++          .Build(std::make_unique<testing::MockDataManager>())
++          .value();
++  // 打った読みの順に並べる。
++  std::unique_ptr<CorrectionRewriter> rewriter = CreateRewriter(
++      *modules,
++      {"既出", "帰巣", "作務衣", "手術", "シミュレーション", "洗濯機", "雰囲気"},
++      {"がいしゅつ", "きす", "さむい", "しゅずつ", "しゅみれーしょん", "せんたっき",
++       "ふいんき"},
++      {"きしゅつ", "きそう", "さむえ", "しゅじゅつ", "しみゅれーしょん",
++       "せんたくき", "ふんいき"});
++  config::Config config;
++  config.set_use_spelling_correction(true);
++
++  struct Word {
++    absl::string_view key, value, content_key, content_value;
++  };
++  // 「もしかして」の候補は必ず並び、そのために一覧を開くかどうかだけが変わる。
++  const auto keeps_closed = [&](const std::vector<Word>& candidates) {
++    Segments segments;
++    Segment* segment = AddSegment(candidates[0].key, &segments);
++    for (const Word& word : candidates) {
++      AddCandidate(word.key, word.value, word.content_key, word.content_value,
++                   segment);
++    }
++    EXPECT_TRUE(rewriter->Rewrite(ConvReq(config), &segments));
++    for (size_t i = 0; i < segment->candidates_size(); ++i) {
++      const converter::Candidate& candidate = segment->candidate(i);
++      if (candidate.attributes & converter::Attribute::SPELLING_CORRECTION) {
++        return candidate.asteria_quiet_correction;
++      }
++    }
++    ADD_FAILURE() << candidates[0].value;
++    return false;
++  };
++
++  EXPECT_TRUE(keeps_closed({{"がいしゅつです", "外出です", "がいしゅつ", "外出"}}));
++  EXPECT_TRUE(keeps_closed({{"きすを", "キスを", "きす", "キス"}}));
++  // AI が文全体から作った 1 番目は、語と助詞に分かれていない。
++  EXPECT_TRUE(
++      keeps_closed({{"さむいですね", "寒いですね", "さむいですね", "寒いですね"},
++                    {"さむいですね", "作務衣ですね", "さむい", "作務衣"}}));
++
++  // 読みのまま残ったとき。名前の一覧などで、辞書に入っていることもある。
++  EXPECT_FALSE(
++      keeps_closed({{"ふいんきが", "ふいんきが", "ふいんき", "ふいんき"}}));
++  // 読み違いを、ほかの語の組み合わせにしたとき。
++  EXPECT_FALSE(keeps_closed({{"しゅずつ", "種ずつ", "しゅ", "種"}}));
++  // 同じ言葉の、カタカナの書き違い。
++  EXPECT_FALSE(keeps_closed({{"しゅみれーしょんを", "シュミレーションを",
++                              "しゅみれーしょん", "シュミレーション"}}));
++  // 1 番目が、もう「もしかして」の言葉のとき。
++  EXPECT_FALSE(
++      keeps_closed({{"せんたっきを", "洗濯機を", "せんたっき", "洗濯機"}}));
++  EXPECT_FALSE(
++      keeps_closed({{"がいしゅつです", "既出です", "がいしゅつです", "既出です"},
++                    {"がいしゅつです", "既出デス", "がいしゅつ", "既出"}}));
 +}
 +
  TEST_F(CorrectionRewriterTest,
