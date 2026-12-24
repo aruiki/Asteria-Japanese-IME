@@ -53,7 +53,7 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 | 落ちない・待たせない | `mozc/tools/stress_test.py`(GPU と `KOTORI_LM_DEVICE=cpu`) | 異常終了なし、変換の最大が上限内 |
 | 予測 | `mozc/eval_predict.py --warm 1`(`--suggest` で入力中の候補) | 当たり・節約文字数・外れ候補の割合 |
 | 単体テスト | `bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test` | 通る(CI でも回る) |
-| 設定画面 | `mozc/tools/capture_window.py`(MSI を展開した mozc_tool) | 崩れない。倍率・ダークモード |
+| 設定画面 | 下の「更新の経路」の道具が、新しい版の 5 ページを上から下まで撮る(`settings-<ページ>-<何枚目>.png`)。画面だけを見るなら、`-Old` を付けずに本体の MSI だけを渡す(3 分)。使っている PC で新しい版の画面を開くと、動いている変換サーバーが起動し直される | 崩れない。倍率・ダークモード |
 | アプリでの動き | `gh workflow run app-matrix.yml -f run_id=<「Mozc (Windows)」の実行の番号>`(`mozc/tools/app_matrix.py`。GitHub の使い捨ての Windows で、メモ帳・ブラウザーなどに打つ) | ×(いつも外れる)がない。△(たまに)は中身を見て、試験の揺れか製品の不具合かを分ける |
 | アプリでの動き(main に入れる前) | `mozc/tools/sandbox_app_matrix.ps1`(手元で作った MSI を Windows Sandbox に入れ、同じ表のうち Sandbox にあるアプリに打つ。窓が開くので、使っている人には先に知らせる) | 同じ |
 | 更新の経路(導入) | `mozc/tools/sandbox_upgrade_test.ps1 -Old <前の版> -New <新しい MSI か Setup.exe>`(Windows Sandbox) | 古い IME の登録・一覧の項目・「アプリ」の項目が残らず、新しい IME が一覧にある |
@@ -79,7 +79,8 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 - **Bazel のターゲットが MSYS に書き換えられる**: Git Bash では `MSYS_NO_PATHCONV=1 bazelisk build //converter:converter_main ...`。
 - **GPU の評価は 1 本ずつ流す**: 2 本を同時に流すと、時間の上限で採点が途中で切れ、答えが変わる。#397 では、混んでいるとき
   だけ正しくなる文を「直った」と書いてマージした(docs/verification/repeat-clause-20261223.md の「測り直し」)。
-  直したはずの報告の文は、マージの前にもう一度、ほかに何も動いていないときに確かめる。
+  直したはずの報告の文は、マージの前にもう一度、ほかに何も動いていないときに確かめる。使っている人がゲームをしている間も測らない
+  (じゃまになり、数字も使えない。答えは同じでも、待ちの中央値が 141 → 203 ms に見えた。2026-12-24)。
 - **打ち間違いの直しは `session_eval.py` で測る**: エンジンの補正は、打ったキーがあるときだけ動く。`converter_main` を使う道具
   (`eval_all.sh`・`eval_baseline.py`・`--session` のない `ab_suite.py`)はキーを渡さないので、直しも、正しい文の書き換えも出ない。
   問題には `romaji` を付け、正しく打った文の組も一緒に測る(docs/verification/typo-fix-20261223.md)。

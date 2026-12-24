@@ -184,6 +184,7 @@ class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
     off_key = "ime_off"
     skip = ()  # このアプリでは意味のない操作
+    notice_from = 80  # 間違いの知らせの窓が、アプリの窓の左端からこれより右(間違いの真下)に出る
 
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
@@ -288,6 +289,8 @@ class Console(App):
     """コマンドの窓。1 行ずつ読むプログラムを動かし、受け取った行を見る。"""
     skip = ("click_while_typing", "reconvert", "reconvert_cancel", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app",
             "edit_after_commit")
+    # どの文字の場所を聞いても打ち始めの場所を答えるので、知らせは候補の窓と同じ、文の左端に出る。
+    notice_from = -20
 
     def launch(self):
         self.file = Path(tempfile.mkdtemp()) / "lines.txt"
@@ -786,7 +789,7 @@ def mistake_notice(a):
             shot(a.out / f"{a.name}-mistake-{picture}.png")
         h = a.d.notice()
         need(bool(h) == shown, f"知らせの窓が{'ない' if shown else '残っている'}: {want}")
-        need(not h or a.d.rect(h)[0] > a.d.rect(a.hwnd)[0] + 80, f"知らせが間違いの下に出ていない: {h and a.d.rect(h)}")
+        need(not h or a.d.rect(h)[0] > a.d.rect(a.hwnd)[0] + a.notice_from, f"知らせが間違いの下に出ていない: {h and a.d.rect(h)}")
         # ブラウザーでは、確定前の文字も読める。
         need(not isinstance(a, Web) or a.text() == want, f"画面の文: 期待 {want!r} / 実際 {a.text()!r}")
 

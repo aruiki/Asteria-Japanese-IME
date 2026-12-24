@@ -61,7 +61,7 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 | 負荷試験 | `python mozc/tools/stress_test.py`(`KOTORI_LM_DEVICE=cpu` でも) |
 | 予測 | `python mozc/eval_predict.py <converter_main> --data eval/sets/asteria-predict.json --warm 1` |
 | 性能表 | `python mozc/tools/perf_table.py`(`docs/PERFORMANCE.md`) |
-| 設定画面の画像 | `msiexec /a <MSI> /qn TARGETDIR=<展開先>` のあと `python mozc/tools/capture_window.py <展開先>/PFiles/Asteria/mozc_tool.exe --mode=config_dialog out.png` |
+| 設定画面の画像 | `mozc/tools/sandbox_upgrade_test.ps1 -New <本体の MSI> -Out <結果のフォルダ>` が、使い捨ての Windows の中で 5 ページを撮る。入っている版の画面だけなら `python mozc/tools/capture_window.py "C:/Program Files (x86)/Asteria/mozc_tool.exe" --mode=config_dialog out.png`(新しい版の画面を使っている PC で開くと、動いている変換サーバーが起動し直される) |
 
 ### 1.4 パッチを作り直して PR にする
 
@@ -105,7 +105,7 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    材料を変えて公開したら、`python mozc/tools/parts.py pin <MSI の名前> v<版>` で表を書き直す。
    AI のモデルの MSI(`AsteriaModels64.msi`、docs/adr/0098)も同じ(材料は `mozc/models-addon` と `training/{zenz,genmai,llm}`)。
 3. **`python mozc/tools/check_release.py [タグ]` を回す**(`checksums.txt` と Setup.exe、配布用のリポジトリの MSI のハッシュ、大きさ(1.8 GiB 以下)、
-   前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は `capture_window.py` で見る。
+   前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は、公開の前の更新の試験(`sandbox_upgrade_test.ps1`)が撮る画像で見る。
    実機の確認項目は `docs/ACCEPTANCE.md`。
 
 公開を確かめたら、自動更新で配り始める(docs/adr/0098)。ここまでは、手で入れる人にしか届かない。
