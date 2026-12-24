@@ -16,7 +16,9 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
   変える。窓には変わる言葉だけを並べる。← → で動いた後は、その言葉の候補。1 番目の変換と待ちは変えていない。設定は
   `asteria_doubtful_words_first`(**はじめからオン**。利用者が選んだ、2026-12-24)で、オフなら前と同じ動き。並べ方は
   `src/engine/asteria_sentence_walk.cc`、キーとのつなぎは `src/engine/engine_converter.cc` の `AsteriaShowSentence` のまわり。
-  はじめからオンなので全員の動きが変わる。公開の文では、オフに戻す方法も書く(`docs/CHANGELOG.md` の「次の版」に下書きがある)。
+  はじめからオンなので全員の動きが変わる。公開の文では、オフに戻す方法も書く(`docs/CHANGELOG.md` の「次の版」に下書きがある)。公開するときに、
+  README の「英語の名前も、打ち間違いも」にも 1 行足し、`docs/USER_GUIDE.md` の「v5.14.0 の次の版から」を外す。公開の前に、main の MSI で
+  アプリの表(「App matrix」)を流す。
 
 **v5.14.0(2026-12-24)**: CI で作った MSI は 5.14.6647.100。確かめた結果は [release-v5140](verification/release-v5140-20261224.md)。利用者の PC には
 入れていない(「入れて」と言われてから)。
