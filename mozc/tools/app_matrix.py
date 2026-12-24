@@ -14,6 +14,7 @@ import ctypes.wintypes as w
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,8 +153,15 @@ class Desk:
         self.u.GetWindowThreadProcessId(h, ctypes.byref(p))
         return p.value
 
+    def shown(self, name):
+        return next((h for h in self.windows() if self.cls(h) == name and self.u.IsWindowVisible(h)), None)
+
     def candidates(self):
-        return next((h for h in self.windows() if self.cls(h) == "KotoriCandidateWindow" and self.u.IsWindowVisible(h)), None)
+        return self.shown("KotoriCandidateWindow")
+
+    def notice(self):
+        """間違いの知らせ(正しい形・短い理由・TAB のキーの窓)。"""
+        return self.shown("KotoriMistakeWindow")
 
 
 # --- 入力先のアプリ ---------------------------------------------------------------------------
@@ -763,6 +771,57 @@ def tab_prediction(a):
     return got
 
 
+def mistake_notice(a):
+    """間違いの知らせ: Tab で直って消え、Esc と Back Space で戻る(#394)。赤い点線は画像で見る"""
+    typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
+
+    def look(want, picture=None):
+        shown = want == typed  # 知らせが出るのは、直す前だけ
+        wait(lambda: bool(a.d.notice()) == shown, 15)  # GPU のない PC では、変換に何秒かかかることがある
+        time.sleep(0.6)
+        if picture:
+            shot(a.out / f"{a.name}-mistake-{picture}.png")
+        h = a.d.notice()
+        need(bool(h) == shown, f"知らせの窓が{'ない' if shown else '残っている'}: {want}")
+        need(not h or a.d.rect(h)[0] > a.d.rect(a.hwnd)[0] + 80, f"知らせが間違いの下に出ていない: {h and a.d.rect(h)}")
+        # ブラウザーでは、確定前の文字も読める。
+        need(not isinstance(a, Web) or a.text() == want, f"画面の文: 期待 {want!r} / 実際 {a.text()!r}")
+
+    a.d.type("asunokaiginihakorerutoomoimasu")
+    a.d.press("space")
+    look(typed, "typed")
+    a.d.press("tab")
+    look(fixed, "fixed")
+    a.d.press("esc")
+    look(typed)
+    a.d.press("tab")
+    look(fixed)
+    a.d.press("back")
+    look(typed, "back")
+    a.d.press("tab")
+    look(fixed)
+    a.d.press("enter", gap=0.5)
+    need(not a.d.notice(), "確定した後も知らせが残っている")
+    return fixed
+
+
+def mistake_left(a):
+    """間違いの知らせ: Enter なら打ったとおりに入り、知らせをクリックしても直る(#394)"""
+    for key in ("enter", None):
+        a.d.type("tuginosiaideomeibannkaisitai")
+        a.d.press("space")
+        h = wait(a.d.notice, 15)
+        need(h, "知らせの窓がない")
+        if key:
+            a.d.press(key, gap=0.5)
+            continue
+        left, top, right, bottom = a.d.rect(h)
+        a.d.click((left + right) // 2, (top + bottom) // 2)
+        time.sleep(0.6)
+        a.d.press("enter")  # 直した文を確定する。最後に直すので、「使わなかった」とは数えられない
+    return "次の試合で汚名挽回したい次の試合で汚名返上したい"
+
+
 def click_back(a):
     """別の窓から戻るときの 1 回のクリックが、ダブルクリックにならない(#308)"""
     if not isinstance(a, Web):
@@ -803,8 +862,8 @@ OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction, click_back,
-         mode_per_app]
+         toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction, mistake_notice, mistake_left,
+         click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
 
@@ -892,6 +951,8 @@ def run_app(name, desk, out, cases):
     result = {"app": name, "cases": []}
     a = APPS[name](desk, out, name, 0)
     kind = "edit" if name == "notepad" else "notepad"
+    if not shutil.which("notepad.exe"):  # Windows Sandbox にはメモ帳がない
+        kind = "richedit" if name == "edit" else "edit"
     a.other = APPS[kind](desk, out, kind, 380)  # 移る先の、もう 1 つの窓
     try:
         for x in (a.other, a):
