@@ -72,7 +72,7 @@ Mozc には「もしかして」の読み違いの表が 806 行(言葉は 804 �
 
 ## 本物のアプリでの見え方
 
-Windows サンドボックス(GPU のない使い捨ての Windows)に作業中の MSI を入れ、`mozc/tools/app_matrix.py` の `mistake_notice` と `mistake_left` で、
+Windows サンドボックス(使い捨ての Windows。GPU はこの PC の RTX 3060 を分けて使う)に作業中の MSI を入れ、`mozc/tools/app_matrix.py` の `mistake_notice` と `mistake_left` で、
 打つ → Space → Tab → Esc → Tab → Back Space → Tab → Enter と、窓のクリックを、本物のキーとマウスで試した。main に入れる前の確認は、
 `mozc/tools/sandbox_app_matrix.ps1` でできる。
 
