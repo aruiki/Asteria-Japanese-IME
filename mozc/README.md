@@ -63,6 +63,7 @@ Windows で手元でビルドする: 作業ツリーの `src` で
 | `typing_test.py` | 打鍵の再現。1 文字ずつ入力中の候補を出し、AI の予測と応答時間を見る |
 | `cost_bench.py` | 入力中の AI の計算量。日常の文を打って変換し、AI の稼働率(計算の時間 / かかった時間)を出す(docs/adr/0024) |
 | `space_latency.py` | 打ってから Space を押したときの応答時間。`KOTORI_LM_DEVICE=cpu` で GPU のない PC を再現する |
+| `space_walk.py` | 変換した後の太い線が違っている文節に付くか、正しい文まで Space を何回押すか。`--same` で 2 つの版の動きが同じかを比べる(docs/adr/0104) |
 | `idle_test.py` | 入力がないときにモデルを外して VRAM を空け、入力し直すと読み込み直すか(docs/adr/0034) |
 | `perf_table.py` | 品質 × 機器(GPU / CPU)ごとの最初の変換・変換の時間・メモリ・VRAM の表(`docs/PERFORMANCE.md`) |
 | `check_release.py` | 公開した MSI を確かめる(ハッシュ、前の版より版が上がっているか、同梱物、実行ファイルの版)。リリースの後に必ず回す |
