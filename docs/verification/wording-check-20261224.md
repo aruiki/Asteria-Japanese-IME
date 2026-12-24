@@ -88,8 +88,9 @@ Windows サンドボックス(使い捨ての Windows。GPU はこの PC の RTX
 - Edge・Chrome と、同じ部品でできたアプリは、**画面の配色が暗いとき**、入力中の下線をいつも文字の色で引く(Chromium の
   [`StyleableMarkerPainter`](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/third_party/blink/renderer/core/paint/styleable_marker_painter.cc)
   の `in_dark_mode`)。間違いのところは太い点線になるが、赤くない。
-- RichEdit は、下線の色や種類の指定を受け取らず、文字の場所も Windows の新しい聞き方(TSF)では打ち始めの場所しか答えない。古い聞き方
-  (`IMR_QUERYCHARPOSITION`)で直接たずねて、窓を間違いの下に出すようにした。
+- RichEdit は、下線の色や種類の指定を受け取らず、文字の場所も Windows の新しい聞き方(TSF)では 1 つの場所しか答えない。古い聞き方
+  (`IMR_QUERYCHARPOSITION`)で直接たずねて、窓を間違いの下に出すようにした。その 1 つの場所は、打ち始めではなく、今の文節(太い線)の
+  場所だった(2026-12-25 に分かり、直した。[記録](doubtful-words-20261225.md)の「本物のアプリ」)。
 - コンソールと Windows ターミナルは、v5.14.0 を出す前に GitHub の使い捨ての Windows(Windows Server 2025)で試した(実行 51564031277)。
   どちらの聞き方でも打ち始めの場所しか分からないので、窓は候補の窓と同じ所に出る。
 - 2 つの間違い、日付と曜日、読み違い、矢印で文節を移っても知らせが残ること、候補の一覧の 2 番目に正しい形が出ること、使われなかった知らせが

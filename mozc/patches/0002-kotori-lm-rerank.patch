@@ -65171,15 +65171,18 @@ index d8dbb0b66..98d35d53d 100644
      srcs = ["tip_display_attributes.cc"],
 diff --git a/src/win32/tip/asteria_mistake_text.cc b/src/win32/tip/asteria_mistake_text.cc
 new file mode 100644
-index 000000000..5ff8d21cd
+index 000000000..bf4a1d768
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.cc
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,64 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
 +
++#include <windows.h>
++
 +#include <cstddef>
 +#include <cstdint>
++#include <cstdlib>
 +#include <string>
 +#include <vector>
 +
@@ -65223,15 +65226,25 @@ index 000000000..5ff8d21cd
 +      WideCharsLen(Util::Utf8SubString(text, 0, characters)));
 +}
 +
++POINT AsteriaOffsetToTarget(const POINT& told, const AsteriaAnswers& answers) {
++  const auto distance = [&told](const POINT& point) {
++    return std::abs(point.x - told.x) + std::abs(point.y - told.y);
++  };
++  const POINT& base = distance(answers.focus) < distance(answers.start)
++                          ? answers.focus
++                          : answers.start;
++  return {answers.target.x - base.x, answers.target.y - base.y};
++}
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
 diff --git a/src/win32/tip/asteria_mistake_text.h b/src/win32/tip/asteria_mistake_text.h
 new file mode 100644
-index 000000000..6dc3e0481
+index 000000000..992ff8907
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,59 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 間違いの知らせ(#394、docs/adr/0103)の位置を、アプリに渡す単位へ直す。
 +//
@@ -65239,6 +65252,8 @@ index 000000000..6dc3e0481
 +// 長さが 2 になる字がある。
 +#ifndef MOZC_WIN32_TIP_ASTERIA_MISTAKE_TEXT_H_
 +#define MOZC_WIN32_TIP_ASTERIA_MISTAKE_TEXT_H_
++
++#include <windows.h>
 +
 +#include <cstdint>
 +#include <vector>
@@ -65272,6 +65287,18 @@ index 000000000..6dc3e0481
 +// 未確定の文の、頭から characters 文字ぶんの UTF-16 の長さ。
 +int AsteriaUtf16Offset(const commands::Preedit& preedit, uint32_t characters);
 +
++// 古い入力欄が答えた、文字の左上の場所。
++struct AsteriaAnswers {
++  POINT start = {};   // 打ち始めの文字
++  POINT focus = {};   // 今の文節の最初の文字
++  POINT target = {};  // 窓を出したい文字
++};
++
++// TSF が答えた場所 told を、窓を出したい文字の場所へ動かす量。
++// 古い入力欄では、TSF はどの文字を聞いても同じ場所を答える。それは、打ち始めのことも、今の文節のこともある
++// (RichEdit)。近いほうから数える。
++POINT AsteriaOffsetToTarget(const POINT& told, const AsteriaAnswers& answers);
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
@@ -65279,12 +65306,14 @@ index 000000000..6dc3e0481
 +#endif  // MOZC_WIN32_TIP_ASTERIA_MISTAKE_TEXT_H_
 diff --git a/src/win32/tip/asteria_mistake_text_test.cc b/src/win32/tip/asteria_mistake_text_test.cc
 new file mode 100644
-index 000000000..7bb6511aa
+index 000000000..faaf83eef
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text_test.cc
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,107 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
++
++#include <windows.h>
 +
 +#include <cstdint>
 +#include <utility>
@@ -65364,6 +65393,24 @@ index 000000000..7bb6511aa
 +  *preedit.add_segment() = MakeSegment("見れる", {});
 +  EXPECT_EQ(AsteriaUtf16Offset(preedit, 100), 3);
 +  EXPECT_EQ(AsteriaUtf16Offset(commands::Preedit(), 2), 0);
++}
++
++TEST(AsteriaMistakeTextTest, CountsFromThePlaceTheFieldTold) {
++  const auto move = [](POINT told, POINT target) {
++    const POINT offset = AsteriaOffsetToTarget(
++        told, {.start = {10, 50}, .focus = {90, 50}, .target = target});
++    return std::pair<LONG, LONG>(offset.x, offset.y);
++  };
++  using Move = std::pair<LONG, LONG>;
++  // 打ち始めを答える入力欄。
++  EXPECT_EQ(move({10, 50}, {10, 50}), Move(0, 0));
++  EXPECT_EQ(move({10, 50}, {130, 50}), Move(120, 0));
++  // 今の文節を答える入力欄。候補の窓は打ち始めに戻し、知らせは間違いの下に出す。
++  EXPECT_EQ(move({90, 50}, {10, 50}), Move(-80, 0));
++  EXPECT_EQ(move({90, 50}, {90, 50}), Move(0, 0));
++  EXPECT_EQ(move({90, 50}, {130, 50}), Move(40, 0));
++  // 2 つの聞き方の答えが少しずれていても、動かす量は変わらない。折り返した次の行にも動く。
++  EXPECT_EQ(move({91, 52}, {30, 80}), Move(-60, 30));
 +}
 +
 +}  // namespace
@@ -67959,7 +68006,7 @@ index 89a6b8fdc..ca263bc9d 100644
  
  }  // namespace tsf
 diff --git a/src/win32/tip/tip_ui_handler_conventional.cc b/src/win32/tip/tip_ui_handler_conventional.cc
-index abcdf6c03..28a7cb878 100644
+index abcdf6c03..d4088cafe 100644
 --- a/src/win32/tip/tip_ui_handler_conventional.cc
 +++ b/src/win32/tip/tip_ui_handler_conventional.cc
 @@ -29,11 +29,13 @@
@@ -68029,36 +68076,57 @@ index abcdf6c03..28a7cb878 100644
  }
  
  bool FillVisibility(ITfUIElementMgr* ui_element_manager,
-@@ -197,11 +182,51 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
+@@ -197,11 +182,72 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
    return selection_range;
  }
  
-+// Asteria: 変換中の position 番目の文字が、打ち始めの文字からどれだけ離れているかを、入力欄に直接たずねる。
-+// 答えない入力欄では (0, 0)。
-+POINT AsteriaAskOffsetFromStart(HWND window, int position) {
-+  // 答えは渡した場所に書き込まれるので、ほかのプロセスの窓にはたずねられない。
-+  if (::GetWindowThreadProcessId(window, nullptr) != ::GetCurrentThreadId()) {
-+    return {};
-+  }
-+  POINT points[2] = {};
-+  for (const int i : {0, 1}) {
++// Asteria: 変換中の文字の場所を、入力欄に直接たずねる。focus は今の文節の始まり、target は窓を出したい文字。
++// 答えない入力欄では false。
++bool AsteriaAskPositions(HWND window, int focus, int target,
++                         AsteriaAnswers* answers) {
++  const auto ask = [window](int position, POINT* point) {
 +    IMECHARPOSITION answer = {};
 +    answer.dwSize = sizeof(answer);
-+    answer.dwCharPos = i == 0 ? 0 : position;
++    answer.dwCharPos = position;
 +    if (::SendMessageW(window, WM_IME_REQUEST, IMR_QUERYCHARPOSITION,
 +                       reinterpret_cast<LPARAM>(&answer)) == 0) {
-+      return {};
++      return false;
 +    }
-+    points[i] = answer.pt;
-+  }
-+  return {points[1].x - points[0].x, points[1].y - points[0].y};
++    *point = answer.pt;
++    return true;
++  };
++  return ask(0, &answers->start) && ask(focus, &answers->focus) &&
++         ask(target, &answers->target);
 +}
 +
-+// Asteria: 入力欄は、変換中の文を、文を渡した後の処理で受け取る。今の文を初めて見たときは、後でもう一度場所を
-+// 決めるよう頼んで false を返す。
++// Asteria: 変換中の文の position 番目の文字の場所を、TSF に聞く。
++bool AsteriaGetCharRect(ITfContextView* context_view, TfEditCookie read_cookie,
++                        ITfRange* composition_range, int position,
++                        RECT* rect) {
++  wil::com_ptr_nothrow<ITfRange> range;
++  LONG shifted = 0;
++  return SUCCEEDED(composition_range->Clone(&range)) && range &&
++         SUCCEEDED(range->Collapse(read_cookie, TF_ANCHOR_START)) &&
++         // 終わりを先に動かす。始まりを先に動かすと、終わりも一緒に動いて範囲が長くなる。
++         SUCCEEDED(range->ShiftEnd(read_cookie, position + 1, &shifted,
++                                   nullptr)) &&
++         SUCCEEDED(
++             range->ShiftStart(read_cookie, position, &shifted, nullptr)) &&
++         SUCCEEDED(TipRangeUtil::GetTextExt(context_view, read_cookie,
++                                            range.get(), rect, nullptr));
++}
++
++// Asteria: 入力欄に直接たずねられるか。答えは渡した場所に書き込まれるので、ほかのプロセスの窓にはたずねられない。
++bool AsteriaCanAsk(HWND window) {
++  return ::GetWindowThreadProcessId(window, nullptr) ==
++         ::GetCurrentThreadId();
++}
++
++// Asteria: 入力欄は、変換中の文と今の文節を、文を渡した後の処理で受け取る。どちらかが変わって初めて見たときは、
++// 後でもう一度場所を決めるよう頼んで false を返す。
 +bool AsteriaAppHasReceivedText(TipTextService* text_service,
-+                               TipPrivateContext* private_context) {
-+  std::string text;
++                               TipPrivateContext* private_context, int focus) {
++  std::string text = std::to_string(focus) + ":";
 +  for (const Preedit::Segment& segment :
 +       private_context->last_output().preedit().segment()) {
 +    text += segment.value();
@@ -68082,7 +68150,7 @@ index abcdf6c03..28a7cb878 100644
                        TfEditCookie read_cookie, bool has_composition,
                        ApplicationInfo* app_info, bool* no_layout) {
    if (private_context == nullptr) {
-@@ -217,7 +242,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -217,7 +263,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -68092,7 +68160,7 @@ index abcdf6c03..28a7cb878 100644
  
    wil::com_ptr_nothrow<ITfRange> range =
        has_composition ? GetCompositionRange(context, read_cookie)
-@@ -238,15 +264,16 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -238,15 +285,16 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
    if (FAILED(target_range->Collapse(read_cookie, TF_ANCHOR_START))) {
      return false;
    }
@@ -68114,29 +68182,37 @@ index abcdf6c03..28a7cb878 100644
  
    wil::com_ptr_nothrow<ITfContextView> context_view;
    if (FAILED(context->GetActiveView(&context_view)) || !context_view) {
-@@ -273,6 +300,29 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -273,6 +321,37 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
-+  if (target_pos == 0) {
++  // Asteria: IMM32 だけの古い入力欄(RichEdit など)では、TSF はどの文字の場所を聞いても同じ場所を返す。
++  // それは今の文節の場所のことがあるので、入力欄に直接たずねて直す。
++  const bool converting =
++      has_composition && output.preedit().has_highlighted_position();
++  const int focus_pos =
++      converting ? AsteriaUtf16Offset(output.preedit(),
++                                      output.preedit().highlighted_position())
++                 : 0;
++  // 前に直した入力欄なら、今の文節が先頭に戻ったときも、入力欄が受け取るのを待つ。
++  const bool asked = !private_context->mutable_asteria_asked_text()->empty();
++  RECT other_rect = {};
++  if (target_pos == 0 && focus_pos == 0 && !(asked && converting)) {
 +    private_context->mutable_asteria_asked_text()->clear();
-+  } else {
-+    // Asteria: IMM32 だけの古い入力欄(RichEdit など)では、TSF はどの文字の場所を聞いても打ち始めの場所を返す。
-+    wil::com_ptr_nothrow<ITfRange> start_range;
-+    RECT start_rect = {};
-+    if (SUCCEEDED(range->Clone(&start_range)) &&
-+        SUCCEEDED(start_range->Collapse(read_cookie, TF_ANCHOR_START)) &&
-+        SUCCEEDED(start_range->ShiftEnd(read_cookie, 1, &shifted, nullptr)) &&
-+        SUCCEEDED(TipRangeUtil::GetTextExt(context_view.get(), read_cookie,
-+                                           start_range.get(), &start_rect,
-+                                           nullptr)) &&
-+        start_rect.left == text_rect.left && start_rect.top == text_rect.top) {
-+      if (!AsteriaAppHasReceivedText(text_service, private_context)) {
-+        *no_layout = true;
-+        return true;
-+      }
++  } else if (AsteriaCanAsk(target_window) &&
++             AsteriaGetCharRect(context_view.get(), read_cookie, range.get(),
++                                target_pos == 0 ? focus_pos : 0,
++                                &other_rect) &&
++             other_rect.left == text_rect.left &&
++             other_rect.top == text_rect.top) {
++    if (!AsteriaAppHasReceivedText(text_service, private_context, focus_pos)) {
++      *no_layout = true;
++      return true;
++    }
++    AsteriaAnswers answers;
++    if (AsteriaAskPositions(target_window, focus_pos, target_pos, &answers)) {
 +      const POINT offset =
-+          AsteriaAskOffsetFromStart(target_window, target_pos);
++          AsteriaOffsetToTarget({text_rect.left, text_rect.top}, answers);
 +      ::OffsetRect(&text_rect, offset.x, offset.y);
 +    }
 +  }
@@ -68144,7 +68220,7 @@ index abcdf6c03..28a7cb878 100644
    RendererCommand::CharacterPosition* composition_target =
        app_info->mutable_composition_target();
    composition_target->set_position(0);
-@@ -345,7 +395,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
+@@ -345,7 +424,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
    DCHECK(ui_element_manager);
    FillVisibility(ui_element_manager.get(), private_context, command);
    FillWindowHandle(context, app_info);

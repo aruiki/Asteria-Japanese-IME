@@ -184,7 +184,8 @@ class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
     off_key = "ime_off"
     skip = ()  # このアプリでは意味のない操作
-    notice_from = 80  # 間違いの知らせの窓が、アプリの窓の左端からこれより右(間違いの真下)に出る
+    # 間違いの知らせの窓の左端が、アプリの窓の左端からこの間(間違いの真下)に出る。右へずれれば、その先の言葉の下になる。
+    notice_from, notice_to = 80, 250
 
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
@@ -734,6 +735,42 @@ def long_sentence(a):
     return t
 
 
+def space_through_sentence(a):
+    """文の途中の言葉が、矢印を使わずに Space だけで変わり、候補の窓は打ち始めから動かない(docs/adr/0095・0104)。太い線は画像で見る"""
+    def window(what):
+        h = wait(a.d.candidates, 15)
+        need(h, f"候補の窓が出ない: {what}")
+        time.sleep(0.6)
+        return a.d.rect(h)[0]
+
+    a.d.type("hashi")
+    a.d.press("space", gap=1)
+    a.d.press("space")
+    start = window("1 語")
+    texts = []
+    for times in (1, 2, 7):
+        a.clear()
+        a.d.type("kokonosobayanohasihakitanai", gap=0.01)
+        a.d.press("space", gap=4.0)  # GPU のない PC では、変換に何秒かかかることがある
+        for i in range(2, times + 1):
+            a.d.press("space")
+            left = window(f"Space {i} 回目")
+            if i in (2, 7):
+                shot(a.out / f"{a.name}-sentence-{i}.png")
+            need(abs(left - start) <= 3, f"Space {i} 回目で、窓が打ち始めから動いた: {start} → {left}")
+        if times == 1:
+            shot(a.out / f"{a.name}-sentence-1.png")
+        a.d.press("enter", gap=0.5)
+        a.flush()
+        wait(lambda: a.text().strip(), 4)
+        texts.append(a.settled())
+    first, second, last = texts
+    # 先頭の「ここの」はそのままで、後ろの言葉が変わる。
+    need(first.startswith("ここの") and second.startswith("ここの") and first != second,
+         f"文の途中が変わっていない: {first!r} → {second!r}")
+    return last
+
+
 def mode_per_app(a):
     """このアプリで切っても別のアプリはオンのまま、戻っても切れたまま"""
     a.ime(False)
@@ -789,7 +826,8 @@ def mistake_notice(a):
             shot(a.out / f"{a.name}-mistake-{picture}.png")
         h = a.d.notice()
         need(bool(h) == shown, f"知らせの窓が{'ない' if shown else '残っている'}: {want}")
-        need(not h or a.d.rect(h)[0] > a.d.rect(a.hwnd)[0] + a.notice_from, f"知らせが間違いの下に出ていない: {h and a.d.rect(h)}")
+        need(not h or a.notice_from < a.d.rect(h)[0] - a.d.rect(a.hwnd)[0] < a.notice_to,
+             f"知らせが間違いの下に出ていない: {h and a.d.rect(h)}")
         # ブラウザーでは、確定前の文字も読める。
         need(not isinstance(a, Web) or a.text() == want, f"画面の文: 期待 {want!r} / 実際 {a.text()!r}")
 
@@ -903,8 +941,8 @@ OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, long_sentence, katakana_key, tab_prediction, mistake_notice, mistake_left,
-         click_back, mode_per_app]
+         toggle_key, reconvert, reconvert_cancel, long_sentence, space_through_sentence, katakana_key, tab_prediction,
+         mistake_notice, mistake_left, click_back, mode_per_app]
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
 
