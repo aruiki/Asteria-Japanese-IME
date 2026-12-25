@@ -835,7 +835,7 @@ def see(a, want, picture, seconds):
 
 
 def mistake_notice(a):
-    """言葉の間違い: ひらがなのうちから赤い点線が付き、変換して、もう一度 Space を押すと直る(#394)"""
+    """言葉の間違い: ひらがなのうちから赤い点線が付き、変換すると一覧が開き、もう一度 Space を押すと直る(#394)"""
     a.d.type("asunokaiginihakorerutoomoimasu")
     started = time.monotonic()
     try:
@@ -846,8 +846,8 @@ def mistake_notice(a):
     a.d.press("space")
     see(a, "明日の会議には来れると思います", "mistake-typed", 12)  # GPU のない PC では、変換に何秒かかかることがある
     see_line(a, True, "変換した後")
+    need(wait(a.d.candidates, 15), "1 回目の Space で候補の一覧が開かない")
     a.d.press("space")
-    need(wait(a.d.candidates, 15), "候補の一覧が出ない")
     see(a, "明日の会議には来られると思います", "mistake-fixed", 1)
     see_line(a, False, "直した後")
     a.d.press("enter", gap=0.5)
@@ -859,9 +859,9 @@ def mistake_left(a):
     for spaces in (1, 2):  # 最後に直すので、「使わなかった」とは数えられない
         a.d.type("tuginosiaideomeibannkaisitai")
         a.d.press("space", gap=12)  # GPU のない PC では、変換に何秒かかかることがある
+        need(wait(a.d.candidates, 15), "1 回目の Space で候補の一覧が開かない")
         if spaces == 2:
             a.d.press("space")
-            need(wait(a.d.candidates, 15), "候補の一覧が出ない")
             time.sleep(1)
         a.d.press("enter", gap=0.5)
     return "次の試合で汚名挽回したい次の試合で汚名返上したい"
