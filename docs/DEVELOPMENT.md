@@ -112,10 +112,11 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は、公開の前の更新の試験(`sandbox_upgrade_test.ps1`)が撮る画像で見る。
    実機の確認項目は `docs/ACCEPTANCE.md`。
 
-公開を確かめたら、自動更新で配り始める(docs/adr/0098)。ここまでは、手で入れる人にしか届かない。
+公開を確かめたら、新しい版が出たことを知らせ始める(docs/adr/0105)。ここまでは、公開ページを見に来た人にしか届かない。
 `python mozc/tools/sign_update.py make v<版> --percent 10 --msi <check_release が受け取った Asteria64.msi>` で
-署名した `update.txt` を作り、`python mozc/tools/sign_update.py publish update.txt` で置く。10 台に 1 台だけに入る。
+署名した `notice.txt` を作り、`python mozc/tools/sign_update.py publish notice.txt` で置く。10 台に 1 台だけに通知が出る。
 1 日待って不具合の報告がなければ、`--percent 100` で作り直して置く。不具合が見つかったら `sign_update.py stop`。
+前の形の `update.txt` は二度と置かない(v5.13.0〜v5.15.0 が、画面なしで入れてしまう)。通しの試験は `mozc/tools/sandbox_update_notice_test.ps1`。
 秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
 
 main に入れた後の「Mozc (Windows)」が MSI を作ったら、公開の実行(2)の前に、その実行の番号で

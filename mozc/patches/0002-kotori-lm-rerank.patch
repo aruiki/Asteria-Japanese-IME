@@ -30315,10 +30315,10 @@ index 000000000..718f6b9f5
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..9a2aaf495
+index 000000000..48443449e
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,644 @@
+@@ -0,0 +1,648 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -30833,6 +30833,10 @@ index 000000000..9a2aaf495
 +    host_->OpenSupportPage();
 +    return Ok();
 +  }
++  if (target == "update") {
++    host_->OpenSetupDownload();
++    return Ok();
++  }
 +  if (target == "keymap" || target == "romanTable") {
 +    const bool keymap = target == "keymap";
 +    std::string input;
@@ -30965,10 +30969,10 @@ index 000000000..9a2aaf495
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..5f27f2d3f
+index 000000000..5e832a108
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -31005,13 +31009,15 @@ index 000000000..5f27f2d3f
 +    virtual bool SaveDiagnostics(const QString &text) = 0;
 +    // 応援のページを既定のブラウザーで開く(このブリッジは kKotoriSupportUrl だけを渡す)。
 +    virtual void OpenSupportPage() = 0;
++    // 最新の Asteria-Setup.exe のリンクをブラウザーで開く(docs/adr/0105)。
++    virtual void OpenSetupDownload() = 0;
 +    virtual bool GetImeHotKeyDisabled() = 0;
 +    virtual bool SetImeHotKeyDisabled(bool disabled) = 0;
 +    // 選べる既定のキーの割り当て(ATOK など)の表の中身。
 +    virtual std::string PresetKeymap(config::Config::SessionKeymap keymap) = 0;
 +    // 画面へ知らせる。どのスレッドから呼んでもよい。
 +    virtual void Notify(const QJsonObject &event) = 0;
-+    // 新しい版があるかを今すぐ確かめ、あれば入れ始める(asteria_updater.exe、docs/adr/0098)。
++    // 新しい版があるかを今すぐ確かめる(asteria_updater.exe、docs/adr/0105)。
 +    // 終わりを待たない。結果は {"event": "update", "result": 終了コード} を Notify で知らせる。始められなければ false。
 +    virtual bool CheckForUpdate() = 0;
 +    // この PC の GPU の専用メモリ(GiB)。GPU がなければ 0。
@@ -31045,7 +31051,7 @@ index 000000000..5f27f2d3f
 +  QJsonObject DeleteModel(const QString &id);
 +  bool StoreConfig(const config::Config &config, QString *message);
 +  QJsonObject Environment();
-+  // 自動更新の設定(update.ini)。応援のお願いの設定と同じフォルダー。asteria_updater.exe も読む。
++  // 新しい版を知らせる設定(update.ini)。応援のお願いの設定と同じフォルダー。asteria_updater.exe も読む。
 +  QString UpdateSettingsPath() const;
 +
 +  client::ClientInterface *client_;
@@ -31061,10 +31067,10 @@ index 000000000..5f27f2d3f
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..2bb8e4c26
+index 000000000..407ab6290
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,541 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -31115,6 +31121,7 @@ index 000000000..2bb8e4c26
 +    return true;
 +  }
 +  void OpenSupportPage() override { ++support_opened; }
++  void OpenSetupDownload() override { ++setup_opened; }
 +  bool GetImeHotKeyDisabled() override { return hotkey_disabled; }
 +  bool SetImeHotKeyDisabled(bool disabled) override {
 +    hotkey_disabled = disabled;
@@ -31134,6 +31141,7 @@ index 000000000..2bb8e4c26
 +  bool edit_roman = false;
 +  QString saved_diagnostics;
 +  int support_opened = 0;
++  int setup_opened = 0;
 +  int update_checks = 0;
 +  bool updater_works = true;
 +  bool hotkey_disabled = false;
@@ -31414,7 +31422,7 @@ index 000000000..2bb8e4c26
 +  EXPECT_FALSE(saved.asteria_doubtful_words_first());
 +}
 +
-+// Asteria: 自動更新(docs/adr/0098)。既定はオン。切ったら asteria_updater.exe が読む update.ini に残る。
++// Asteria: 新しい版の知らせ(docs/adr/0105)。既定はオン。切ったら asteria_updater.exe が読む update.ini に残る。
 +TEST_F(KotoriSettingsBridgeTest, AutoUpdateIsOnUntilTurnedOff) {
 +  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
 +  const QJsonObject loaded = Load(bridge);
@@ -31476,6 +31484,8 @@ index 000000000..2bb8e4c26
 +                  .value("ok").toBool());
 +  bridge.Handle(QJsonObject{{"op", "open"}, {"target", "support"}});
 +  EXPECT_EQ(host_.support_opened, 1);
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "open"}, {"target", "update"}}).value("ok").toBool());
++  EXPECT_EQ(host_.setup_opened, 1);
 +  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "open"}, {"target", "https://example.com"}})
 +                   .value("ok").toBool());
 +  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "nonsense"}}).value("ok").toBool());
@@ -32136,10 +32146,10 @@ index 000000000..15b999a85
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..4f6b97d85
+index 000000000..40ffc07f0
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,573 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -32677,6 +32687,11 @@ index 000000000..4f6b97d85
 +  QDesktopServices::openUrl(QUrl(QString::fromUtf8(kKotoriSupportUrl)));
 +}
 +
++void KotoriWebSettingsWindow::OpenSetupDownload() {
++  QDesktopServices::openUrl(QUrl(QStringLiteral(
++      "https://github.com/aruiki/Asteria-Japanese-IME/releases/latest/download/Asteria-Setup.exe")));
++}
++
 +bool KotoriWebSettingsWindow::GetImeHotKeyDisabled() {
 +#ifdef _WIN32
 +  return WinUtil::GetIMEHotKeyDisabled();
@@ -32710,10 +32725,10 @@ index 000000000..4f6b97d85
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..789f4c397
+index 000000000..c1da37975
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +//
@@ -32759,6 +32774,7 @@ index 000000000..789f4c397
 +  bool EditRomanTable(const std::string &input, std::string *output) override;
 +  bool SaveDiagnostics(const QString &text) override;
 +  void OpenSupportPage() override;
++  void OpenSetupDownload() override;
 +  bool GetImeHotKeyDisabled() override;
 +  bool SetImeHotKeyDisabled(bool disabled) override;
 +  std::string PresetKeymap(config::Config::SessionKeymap keymap) override;
@@ -33840,10 +33856,10 @@ index 000000000..2329568d5
 +.recent-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..df5d63695
+index 000000000..b2e7b7b41
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1379 @@
+@@ -0,0 +1,1388 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -34188,12 +34204,14 @@ index 000000000..df5d63695
 +        {
 +          title: '更新', items: [
 +            {
-+              type: 'env', key: 'autoUpdate', label: '新しい版を自動で入れる',
-+              desc: '1 日 1 回 GitHub を確かめ、PC を使っていない間に入れます。打った文字は送りません。',
++              type: 'env', key: 'autoUpdate', label: '新しい版が出たら知らせる',
++              desc: '1 日 1 回 GitHub を確かめ、新しい版があれば通知します。勝手には入れません。打った文字は送りません。',
++              search: '自動 更新 アップデート 通知',
 +            },
 +            {
 +              type: 'button', label: '新しい版があるかを今すぐ確かめる', button: '確かめる', action: checkUpdate,
-+              desc: 'あれば、その場で入れます。入れ替わる間の数十秒は、変換が止まることがあります。',
++              desc: 'あれば、GitHub からダウンロードできます。',
++              search: '更新 アップデート ダウンロード',
 +            },
 +          ],
 +        },
@@ -34377,11 +34395,18 @@ index 000000000..df5d63695
 +  }
 +
 +  // asteria_updater.exe の終了コード(crates/asteria-updater/src/main.rs)。
-+  function showUpdateResult(code) {
++  async function showUpdateResult(code) {
 +    if (code === 0) toast('いま入っている版が最新です。');
-+    else if (code === 10) toast('新しい版を受け取っています。入れ終わったら通知でお知らせします。');
-+    else if (code === 13) toast('新しい版がありますが、自動では入れられませんでした。GitHub のページから Asteria-Setup.exe を受け取って、入れ直してください。', 'bad');
-+    else toast('確かめられませんでした。インターネットにつながっているかを見て、もう一度お試しください。', 'bad');
++    else if (code === 10) {
++      // 待つ間に開いた別の窓には重ねない。
++      if (document.querySelector('dialog[open]')) {
++        toast('新しい版があります。もう一度「確かめる」を押してください。');
++      } else if (await confirmDialog('新しい版があります',
++        '「ダウンロード」を押すと、ブラウザーで Asteria-Setup.exe をダウンロードします。そのファイルを開くと、今の版の上から入ります。設定・辞書・覚えた言葉はそのまま残ります。',
++        'ダウンロード')) {
++        openNative('update');
++      }
++    } else toast('確かめられませんでした。インターネットにつながっているかを見て、もう一度お試しください。', 'bad');
 +  }
 +
 +  async function resetDefaults() {

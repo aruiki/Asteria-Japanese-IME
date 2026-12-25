@@ -1,7 +1,7 @@
 # 自動更新の試験(2026-12-24)
 
 [ADR 0098](../adr/0098-auto-update.md) の自動更新を、Windows Sandbox(使い捨ての Windows)の中で v5.12.6 から通しで試した。利用者の PC には
-入れていない。道具は `mozc/tools/sandbox_autoupdate_test.ps1`。更新役は GitHub の代わりに同じ PC から受け取り、試しの鍵で確かめる
+入れていない。道具は `mozc/tools/sandbox_autoupdate_test.ps1`(2026-12-25 に、知らせるだけの形の試験 `sandbox_update_notice_test.ps1` に置き換えた)。更新役は GitHub の代わりに同じ PC から受け取り、試しの鍵で確かめる
 もの(`test-source`)。本物の GitHub・本物の鍵での更新は、v5.13.0 を公開した後に試した(下の「本物の GitHub から」)。
 
 ## 結果

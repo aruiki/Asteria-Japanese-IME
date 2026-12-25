@@ -1,17 +1,12 @@
-//! 通信・署名の確認・PC の様子(Windows)。
+//! 通信・署名の確認・通知(Windows)。
 #![allow(unsafe_code)]
 
 use crate::info::{self, Build, UpdateInfo};
-use crate::policy::Situation;
+use crate::tasks::escape;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Win32::Networking::NetworkListManager::{
-    INetworkCostManager, NetworkListManager, NLM_CONNECTION_COST_FIXED,
-    NLM_CONNECTION_COST_OVERDATALIMIT, NLM_CONNECTION_COST_ROAMING, NLM_CONNECTION_COST_VARIABLE,
-};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
@@ -26,12 +21,8 @@ use windows::Win32::Security::Cryptography::{
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW, GetTickCount};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppDataLow, SHGetKnownFolderPath, SHQueryUserNotificationState, KF_FLAG_DEFAULT,
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -79,15 +70,29 @@ mod source {
     }
 }
 
-/// 新しい版の情報。署名して置いたときに配り始める(公開とは別)。
-const INFO_PATH: &str = "/aruiki/asteria-downloads/releases/download/update/update.txt";
+/// 新しい版の情報。署名して置いたときに知らせ始める(公開とは別)。`update.txt` は v5.13.0〜v5.15.0 の更新役が読み、
+/// SYSTEM の権限で入れてしまうので、もう使わない(docs/adr/0105)。
+const INFO_PATH: &str = "/aruiki/asteria-downloads/releases/download/update/notice.txt";
 
 /// スタートメニューのショートカットに付いている名前(応援のお願いの通知と同じ)。
 const AUMID: &str = "Aruiki.Asteria.Support";
-const TOAST: &str = "<toast activationType='protocol' \
-launch='https://github.com/aruiki/Asteria-Japanese-IME/releases/latest'><visual><binding template='ToastGeneric'>\
-<text>Asteria日本語入力を新しい版にしました</text><text>押すと、変わったところを見られます。</text>\
-</binding></visual><audio silent='true'/></toast>";
+/// 通知の中身。「ダウンロード」は、GitHub の `Asteria-Setup.exe` をブラウザーで直接受け取る。受け取ったものを開くのは利用者。
+fn new_version_toast(info: &UpdateInfo) -> String {
+    let (version, url, notes) = (
+        escape(&info.version),
+        escape(&info.url),
+        escape(&info.notes),
+    );
+    format!(
+        "<toast activationType='protocol' launch='{notes}'><visual><binding template='ToastGeneric'>\
+<text>Asteria日本語入力 v{version} が出ました</text>\
+<text>ダウンロードした Asteria-Setup.exe を開くと、今の版の上から入ります。</text>\
+</binding></visual><actions>\
+<action content='ダウンロード' activationType='protocol' arguments='{url}'/>\
+<action content='変わったところ' activationType='protocol' arguments='{notes}'/>\
+</actions><audio silent='true'/></toast>"
+    )
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -119,20 +124,6 @@ pub fn fetch_info() -> Result<UpdateInfo, Error> {
         return Err(Error::NotGenuine);
     }
     info::parse_body(body).ok_or(Error::NotGenuine)
-}
-
-/// Setup を受け取る。大きさと SHA-256 が情報と同じものだけを返す。
-pub fn fetch_setup(info: &UpdateInfo) -> Result<Vec<u8>, Error> {
-    let path = info
-        .url
-        .strip_prefix("https://github.com")
-        .ok_or(Error::NotGenuine)?;
-    let size = usize::try_from(info.size).map_err(|_| Error::NotGenuine)?;
-    let data = get(path, size)?;
-    if data.len() != size || sha256(&data) != Some(info.sha256) {
-        return Err(Error::NotGenuine);
-    }
-    Ok(data)
 }
 
 struct Http(*mut c_void);
@@ -310,69 +301,52 @@ pub fn local_time() -> String {
     )
 }
 
-/// 「新しい版にしました」の通知。押すと、変わったところのページをブラウザーで開く。
-pub fn show_updated_toast() -> windows::core::Result<()> {
+/// 「新しい版が出ました」の通知。同じ場所に 1 つだけ残る(次の版の通知で置き換わる)。
+pub fn show_new_version_toast(info: &UpdateInfo) -> windows::core::Result<()> {
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(TOAST))?;
+    xml.LoadXml(&HSTRING::from(new_version_toast(info)))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     toast.SetGroup(&HSTRING::from("asteria"))?;
     toast.SetTag(&HSTRING::from("update"))?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
 }
 
-/// 今の PC の様子。分からないものは「じゃまになる」側に倒す。
-pub fn situation() -> Situation {
-    // SAFETY: どれも出力の構造体を渡すだけの問い合わせ。
-    unsafe {
-        let mut input = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        let idle = if GetLastInputInfo(&mut input).as_bool() {
-            Duration::from_millis(u64::from(GetTickCount().wrapping_sub(input.dwTime)))
-        } else {
-            Duration::ZERO
-        };
-        let full_screen = SHQueryUserNotificationState().map_or(true, |s| {
-            matches!(
-                s,
-                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
-            )
-        });
-        let mut power = SYSTEM_POWER_STATUS::default();
-        let on_battery = GetSystemPowerStatus(&mut power).is_err() || power.ACLineStatus == 0;
-        Situation {
-            idle,
-            full_screen,
-            on_battery,
-            metered: metered().unwrap_or(false),
-        }
-    }
-}
-
-/// 従量制の回線か。調べられなければ `None`。
-fn metered() -> Option<bool> {
-    // SAFETY: COM の標準の呼び出し。失敗は `None` にする。
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let manager: INetworkCostManager =
-            CoCreateInstance::<_, windows::core::IUnknown>(&NetworkListManager, None, CLSCTX_ALL)
-                .ok()?
-                .cast()
-                .ok()?;
-        let mut cost = 0u32;
-        manager.GetCost(&mut cost, std::ptr::null()).ok()?;
-        let limited = NLM_CONNECTION_COST_FIXED.0
-            | NLM_CONNECTION_COST_VARIABLE.0
-            | NLM_CONNECTION_COST_OVERDATALIMIT.0
-            | NLM_CONNECTION_COST_ROAMING.0;
-        Some(cost & limited as u32 != 0)
-    }
+/// 全画面のアプリ(ゲーム・動画・発表)が前にあるか。分からなければ、あるとみなす。
+pub fn full_screen() -> bool {
+    // SAFETY: 値を返すだけの問い合わせ。
+    unsafe { SHQueryUserNotificationState() }.map_or(true, |s| {
+        matches!(
+            s,
+            QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows が通知として読めて、押した先がどれも署名の中の URL であること。
+    #[test]
+    fn toast_only_opens_the_signed_links() {
+        let page = "https://github.com/aruiki/Asteria-Japanese-IME/releases";
+        let info = UpdateInfo {
+            version: "5.16.0".into(),
+            build: Build([5, 16, 6700, 100]),
+            url: format!("{page}/download/v5.16.0/Asteria-Setup.exe"),
+            notes: format!("{page}/tag/v5.16.0"),
+            percent: 100,
+        };
+        let text = new_version_toast(&info);
+        let read = XmlDocument::new().and_then(|x| x.LoadXml(&HSTRING::from(&text)));
+        assert!(read.is_ok(), "{read:?}");
+        assert!(text.contains(&format!(
+            "content='ダウンロード' activationType='protocol' arguments='{}'",
+            info.url
+        )));
+        assert_eq!(text.matches("https://").count(), 3);
+        assert_eq!(text.matches(page).count(), 3);
+    }
 
     #[test]
     fn hash_matches_the_published_example() {

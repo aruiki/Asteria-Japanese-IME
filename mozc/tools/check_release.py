@@ -299,8 +299,8 @@ def check_contents(msi: pathlib.Path, work: pathlib.Path, check: Checks, require
     check_short_lexicon(root, check, require_short_lexicon)
     for name in ABSENT:
         check(not (root / name).exists(), f"入れない: {name}")
-    # 更新役は自分の写しから動く。写した先には Asteria の DLL がないので、VC++ の実行時ライブラリに頼っていると起動しない
-    # (v5.13.0 の前の Sandbox の試験で見つけた。0xC0000135)。
+    # VC++ の実行時ライブラリを exe の中に入れてあるか(+crt-static の付け忘れ)。頼っていると、その DLL を見つけられない場所では
+    # 起動しない(v5.13.0 の前の Sandbox の試験で見つけた。0xC0000135)。
     updater = root / "asteria_updater.exe"
     check(updater.exists() and b"vcruntime140" not in updater.read_bytes().lower(), "更新役は 1 つのファイルだけで動く")
     fv = ps(f"(Get-Item '{root / 'mozc_server.exe'}').VersionInfo.FileVersion")
