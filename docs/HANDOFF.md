@@ -1,27 +1,32 @@
-# 現在の引き継ぎ(2026-12-25、公開版は v5.15.0)
+# 現在の引き継ぎ(2026-12-25、公開版は v5.16.0)
 
-**v5.16.0 を出す準備中(2026-12-25、利用者の依頼)。** 中身は、下の「更新は知らせるだけ」と、次の 1 つ。
-- **言葉の間違いは、打っている途中のひらがなのうちに赤い点線で知らせ、もう一度の Space で直す**(#394、[ADR 0106](adr/0106-mistakes-while-typing.md)、
-  [数字](verification/mistakes-while-typing-20261225.md))。すぐ下の細い窓と、Tab で直す操作はなくした。裏で済ませた変換の結果から見分けるので、AI の計算も
-  待ちも増えない。読みの中の場所は `src/engine/asteria_mistake_notice.cc` の `AsteriaUnderlinesInReading`、打っている途中の線は
-  `src/engine/engine_converter.cc` の `AsteriaCheckTyping`・`AsteriaMarkTyping`。
-
-**次にやること**: **更新は「知らせるだけ」に変えた(2026-12-25、利用者の指示。[ADR 0105](adr/0105-notify-only-updates.md)、
-[試験](verification/update-notice-20261225.md))。** Asteria は exe を受け取らず、入れず、SYSTEM の権限で動くものを残さない。新しい版があれば 1 回だけ
-通知し、「ダウンロード」でブラウザーが GitHub の `Asteria-Setup.exe` を直接受け取る。次に公開する版が、この形の最初の版になる。
-- **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。知らせに使うのは `notice.txt`。
-- 最初の版を公開しただけでは、`notice.txt` は要らない(読む人がまだいない)。その次の版を公開したとき、知らせ始めてよいかを利用者に聞いてから
-  `mozc/tools/sign_update.py` で署名して置く。
-- きっかけは [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)。なぜ疑われたかは
+**次にやること**:
+- [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)の続き。なぜ疑われたかは
   確かめていない。報告者の返事を待っている。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
-その後は、待つ間に押したキーの途中の直し(下の「まだ直していないこと」)と、[カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する。
-見た目を先に利用者と決める)。
+- **v5.16.0 の次の版を公開したとき**: 新しい版が出たことを知らせ始めてよいかを利用者に聞いてから、`mozc/tools/sign_update.py` で署名した `notice.txt` を置く
+  (`docs/DEVELOPMENT.md`)。v5.16.0 はお知らせを読む最初の版なので、v5.16.0 だけを公開した今は、置いても読む人がいない。
+  **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。
+- 待つ間に押したキーの途中の直し(下の「まだ直していないこと」)と、[カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する。見た目を先に
+  利用者と決める)。
+- 公開と main のビルドが、辞書の元のファイル(AJIMEE・連語)を配る GitHub の混雑(503)で、始めてすぐ失敗することがある(12/25 に 2 回)。やり直せば通る。
+  受け取りをやり直す処理は、まだない(`training/collocations/stage.py`)。
+
 ふだんの公開は週 1 回にまとめる(利用者、2026-12-22。入力できないなどの重い不具合だけすぐ出す)。
 利用者の PC に試しの版を入れない。キーやマウスを送る道具は、GitHub の使い捨ての Windows か Sandbox の中だけで動かす。
 
 公開の前にすること: `mozc/tools/ab_suite.py` で判定用の組を 1 回だけ流して前の版と比べる(どちらの版も `setup_mozc_tree.ps1 -Snapshot` で
 作り直す。12/24 までにこの道具で保存した版には、製品の名前の辞書が入っていない)→ 最後の MSI でアプリの表(「App matrix」)→
 Sandbox で前の版からの更新 → 公開の文は、その版で変わったことだけを書き、前の版の節は `docs/CHANGELOG.md` へ移す(#389)。
+
+**v5.16.0(2026-12-25)**: CI で作った MSI は 5.16.6657.100。確かめた結果は [release-v5160](verification/release-v5160-20261225.md)。利用者の PC には
+入れていない(「入れて」と言われてから)。
+- **言葉の間違いは、打っている途中のひらがなのうちに赤い点線で知らせ、もう一度の Space で直す**(#394、REQ-9-7、[ADR 0106](adr/0106-mistakes-while-typing.md)、
+  [数字](verification/mistakes-while-typing-20261225.md))。すぐ下の細い窓と、Tab で直す操作はなくした。裏で済ませた変換の結果から見分けるので、AI の計算も
+  待ちも増えない。読みの中の場所は `src/engine/asteria_mistake_notice.cc` の `AsteriaUnderlinesInReading`、打っている途中の線は
+  `src/engine/engine_converter.cc` の `AsteriaCheckTyping`・`AsteriaMarkTyping`。VS Code・コンソール・書式つきの古い入力欄は、アプリが色を付けないので線が出ない。
+- **更新は知らせるだけ**(REQ-12-4、[ADR 0105](adr/0105-notify-only-updates.md)、[試験](verification/update-notice-20261225.md))。Asteria は exe を受け取らず、
+  入れず、SYSTEM の権限で動くものを残さない。新しい版があれば 1 回だけ通知し、「ダウンロード」でブラウザーが GitHub の `Asteria-Setup.exe` を直接受け取る。
+  v5.13.0〜v5.15.0 の人には知らせられないので、一度は手で入れ直してもらう(公開の文と README に書いた)。
 
 **v5.15.0(2026-12-25)**: CI で作った MSI は 5.15.6654.100。確かめた結果は [release-v5150](verification/release-v5150-20261225.md)。利用者の PC には
 入れていない(「入れて」と言われてから)。
@@ -51,7 +56,7 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
   v5.14.0 の部品を使い回す(#416)。
 - **まだ直していないこと**: GPU のない遅い PC で間を空けずに打つと、変換を待つ間に押したキーが正しく効かないことがある(v5.13.0 からある。
   2 つの起こり方と原因は[確かめた記録](verification/release-v5140-20261224.md)の「最後の MSI」)。待ちが長いとキーが消えるほうは、`D:\Asteria\work\keep-key` に
-  途中の直しがある(まだコミットしていない)。コンソールでは、間違いの知らせが間違いの真下でなく文の先頭の下に出る。WebView2 のない PC で開く古い形の設定画面には「言葉の間違い」がない。
+  途中の直しがある(まだコミットしていない)。WebView2 のない PC で開く古い形の設定画面には「言葉の間違い」がない。
 
 **v5.13.0(2026-12-24)**: CI で作った MSI は 5.13.6640.100。確かめた結果は [release-v5130](verification/release-v5130-20261224.md)。利用者の PC に
 入っている(12/24 に確かめた)。
@@ -162,7 +167,7 @@ v5.12.1 を入れ、mitsume が答えても落ちないことを確かめた。
   **再現と観察**をし、直したものはデスクトップ(`D:\Asteria\mozc\trees\<名前>`、`setup_mozc_tree.ps1`)でビルドする、と分けるのが早い。
   ノートでビルドまでしたいと言われたら、`docs/DEVELOPMENT.md` の 1 章で環境を作る(初回 70 分ほど)。
 - 入っている版を確かめる: `Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\* | ? DisplayName -match Asteria`。
-  公開中の最新は v5.15.0(5.15.6654.100)。
+  公開中の最新は v5.16.0(5.16.6657.100)。
 - 見るファイル: `%USERPROFILE%\AppData\LocalLow\Asteria\`(設定 `config1.db`、AI の状態 `kotori_ai_status.txt`、
   `asteria_usage.txt`、落ちたときの `crash\`)。設定や学習を変える試験の前は、このフォルダの `.db .txt .tsv .ini` を控えて、
   終わったら戻す(`mozc/tools/live_conversion_check.py` のやり方)。
