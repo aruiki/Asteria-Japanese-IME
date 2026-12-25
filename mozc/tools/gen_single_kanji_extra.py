@@ -18,9 +18,10 @@ import io
 import re
 import sys
 import unicodedata
-import urllib.request
 import zipfile
 from pathlib import Path
+
+from retry_open import retry_open
 
 URL = "https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip"
 SHA256 = "f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e"
@@ -143,7 +144,7 @@ def main():
     ap.add_argument("--mozc-src", type=Path, required=True)
     ap.add_argument("--unihan", type=Path)
     args = ap.parse_args()
-    data = args.unihan.read_bytes() if args.unihan else urllib.request.urlopen(URL, timeout=120).read()
+    data = args.unihan.read_bytes() if args.unihan else retry_open(URL, timeout=120).read()
     if hashlib.sha256(data).hexdigest() != SHA256:
         sys.exit("Unihan.zip の SHA-256 が合わない")
     folder = args.mozc_src / "data/single_kanji"

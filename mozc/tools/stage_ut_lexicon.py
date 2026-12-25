@@ -20,8 +20,9 @@ import bz2
 import hashlib
 import statistics
 import sys
-import urllib.request
 from pathlib import Path
+
+from retry_open import retry_open
 
 COMMIT = "cd3c637e2e41042da3d66e6268891d619eb8951f"  # 2026-11-03
 URL = f"https://raw.githubusercontent.com/utuhiro78/mozcdic-ut-jawiki/{COMMIT}/mozcdic-ut-jawiki.txt.bz2"
@@ -111,7 +112,7 @@ def build(ut_lines, mozc_lines, short_lines, additions=(), words=()):
 
 
 def fetch(cache):
-    data = Path(cache).read_bytes() if cache else urllib.request.urlopen(URL, timeout=120).read()
+    data = Path(cache).read_bytes() if cache else retry_open(URL, timeout=120).read()
     actual = hashlib.sha256(data).hexdigest()
     if actual != SHA256:
         sys.exit(f"mozcdic-ut-jawiki の SHA-256 が合わない(期待 {SHA256}、実際 {actual})")

@@ -20,6 +20,8 @@ else
 fi
 
 mkdir -p "$out"
+# 混むと 503 が続くので、間を倍にしながら 7 回(2 分ほど)までやり直す。
+retry=(--retry 7 --retry-max-time 180)
 while read -r expected name; do
   name="${name%$'\r'}"
   [ -z "$name" ] && continue
@@ -28,7 +30,7 @@ while read -r expected name; do
     continue
   fi
   echo "取得: $name" >&2
-  curl -fsSL --retry 3 -o "$dest.part" "$MOZC_BASE/$name"
+  curl -fsSL "${retry[@]}" -o "$dest.part" "$MOZC_BASE/$name"
   actual="$(sha256 "$dest.part")"
   if [ "$actual" != "$expected" ]; then
     rm -f "$dest.part"
@@ -42,7 +44,7 @@ MOZC_LICENSE_SHA256="44cdd923b91ea9199293abecc2762c70c87dbf1e581c027a94c416368d1
 dest="$out/LICENSE"
 if ! { [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$MOZC_LICENSE_SHA256" ]; }; then
   echo "取得: LICENSE" >&2
-  curl -fsSL --retry 3 -o "$dest.part" "https://raw.githubusercontent.com/google/mozc/${MOZC_COMMIT}/LICENSE"
+  curl -fsSL "${retry[@]}" -o "$dest.part" "https://raw.githubusercontent.com/google/mozc/${MOZC_COMMIT}/LICENSE"
   actual="$(sha256 "$dest.part")"
   if [ "$actual" != "$MOZC_LICENSE_SHA256" ]; then
     rm -f "$dest.part"

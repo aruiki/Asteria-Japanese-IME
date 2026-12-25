@@ -8,6 +8,9 @@ import sys
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'mozc/tools'))
+from retry_open import retry_open  # noqa: E402
+
 AJIMEE_URL = ('https://raw.githubusercontent.com/azooKey/AJIMEE-Bench/'
               '401666cd56d1a570c2021798b64b6da4396bfd45/JWTD_v2/v1/evaluation_items.json')
 AJIMEE_SHA = 'e9eb668fd6aa14b1e26436f429b5550108af0a1dfd443b8cea0bcb3ab3028fca'
@@ -32,7 +35,7 @@ def fetch_range(url, offset, length, file_size):
     request = urllib.request.Request(url, headers={
         'Range': f'bytes={offset}-{offset + length - 1}',
         'Accept-Encoding': 'identity', 'User-Agent': 'Asteria-collocations/1'})
-    with urllib.request.urlopen(request, timeout=45) as response:
+    with retry_open(request, timeout=45) as response:
         expected = f'bytes {offset}-{offset + length - 1}/{file_size}'
         if response.status != 206 or response.headers.get('Content-Range') != expected:
             raise ValueError('固定した範囲だけの取得をサーバーが受理しませんでした')
@@ -100,7 +103,7 @@ def ajimee(path, out):
         if path.exists():
             raw = path.read_bytes()
         else:
-            with urllib.request.urlopen(AJIMEE_URL, timeout=45) as response:
+            with retry_open(AJIMEE_URL, timeout=45) as response:
                 raw = response.read(2097153)
     if digest(raw) != AJIMEE_SHA:
         raise ValueError('除外に使う固定AJIMEEのSHAが一致しません')
@@ -114,7 +117,7 @@ def fixed_file(url, path, expected, cache=None):
     if existing and existing.exists():
         data = existing.read_bytes()
     else:
-        with urllib.request.urlopen(url, timeout=45) as response:
+        with retry_open(url, timeout=45) as response:
             if response.status != 200:
                 raise ValueError('固定原票の全体応答ではありません')
             data = response.read(1048577)
