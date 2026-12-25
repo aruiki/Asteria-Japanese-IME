@@ -1,28 +1,24 @@
-//! 新しい版の情報(`update.txt`)の読み取り。
+//! 新しい版の情報(`notice.txt`)の読み取り。
 //!
 //! ```text
-//! asteria-update 1
-//! version 5.13.0
-//! build 5.13.6620.100
-//! url https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.13.0/Asteria-Setup.exe
-//! size 1601536
-//! sha256 <64 桁の 16 進>
-//! notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.13.0
+//! asteria-update 2
+//! version 5.16.0
+//! build 5.16.6700.100
+//! url https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.16.0/Asteria-Setup.exe
+//! notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.16.0
 //! percent 10
 //! signature <128 桁の 16 進(ECDSA P-256 の r と s)>
 //! ```
 //!
-//! `percent` は、自動で入れる PC の割合(1〜100)。なければ全部。配り始めは少なくして、不具合の報告がないことを見てから
-//! 100 にする(docs/adr/0098 の 5)。
+//! `percent` は、知らせる PC の割合(1〜100)。なければ全部。はじめは少なくして、不具合の報告がないことを見てから 100 にする。
+//! 形 1(`update.txt`)は、v5.13.0〜v5.15.0 の更新役が受け取って入れるためのもの(docs/adr/0105)。
 //!
 //! 署名は `signature` の行より前の全バイト(最後の改行を含む)の SHA-256 に対するもの。署名を確かめるまで中身を読まない。
 
 /// 1 行目。形を変えるときは数を上げる(古い版は知らない形を無視する)。
-const HEADER: &str = "asteria-update 1";
+const HEADER: &str = "asteria-update 2";
 /// 情報のファイルの大きさの上限。これより大きいものは読まない。
 pub const MAX_INFO_BYTES: usize = 16 * 1024;
-/// Setup の大きさの上限(今は約 1.6 MB。MSI は Setup が自分で受け取る)。
-pub const MAX_SETUP_BYTES: u64 = 100 * 1024 * 1024;
 /// Setup と説明を置く場所。署名の中の URL でも、ここ以外なら使わない。
 const TRUSTED_PREFIX: &str = "https://github.com/aruiki/";
 
@@ -59,11 +55,10 @@ pub struct UpdateInfo {
     pub version: String,
     /// 入っている `mozc_server.exe` の版と比べる数。
     pub build: Build,
+    /// ブラウザーで開く `Asteria-Setup.exe` のリンク。
     pub url: String,
-    pub size: u64,
-    pub sha256: [u8; 32],
     pub notes: String,
-    /// 自動で入れる PC の割合(1〜100)。
+    /// 知らせる PC の割合(1〜100)。
     pub percent: u8,
 }
 
@@ -86,8 +81,7 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
     if lines.next()? != HEADER {
         return None;
     }
-    let (mut version, mut build, mut url, mut size, mut sha256, mut notes, mut percent) =
-        (None, None, None, None, None, None, None);
+    let (mut version, mut build, mut url, mut notes, mut percent) = (None, None, None, None, None);
     for line in lines {
         let (key, value) = line.split_once(' ')?;
         // 同じ項目が 2 回あるものは使わない。
@@ -95,8 +89,6 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
             "version" => version.replace(value.to_owned()).is_none(),
             "build" => build.replace(Build::parse(value)?).is_none(),
             "url" => url.replace(value.to_owned()).is_none(),
-            "size" => size.replace(value.parse::<u64>().ok()?).is_none(),
-            "sha256" => sha256.replace(parse_hex::<32>(value)?).is_none(),
             "notes" => notes.replace(value.to_owned()).is_none(),
             "percent" => {
                 let value = value.parse::<u8>().ok()?;
@@ -113,8 +105,6 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
         version: version?,
         build: build?,
         url: url?,
-        size: size?,
-        sha256: sha256?,
         notes: notes?,
         percent: percent.unwrap_or(100),
     };
@@ -124,11 +114,7 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
             .version
             .bytes()
             .all(|b| b.is_ascii_digit() || b == b'.');
-    (version_ok
-        && trusted_url(&info.url)
-        && trusted_url(&info.notes)
-        && (1..=MAX_SETUP_BYTES).contains(&info.size))
-    .then_some(info)
+    (version_ok && trusted_url(&info.url) && trusted_url(&info.notes)).then_some(info)
 }
 
 fn trusted_url(url: &str) -> bool {
@@ -158,13 +144,11 @@ mod tests {
     use super::*;
 
     fn body(edit: impl Fn(&str) -> String) -> Vec<u8> {
-        let sha = "ab".repeat(32);
-        edit(&format!(
-            "asteria-update 1\nversion 5.13.0\nbuild 5.13.6620.100\n\
+        edit(
+            "asteria-update 2\nversion 5.13.0\nbuild 5.13.6620.100\n\
              url https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.13.0/Asteria-Setup.exe\n\
-             size 1601536\nsha256 {sha}\n\
-             notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.13.0\n"
-        ))
+             notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.13.0\n",
+        )
         .into_bytes()
     }
 
@@ -174,8 +158,7 @@ mod tests {
         let info = info.as_ref();
         assert_eq!(info.map(|i| i.version.as_str()), Some("5.13.0"));
         assert_eq!(info.map(|i| i.build), Build::parse("5.13.6620.100"));
-        assert_eq!(info.map(|i| i.size), Some(1_601_536));
-        assert_eq!(info.map(|i| i.sha256), Some([0xab; 32]));
+        assert!(info.is_some_and(|i| i.url.ends_with("/v5.13.0/Asteria-Setup.exe")));
         assert_eq!(info.map(|i| i.percent), Some(100));
         let few = parse_body(&body(|t| format!("{t}percent 10\n")));
         assert_eq!(few.map(|i| i.percent), Some(10));
@@ -184,12 +167,9 @@ mod tests {
     #[test]
     fn unknown_items_are_skipped_but_broken_ones_are_refused() {
         assert!(parse_body(&body(|t| format!("{t}later something\n"))).is_some());
-        let broken: [fn(&str) -> String; 12] = [
-            |t| t.replace("asteria-update 1", "asteria-update 2"),
-            |t| t.replace("size 1601536\n", ""),
-            |t| t.replace("size 1601536", "size 0"),
-            |t| t.replace("size 1601536", "size 999999999999"),
-            |t| t.replace("sha256 ab", "sha256 "),
+        let broken: [fn(&str) -> String; 9] = [
+            |t| t.replace("asteria-update 2", "asteria-update 1"),
+            |t| t.replace("build 5.13.6620.100\n", ""),
             |t| t.replace("url https://github.com/aruiki/", "url https://example.com/"),
             |t| t.replace("url https://", "url http://"),
             |t| t.replace("releases/download", "releases/../download"),
