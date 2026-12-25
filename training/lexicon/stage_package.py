@@ -5,7 +5,10 @@ import json
 from pathlib import Path
 import re
 import shutil
-import urllib.request
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'mozc/tools'))
+from retry_open import retry_open  # noqa: E402
 
 MANIFEST = Path(__file__).with_name('package.json')
 NAMES = ('short_lexicon.tsv', 'short_lexicon.json', 'NOTICE-short-lexicon.txt')
@@ -83,7 +86,7 @@ def stage(out, source=None, manifest=MANIFEST):
                 with (Path(source) / f['name']).open('rb') as src:
                     shutil.copyfileobj(src, stream)
             else:
-                with urllib.request.urlopen(f['url'], timeout=120) as response:
+                with retry_open(f['url'], timeout=120) as response:
                     if response.status != 200:
                         raise ValueError('語彙データを全体取得できません')
                     total = 0
