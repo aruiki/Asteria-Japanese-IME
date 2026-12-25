@@ -806,6 +806,26 @@ def tab_prediction(a):
     return got
 
 
+# 未確定の文字の下線に色を付けないアプリ(docs/adr/0106 の「出ないとき」)。
+NO_RED_LINE = ("richedit", "console", "vscode")
+
+
+def red_line(a):
+    """アプリの窓に赤い線が見えるか。文字の縁のにじみと分けるため、横 1 列に赤い点が 20 個以上あるときだけ数える。"""
+    from PIL import ImageGrab
+    image = ImageGrab.grab(a.d.rect(a.hwnd)).convert("RGB")
+    red = image.convert("L")
+    red.putdata([1 if r > 180 and g < 110 and b < 110 else 0 for r, g, b in image.getdata()])
+    width, dots = image.width, red.tobytes()
+    return any(sum(dots[y * width:(y + 1) * width]) >= 20 for y in range(image.height))
+
+
+def see_line(a, want, where):
+    """赤い線が付く(want が偽なら消える)のを待つ。"""
+    if a.name not in NO_RED_LINE:
+        need(wait(lambda: red_line(a) == want, 20), f"赤い点線が{'付かない' if want else '残っている'}: {where}")
+
+
 def see(a, want, picture, seconds):
     """確定前の文が want になるのを待って撮る。確定前の文を読めないアプリでは、seconds 秒待って撮るだけ。"""
     wait(lambda: a.text() == want, max(seconds, 15)) if isinstance(a, Web) else time.sleep(seconds)
@@ -815,14 +835,21 @@ def see(a, want, picture, seconds):
 
 
 def mistake_notice(a):
-    """言葉の間違い: ひらがなのうちから赤い点線が付き、変換して、もう一度 Space を押すと直る(#394)。赤い点線は画像で見る"""
+    """言葉の間違い: ひらがなのうちから赤い点線が付き、変換して、もう一度 Space を押すと直る(#394)"""
     a.d.type("asunokaiginihakorerutoomoimasu")
-    see(a, "あすのかいぎにはこれるとおもいます", "mistake-reading", 5)
+    started = time.monotonic()
+    try:
+        see_line(a, True, "ひらがなのうち")  # 裏の変換が終わったときに付く
+    finally:
+        print(f"    赤い点線を待った時間 {time.monotonic() - started:.1f} 秒", flush=True)
+        see(a, "あすのかいぎにはこれるとおもいます", "mistake-reading", 0)
     a.d.press("space")
     see(a, "明日の会議には来れると思います", "mistake-typed", 12)  # GPU のない PC では、変換に何秒かかかることがある
+    see_line(a, True, "変換した後")
     a.d.press("space")
     need(wait(a.d.candidates, 15), "候補の一覧が出ない")
     see(a, "明日の会議には来られると思います", "mistake-fixed", 1)
+    see_line(a, False, "直した後")
     a.d.press("enter", gap=0.5)
     return "明日の会議には来られると思います"
 
@@ -831,9 +858,11 @@ def mistake_left(a):
     """言葉の間違い: Enter なら打ったとおりに入り、続けて Space を押せば直る(#394)"""
     for spaces in (1, 2):  # 最後に直すので、「使わなかった」とは数えられない
         a.d.type("tuginosiaideomeibannkaisitai")
-        for _ in range(spaces):
+        a.d.press("space", gap=12)  # GPU のない PC では、変換に何秒かかかることがある
+        if spaces == 2:
             a.d.press("space")
-            time.sleep(4)
+            need(wait(a.d.candidates, 15), "候補の一覧が出ない")
+            time.sleep(1)
         a.d.press("enter", gap=0.5)
     return "次の試合で汚名挽回したい次の試合で汚名返上したい"
 
