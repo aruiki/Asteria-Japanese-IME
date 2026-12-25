@@ -38,7 +38,6 @@
 
 CI と同じ一覧(この変更で `table_layout_test` と `kotori_palette_test` を足した)が、手元ですべて通った。
 
-## まだ見ていないこと
+## 本物のアプリの上で
 
-- 本物のアプリの上での、1 回目の Space で開く一覧。`mozc/tools/app_matrix.py` の `mistake_notice`・`mistake_left` を、この動きに合わせて直した。
-  公開の前に、最後の MSI で回す。
+公開の前に、main の MSI で見た。結果は [release-v5170](release-v5170-20261226.md) の「公開の前の MSI」。
