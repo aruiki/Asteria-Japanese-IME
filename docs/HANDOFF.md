@@ -1,5 +1,11 @@
 # 現在の引き継ぎ(2026-12-25、公開版は v5.15.0)
 
+**v5.16.0 を出す準備中(2026-12-25、利用者の依頼)。** 中身は、下の「更新は知らせるだけ」と、次の 1 つ。
+- **言葉の間違いは、打っている途中のひらがなのうちに赤い点線で知らせ、もう一度の Space で直す**(#394、[ADR 0106](adr/0106-mistakes-while-typing.md)、
+  [数字](verification/mistakes-while-typing-20261225.md))。すぐ下の細い窓と、Tab で直す操作はなくした。裏で済ませた変換の結果から見分けるので、AI の計算も
+  待ちも増えない。読みの中の場所は `src/engine/asteria_mistake_notice.cc` の `AsteriaUnderlinesInReading`、打っている途中の線は
+  `src/engine/engine_converter.cc` の `AsteriaCheckTyping`・`AsteriaMarkTyping`。
+
 **次にやること**: **更新は「知らせるだけ」に変えた(2026-12-25、利用者の指示。[ADR 0105](adr/0105-notify-only-updates.md)、
 [試験](verification/update-notice-20261225.md))。** Asteria は exe を受け取らず、入れず、SYSTEM の権限で動くものを残さない。新しい版があれば 1 回だけ
 通知し、「ダウンロード」でブラウザーが GitHub の `Asteria-Setup.exe` を直接受け取る。次に公開する版が、この形の最初の版になる。
