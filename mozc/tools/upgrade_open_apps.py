@@ -86,6 +86,7 @@ def main():
     args = ap.parse_args()
     if not m.disposable():
         raise SystemExit("キーを送るので、使い捨ての Windows(GitHub Actions・Windows Sandbox)でだけ動かす")
+    os.environ["ASTERIA_DISPOSABLE_WINDOWS"] = "1"
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     zero = time.monotonic()
