@@ -55,12 +55,22 @@ class Watch(threading.Thread):
             time.sleep(0.03)
 
 
+def close_dialogs(desk):
+    """エラーの窓があれば、題と本文を残して閉じる(前に出たままだと、ほかのアプリで打てない)。"""
+    shown = m.error_dialogs(desk)
+    for h, _ in shown:
+        desk.u.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
+        time.sleep(0.5)
+    return [text for _, text in shown]
+
+
 def try_typing(a):
     """そのアプリで 1 語を変換する。3 回まで。入った文字と、かかった時間を残す。"""
     tries = []
     for _ in range(3):
         started = time.monotonic()
         try:
+            close_dialogs(a.d)
             a.focus()
             a.clear()
             a.ime(True)
@@ -128,7 +138,7 @@ def main():
     time.sleep(2)
     m.shot(out / "after-install.png")
 
-    result = {"during": args.during, "install_seconds": took, "actions": actions, "apps": {}}
+    result = {"during": args.during, "install_seconds": took, "actions": actions, "apps": {}, "dialogs": close_dialogs(desk)}
     for name, a in apps.items():
         result["apps"][name] = try_typing(a)
         m.shot(out / f"after-{name}.png")
@@ -139,12 +149,14 @@ def main():
         again = m.APPS[name](desk, out, name, 0)
         try:
             again.start()
+            time.sleep(3)
             result["apps"][name + "(開き直した)"] = try_typing(again)
         except m.Failed as e:
             result["apps"][name + "(開き直した)"] = [{"ok": False, "error": str(e)}]
+        m.shot(out / f"reopened-{name}.png")
         print(f"  {name} を開き直した: {json.dumps(result['apps'][name + '(開き直した)'], ensure_ascii=False)}", flush=True)
         again.close()
-    result["dialogs"] = [text for _, text in m.error_dialogs(desk)]
+    result["dialogs"] += close_dialogs(desk)
     result["loaded"] = m.tasklist("/M", "mozc_tip64*")
     result["events"] = watch.events
     for e in watch.events:
