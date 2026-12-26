@@ -69,3 +69,9 @@ for p in "$R"/mozc/patches/*.patch; do
   git apply "$p"
   echo "ok $(basename "$p")"
 done
+# 上で作った作業用 clone(mktemp の名前であることは確かめた)は、もう要らない。残すと 1 回に 1 GB ほど D ドライブが埋まる
+# (2026-12-26 に 50 個、15 GB たまっていた)。途中で失敗したときは、調べられるように残る。
+cd "$R"
+case "$WORK_REAL" in
+  */kotori-patch.??????) rm -rf "$WORK_REAL" ;;
+esac

@@ -18,8 +18,8 @@ use asteria_lm::rerank::CancelToken;
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
-    effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest, ChooseResult,
-    Engine, Source, TOP,
+    closing, effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest,
+    ChooseResult, Engine, Source, TOP,
 };
 
 /// 短い読みで、辞書のコストを引くために集める文の数。
@@ -190,7 +190,20 @@ fn timed<T>(name: &str, run: impl FnOnce() -> Option<T>) -> Option<T> {
 
 impl Engine {
     /// 読みと前後の文から文の候補を良い順に返す。
+    ///
+    /// 「。」を打っていなくても、文の終わりの形なら「。」を付けた文として選ぶ([`closing`])。
     pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
+        if let Some(closed) = closing::close(req) {
+            let mut result = self.choose_as_typed(&closed, cancel);
+            closing::open(&mut result);
+            if !result.choices.is_empty() {
+                return result;
+            }
+        }
+        self.choose_as_typed(req, cancel)
+    }
+
+    fn choose_as_typed(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
         let start = Instant::now();
         let input = Input::new(req);
         let mut pool = self.gather(&input, cancel);
@@ -546,7 +559,7 @@ fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> Ra
             .map(|p| scores[0] - scores[p]);
         (ranked.first().map(|c| c.0.clone()).unwrap_or_default(), gap)
     });
-    let margins = rank::keep_margins(input.len);
+    let margins = rank::keep_margins(closing::sentence_len(&input.reading));
     let kept = rank::keep_incumbent(&mut ranked, &mut scores, &incumbent, margins);
     if !kept {
         rank::incumbent_second(&mut ranked, &mut scores, &incumbent);

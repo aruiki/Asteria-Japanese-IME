@@ -13,6 +13,7 @@
 //! 受け渡しの形を先に決めておき、段 2c で Mozc を作り直さずに済むようにする。
 
 mod choose;
+mod closing;
 pub mod effort;
 mod knobs;
 pub mod mitsume;
