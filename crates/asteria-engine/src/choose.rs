@@ -18,8 +18,8 @@ use asteria_lm::rerank::CancelToken;
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
-    effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest, ChooseResult,
-    Engine, Source, TOP,
+    closing, effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest,
+    ChooseResult, Engine, Source, TOP,
 };
 
 /// 短い読みで、辞書のコストを引くために集める文の数。
@@ -190,7 +190,22 @@ fn timed<T>(name: &str, run: impl FnOnce() -> Option<T>) -> Option<T> {
 
 impl Engine {
     /// 読みと前後の文から文の候補を良い順に返す。
+    ///
+    /// 「。」を打っていなくても、文の終わりの形なら「。」を付けた文として選ぶ([`closing`])。GPU のない PC では逆に、
+    /// 「。」を外して変換する([`crate::mitsume::Converter::convert_sentence`])。
     pub fn choose(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
+        let closed = self.scorer.as_ref().and_then(|_| closing::close(req));
+        if let Some(closed) = closed {
+            let mut result = self.choose_as_typed(&closed, cancel);
+            closing::open(&mut result);
+            if !result.choices.is_empty() {
+                return result;
+            }
+        }
+        self.choose_as_typed(req, cancel)
+    }
+
+    fn choose_as_typed(&mut self, req: &ChooseRequest, cancel: &CancelToken) -> ChooseResult {
         let start = Instant::now();
         let input = Input::new(req);
         let mut pool = self.gather(&input, cancel);
@@ -234,7 +249,7 @@ impl Engine {
         let n = if scored { TOP.max(*k) } else { TOP };
         // mitsume の変換は CPU で 10〜100 ms かかるので、ラティスを作る間に別のスレッドで回す。
         let hiragana = kata_to_hira(&input.reading);
-        let choose_short = !scored && input.len <= short::MAX_READING;
+        let choose_short = !scored && closing::sentence_len(&input.reading) <= short::MAX_READING;
         // GPU のない PC では、その間に打ち間違いの直し方も選んでおく(GPU のある PC では、AI が並べている間。`rank`)。
         let fixer = typo
             .as_ref()
@@ -243,7 +258,7 @@ impl Engine {
             let job = mitsume.as_mut().map(|m| {
                 scope.spawn(|| {
                     let start = Instant::now();
-                    (m.convert(input.left(), &hiragana), start.elapsed())
+                    (m.convert_sentence(input.left(), &hiragana), start.elapsed())
                 })
             });
             let planning = fixer.map(|f| scope.spawn(|| input.plan(f, dict, cancel)));
@@ -416,7 +431,7 @@ impl Engine {
                 return None;
             }
             let hiragana = kata_to_hira(reading);
-            let made = mitsume.convert(input.left(), &hiragana);
+            let made = mitsume.convert_sentence(input.left(), &hiragana);
             let (text, score) = made.first()?;
             let surface = match kind {
                 Kind::Typo => lead_of(dict, reading, &hiragana, &made)?,
@@ -501,7 +516,9 @@ impl Engine {
 
 /// mitsume の 1 番目が数か(じゅうはち → 18)。辞書のコストが当てにならないので、短い読みでも選び直さない。
 fn is_number(dict: &Dictionary, reading: &str, hiragana: &str, made: &[(String, f32)]) -> bool {
+    let reading = reading.trim_end_matches('。');
     made.first().is_some_and(|(top, _)| {
+        let top = top.trim_end_matches('。');
         short::is_number(top, hiragana) && asteria_lattice::matches_reading(dict, reading, top)
     })
 }
@@ -514,7 +531,9 @@ fn lead_of(
     made: &[(String, f32)],
 ) -> Option<String> {
     let (mut top, mut costs) = (Vec::new(), Vec::new());
-    if reading.chars().count() <= short::MAX_READING && !is_number(dict, reading, hiragana, made) {
+    if closing::sentence_len(reading) <= short::MAX_READING
+        && !is_number(dict, reading, hiragana, made)
+    {
         let mut lattice = Lattice::new(Config::default());
         lattice.set_reading(dict, reading);
         let ranked = |n: usize| -> RankedSurfaces {
@@ -546,7 +565,7 @@ fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> Ra
             .map(|p| scores[0] - scores[p]);
         (ranked.first().map(|c| c.0.clone()).unwrap_or_default(), gap)
     });
-    let margins = rank::keep_margins(input.len);
+    let margins = rank::keep_margins(closing::sentence_len(&input.reading));
     let kept = rank::keep_incumbent(&mut ranked, &mut scores, &incumbent, margins);
     if !kept {
         rank::incumbent_second(&mut ranked, &mut scores, &incumbent);

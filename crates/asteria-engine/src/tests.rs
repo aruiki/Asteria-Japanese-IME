@@ -1360,3 +1360,99 @@ fn typo_without_time_is_decided_by_dictionary() {
     assert_eq!(top.surface(), "今日は天気");
     assert_eq!(asked.len(), 1);
 }
+
+/// 外から文を 2 つ渡す要求。文節は「表記/読みの文字数」を空白でつないで書く。
+fn with_sentences(reading: &str, following: &str, sentences: &[&str]) -> ChooseRequest {
+    let sentence = |text: &&str| SentenceCandidate {
+        segments: text
+            .split(' ')
+            .map(|part| {
+                let (surface, chars) = part.split_once('/').unwrap();
+                (chars.parse().unwrap(), surface.to_owned())
+            })
+            .collect(),
+    };
+    ChooseRequest {
+        reading: reading.into(),
+        following: following.into(),
+        extra: sentences.iter().map(sentence).collect(),
+        ..ChooseRequest::default()
+    }
+}
+
+/// 文の終わりの形なら、「。」を打っていなくても「。」のある文として選び、答えからは「。」を取る。
+#[test]
+fn sentence_without_the_closing_mark_is_chosen_as_a_whole_sentence() {
+    // AI は「。」のある文のときだけ「転機」を選ぶ。
+    let choose = |req: &ChooseRequest| {
+        let ai = Prefer::new("今日の転機は良かった。");
+        let seen = ai.seen.clone();
+        let mut e = Engine::new(
+            dict(),
+            Some(Box::new(ai)),
+            ScoreWeights::default(),
+            DEFAULT_K,
+        );
+        let top = e.choose(req, &no_cancel()).choices;
+        assert!(top.iter().all(|c| !c.surface().contains('。')));
+        let whole = |c: &Choice| c.segments.iter().map(|(n, _)| n).sum::<usize>();
+        let chars = req.reading.chars().count();
+        assert!(top.iter().all(|c| whole(c) == chars), "{top:?}");
+        assert!(top.iter().all(|c| c.reading.chars().count() == chars));
+        let seen = seen.lock().unwrap().clone();
+        (top[0].clone(), seen)
+    };
+    let weather = &[
+        "今日の/4 天気は/4 良かった/4",
+        "今日の/4 転機は/4 良かった/4",
+    ];
+    let (top, seen) = choose(&with_sentences("きょうのてんきはよかった", "", weather));
+    assert_eq!(top.surface(), "今日の転機は良かった");
+    assert_eq!(top.segments.len(), 3);
+    assert!(seen.iter().all(|s| s.ends_with('。')), "{seen:?}");
+    // 後ろが改行や閉じかっこでも、文はそこで終わっている。
+    for after in ["\n次の行", "」と言った", "。"] {
+        let (top, _) = choose(&with_sentences("きょうのてんきはよかった", after, weather));
+        assert_eq!(top.surface(), "今日の転機は良かった", "{after}");
+    }
+    // 後ろに文が続くなら、付けない。
+    let (top, _) = choose(&with_sentences("きょうのてんきはよかった", "ので", weather));
+    assert_eq!(top.surface(), "今日の天気は良かった");
+    // 助詞や名詞で終わる途中の入力にも、短い入力にも付けない。
+    for (reading, sentences) in [
+        ("きょうのよかったてんきは", ["今日の/4 良かった/4 天気は/4"]),
+        ("きょうのよかったてんき", ["今日の/4 良かった/4 天気/3"]),
+        ("てんきはよかった", ["天気は/4 良かった/4"]),
+    ] {
+        let (_, seen) = choose(&with_sentences(reading, "", &sentences));
+        assert!(seen.iter().all(|s| !s.contains('。')), "{seen:?}");
+    }
+}
+
+/// GPU のない PC では、「。」を外して変換し、答えに付け直す。
+#[test]
+fn closing_mark_does_not_change_the_answer_without_gpu() {
+    let rows = &[
+        ("きょうのてんきはよかった", "今日の天気は良かった", -9.0),
+        ("きょうのてんきはよかった。", "「。」を渡した文", -9.0),
+    ];
+    let choose = |reading| {
+        let (top, asked) = choose_without_gpu("", reading, rows, &no_cancel());
+        assert_eq!(asked, ["きょうのてんきはよかった"]);
+        assert_eq!(top.reading, asteria_common::kana::hira_to_kata(reading));
+        top.surface()
+    };
+    assert_eq!(choose("きょうのてんきはよかった"), "今日の天気は良かった");
+    assert_eq!(
+        choose("きょうのてんきはよかった。"),
+        "今日の天気は良かった。"
+    );
+}
+
+/// 字数で変わる決まりは、文の終わりの印を数えない。
+#[test]
+fn closing_marks_do_not_count_as_length() {
+    assert_eq!(closing::sentence_len("ハシデタベタ"), 6);
+    assert_eq!(closing::sentence_len("ハシデタベタ。"), 6);
+    assert_eq!(closing::sentence_len("ハシデタベタ！？"), 6);
+}

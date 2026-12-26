@@ -42,6 +42,21 @@ type FreeFn = unsafe extern "C" fn(*mut CandidateList);
 pub trait Converter: Send {
     /// 読み(ひらがな)と左の文脈から、良い順の文と点数(自然対数)を返す。失敗したら空。
     fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)>;
+
+    /// 文の終わりの「。」を外して変換し、答えに付け直す。「。」を打っても打たなくても、同じ文なら同じ答えになる
+    /// ([`crate::closing`] の、GPU のない PC での形)。
+    fn convert_sentence(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
+        let body = reading_hira.trim_end_matches('。');
+        if body.is_empty() {
+            return self.convert(left_context, reading_hira);
+        }
+        let mark = &reading_hira[body.len()..];
+        let mut made = self.convert(left_context, body);
+        for (text, _) in &mut made {
+            text.push_str(mark);
+        }
+        made
+    }
 }
 
 /// 開いた mitsume。

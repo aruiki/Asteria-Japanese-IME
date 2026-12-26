@@ -22,6 +22,14 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
 **main に入れて、まだ公開していないもの**:
 - **「古い箸でラーメンを食べた。」が「古い橋で」になるのを直した**(#371 の追記、[記録](verification/homophone-tie-20261226.md))。10 字以上の文で、漢字の語だけが
   違うときは、ほぼ同点でも辞書へ戻さず AI の答えを使う(`rank.rs` の `KeepMargins::swap`)。公開したら #371 に知らせる(文面は利用者の了承を取る)。
+- **同じ文なら、どう打っても同じ答えになるようにした**(REQ-9-4、[ADR 0109](adr/0109-same-answer-however-typed.md)、
+  [数字](verification/same-answer-20261226.md))。(1) 文の終わりの形で終わる読みは、「。」を付けたものとして AI に選ばせる(出す字には付けない。
+  `crates/asteria-engine/src/closing.rs`)。「。」の有無で答えが変わる文は 2,067 文のうち 54 → 4 文。GPU のない PC(mitsume)は「。」があっても
+  良くならないので、逆に外して変換する(39 → 0 文)。(2) 確定した字を選んで変換キーを押したときは、
+  前の文と後ろの文を AI に渡し、**書いてある字を 1 番目、AI の答えをそのすぐ下**に置く(`src/engine/engine_converter.cc` の `AsteriaReconvert`・
+  `AsteriaPutSourceTextFirst`、`src/win32/tip/tip_edit_session.cc` の `AsteriaSendConvertReverse`)。押しただけで字が変わることはない(ひらがなだけの文字と
+  計算式は、変換したくて押すので、答えを先に出す)。
+  打ち方をそろえて比べる道具は `mozc/tools/consistency_check.py`(13 通り)。
 
 **v5.17.1(2026-12-26)**: CI で作った MSI は 5.17.6662.100。確かめた結果は [release-v5171](verification/release-v5171-20261226.md)。利用者の PC には
 まだ入れていない。

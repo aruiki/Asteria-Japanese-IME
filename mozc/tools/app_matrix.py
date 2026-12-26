@@ -282,8 +282,8 @@ class Wpf(Host):
 
 class Console(App):
     """コマンドの窓。1 行ずつ読むプログラムを動かし、受け取った行を見る。"""
-    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app",
-            "edit_after_commit")
+    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "reconvert_sentence", "pick_with_mouse", "long_sentence",
+            "tab_prediction", "mode_per_app", "edit_after_commit")
 
     def launch(self):
         self.file = Path(tempfile.mkdtemp()) / "lines.txt"
@@ -716,6 +716,29 @@ def reconvert_cancel(a):
     return "日本語"
 
 
+def reconvert_sentence(a):
+    """間違いのある文を選んで変換キー: 押しただけでは変わらず、続けて Space を押せば直る(docs/adr/0109)"""
+    typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
+
+    def converted(key, picture):
+        a.d.press(key)
+        need(wait(a.d.candidates, 20), f"候補の一覧が開かない: {picture}")  # 変換が終わると開く
+        see(a, typed, picture, 0)
+
+    a.d.type("asunokaiginihakorerutoomoimasu")
+    converted("space", "reconvert-typed")
+    a.d.press("enter", gap=0.5)
+    for want in (typed, fixed):
+        need(wait(lambda: a.text() == typed, 5), f"選ぶ前の文が違う: {a.text()!r}")
+        a.d.press("a", "ctrl")
+        converted("convert", "reconvert-kept")
+        if want == fixed:
+            a.d.press("space")
+            see(a, fixed, "reconvert-fixed", 1)
+        a.d.press("enter", gap=0.5)
+    return fixed
+
+
 def long_sentence(a):
     """長い文を変換して確定(中身は問わず、1 回だけ入ることを見る)"""
     a.d.type("asunokaiginoshiryouwomatometekarabuchouniokuttekudasai.", gap=0.01)
@@ -991,7 +1014,7 @@ OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, long_sentence, space_through_sentence, katakana_key, tab_prediction,
+         toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, katakana_key, tab_prediction,
          mistake_notice, mistake_left, click_back, mode_per_app]
 LAST = [server_restart, fixed_from_start, killed_while_starting]  # 変換サーバーを止めるので、最後に試す
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
