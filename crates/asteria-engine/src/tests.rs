@@ -1429,6 +1429,26 @@ fn sentence_without_the_closing_mark_is_chosen_as_a_whole_sentence() {
     }
 }
 
+/// GPU のない PC では、「。」を外して変換し、答えに付け直す。
+#[test]
+fn closing_mark_does_not_change_the_answer_without_gpu() {
+    let rows = &[
+        ("きょうのてんきはよかった", "今日の天気は良かった", -9.0),
+        ("きょうのてんきはよかった。", "「。」を渡した文", -9.0),
+    ];
+    let choose = |reading| {
+        let (top, asked) = choose_without_gpu("", reading, rows, &no_cancel());
+        assert_eq!(asked, ["きょうのてんきはよかった"]);
+        assert_eq!(top.reading, asteria_common::kana::hira_to_kata(reading));
+        top.surface()
+    };
+    assert_eq!(choose("きょうのてんきはよかった"), "今日の天気は良かった");
+    assert_eq!(
+        choose("きょうのてんきはよかった。"),
+        "今日の天気は良かった。"
+    );
+}
+
 /// 字数で変わる決まりは、文の終わりの印を数えない。
 #[test]
 fn closing_marks_do_not_count_as_length() {

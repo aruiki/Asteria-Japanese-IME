@@ -6,6 +6,9 @@
 //! 選び、出す前に「。」を取る(docs/verification/same-answer-20261226.md)。
 //!
 //! 助詞や名詞で終わる途中までの入力、短い入力、後ろに文が続く所では付けない。
+//!
+//! GPU のない PC の AI(mitsume)は、「。」があっても良くならない。そちらでは逆に、「。」を外して変換する
+//! ([`crate::mitsume::Converter::convert_sentence`])。
 
 use asteria_common::kana::kata_to_hira;
 
