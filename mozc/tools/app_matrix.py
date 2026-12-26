@@ -969,7 +969,16 @@ def killed_while_starting(a):
     need(killed and killed[0] >= 2, f"起動の途中で止められなかった: {killed}")
     end = time.monotonic() + 15
     while True:
-        a.clear()
+        try:
+            a.clear()
+        except Failed:
+            # 止められたときに打ちかけだった文字が、消すキーを受け取らずに残ることがある(Firefox)。
+            # 使う人と同じように打ち続けて、戻るかを見る。
+            if time.monotonic() > end:
+                raise
+            a.d.type("nihon", gap=0.1)
+            a.d.press("esc")
+            continue
         a.ime(True)
         want = convert(a)
         a.flush()
