@@ -41,8 +41,8 @@ pub use asteria_common::kana::hira_to_kata;
 pub use mixed::{EnglishWords, Word};
 pub use rank::{
     apply_homophone_bias, incumbent_second, keep_incumbent, notation_only, place_extras,
-    rank_surfaces, rank_surfaces_scored, symbols_like_reading, HomophoneBias, RankedSurfaces,
-    DEFAULT_KEEP_MARGIN, DEFAULT_KEEP_NOTATION_MARGIN, HOMOPHONE_BIASES,
+    rank_surfaces, rank_surfaces_scored, symbols_like_reading, HomophoneBias, KeepMargins,
+    RankedSurfaces, DEFAULT_KEEP_MARGIN, DEFAULT_KEEP_NOTATION_MARGIN, HOMOPHONE_BIASES,
 };
 pub use scorer::{open_scorer, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN};
 pub use typo::{Guess, Hypothesis, Kind, TypoFix, TypoFixer, TypoPlan};
