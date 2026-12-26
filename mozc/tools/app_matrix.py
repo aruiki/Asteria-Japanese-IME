@@ -877,6 +877,23 @@ def mistake_notice(a):
     return "明日の会議には来られると思います"
 
 
+def mistake_tab(a):
+    """言葉の間違い: Tab でも、打ったとおりの行のすぐ下に正しい形があり、もう一度 Tab を押すと選べる(#394)"""
+    typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
+    a.d.type("asunokaiginihakorerutoomoimasu")
+    if a.name in NO_RED_LINE:
+        time.sleep(12)  # 線が出ないアプリでは、裏の変換が終わる頃合いを見られない
+    else:
+        see_line(a, True, "ひらがなのうち")
+    a.d.press("tab", gap=1)
+    see(a, typed, "tab-typed", 0)
+    need(wait(a.d.candidates, 5), "Tab の一覧が開かない")
+    a.d.press("tab", gap=0.5)
+    see(a, fixed, "tab-fixed", 0)
+    a.d.press("enter", gap=0.5)
+    return fixed
+
+
 def mistake_left(a):
     """言葉の間違い: Enter なら打ったとおりに入り、続けて Space を押せば直る(#394)"""
     for spaces in (1, 2):  # 最後に直すので、「使わなかった」とは数えられない
@@ -1015,7 +1032,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, katakana_key, tab_prediction,
-         mistake_notice, mistake_left, click_back, mode_per_app]
+         mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [server_restart, fixed_from_start, killed_while_starting]  # 変換サーバーを止めるので、最後に試す
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
