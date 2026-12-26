@@ -147,6 +147,16 @@ pub trait Scorer: 'static {
     ) -> Option<Vec<f32>> {
         None
     }
+
+    /// 変換用の AI だけの点(読みに対する対数確率。LLM は足さない)。LLM と分けて比べたいときに使う。
+    /// 変換用の AI がなければ `None`。
+    fn converter_scores(
+        &mut self,
+        _request: &RerankRequest,
+        _cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        None
+    }
 }
 
 /// 推論の結果。

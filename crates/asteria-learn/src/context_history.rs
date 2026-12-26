@@ -379,7 +379,7 @@ impl ContextHistory {
         };
         let mut s = 0.0;
         for e in &guard.entries {
-            if !applies(e, input_reading, context, text) {
+            if !applies(e, input_reading, context, text) || !cue_is_close(e, context, text) {
                 continue;
             }
             let w = self.weight * f64::from(e.count.min(3));
@@ -554,6 +554,45 @@ fn applies(e: &ContextEntry, input_reading: &str, context: &str, text: &str) -> 
         .any(|c| context.contains(c) || text.contains(c))
 }
 
+/// 同じ文の中で、同梱の表の手がかりを点に数えるのは、問う語との間がこの字数までのとき。離れた所の語は、別の語の話を
+/// していることが多い(「書類を配っていた人の髪」を「紙」にしない。docs/verification/same-reading-twice-20261226.md)。
+const BUNDLED_CUE_REACH: usize = 4;
+
+/// 手がかりを点に数えてよいか。前の文にある手がかりは話題を表すので(「試験が終わった。」の後の「解答」)、離れていても
+/// 数える。利用者の学習(last > 0)も同じ。`text` の前に書いてある字も続けて見るので、文節ごとに打っても同じ答えになる。
+fn cue_is_close(e: &ContextEntry, context: &str, text: &str) -> bool {
+    if e.last != 0 {
+        return true;
+    }
+    let word = if text.contains(&e.chosen) {
+        &e.chosen
+    } else {
+        &e.rejected
+    };
+    let word: Vec<char> = word.chars().collect();
+    let mut line: Vec<char> = context.chars().collect();
+    let start = line.len();
+    line.extend(text.chars());
+    let has =
+        |part: &[char], cue: &[char]| !cue.is_empty() && part.windows(cue.len()).any(|w| w == cue);
+    (start..line.len())
+        .filter(|&at| line[at..].starts_with(&word))
+        .any(|at| {
+            let end = at + word.len();
+            let sentence = line[..at]
+                .iter()
+                .rposition(|c| matches!(c, '。' | '．' | '！' | '？' | '!' | '?' | '\n'))
+                .map_or(0, |p| p + 1);
+            e.cues.iter().any(|cue| {
+                let cue: Vec<char> = cue.chars().collect();
+                let reach = BUNDLED_CUE_REACH + cue.len();
+                has(&line[..sentence], &cue)
+                    || has(&line[at.saturating_sub(reach)..at], &cue)
+                    || has(&line[end..line.len().min(end + reach)], &cue)
+            })
+        })
+}
+
 /// 複数の `ContextHistory`（既定同音語辞書＋ユーザー学習）を安全マージン付きで候補スコアへ反映する。
 pub fn rerank_with_histories(
     histories: &[&ContextHistory],
@@ -674,6 +713,42 @@ mod tests {
         assert!(
             bundled.score("じぶんのうでにじしんがある", "", "自分の腕に自信がある")
                 > bundled.score("じぶんのうでにじしんがある", "", "自分の腕に自身がある")
+        );
+    }
+
+    #[test]
+    fn bundled_cues_count_only_near_the_word() {
+        let bundled = ContextHistory::in_memory();
+        bundled.load_bundled_defaults();
+        let better = |reading: &str, context: &str, a: &str, b: &str| {
+            bundled.score(reading, context, a) - bundled.score(reading, context, b)
+        };
+        // 「書類」は「紙」の手がかりだが、「人の」の後ろの話ではない。
+        let far = "しょるいをくばっていたひとのかみは";
+        assert_eq!(
+            better(
+                far,
+                "",
+                "書類を配っていた人の紙は",
+                "書類を配っていた人の髪は"
+            ),
+            0.0
+        );
+        // 文節ごとに打っても同じ。
+        assert_eq!(
+            better("かみは", "書類を配っていた人の", "紙は", "髪は"),
+            0.0
+        );
+        // 前の文の手がかりは、離れていても数える。
+        assert!(better("かみは", "書類を配っていた。その人の", "紙は", "髪は") > 0.0);
+        assert!(better("しょるいのかみは", "", "書類の紙は", "書類の髪は") > 0.0);
+        assert!(better("かみは", "書類の", "紙は", "髪は") > 0.0);
+        // 利用者が選んだ言葉の手がかりは、離れていても数える。
+        let own = ContextHistory::in_memory();
+        own.learn("かみ", "紙", "髪", &["書類".into()], 1);
+        assert!(
+            own.score(far, "", "書類を配っていた人の紙は")
+                > own.score(far, "", "書類を配っていた人の髪は")
         );
     }
 }

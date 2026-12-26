@@ -18,7 +18,7 @@ use asteria_lm::rerank::CancelToken;
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
-    closing, effort, hira_to_kata, knobs, review, short, AiOutcome, Choice, ChooseRequest,
+    closing, effort, hira_to_kata, knobs, repeat, review, short, AiOutcome, Choice, ChooseRequest,
     ChooseResult, Engine, Source, TOP,
 };
 
@@ -478,12 +478,12 @@ impl Engine {
                 }
             }
         }
-        // 同じ読みの語が文に何度も出るとき、前の語をまねた所を選び直す(#372)。
-        if review::repeated_enabled() && !cancel.is_cancelled() {
+        // 同じ読みの語が文に何度も出るとき、前の語をまねた所を選び直す(#371・#372)。
+        if repeat::enabled() && !cancel.is_cancelled() {
             if let Some(first) = choices.0.first() {
                 let surface = first.surface();
                 let better = timed("repeat", || {
-                    review::review_repeated(
+                    repeat::review(
                         &self.dict,
                         scorer,
                         &first.reading,

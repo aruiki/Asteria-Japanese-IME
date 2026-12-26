@@ -665,6 +665,14 @@ impl Scorer for MultiModelScorer {
         )?;
         rx.recv().ok().flatten()
     }
+
+    fn converter_scores(
+        &mut self,
+        request: &RerankRequest,
+        cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        self.primary.score(request, cancel)
+    }
 }
 
 impl MultiModelScorer {

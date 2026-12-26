@@ -19,6 +19,7 @@ mod knobs;
 pub mod mitsume;
 mod mixed;
 mod rank;
+mod repeat;
 pub(crate) mod review;
 mod rewrite;
 mod scorer;

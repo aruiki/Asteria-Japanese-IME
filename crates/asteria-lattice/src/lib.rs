@@ -24,7 +24,7 @@ pub use candidates::{
 };
 pub use multi_boundary::{generate_multi_boundary_sentences, SentenceHypothesis};
 use number_node::Numbers;
-pub use reading_match::{counter_arabic_variants, matches_reading};
+pub use reading_match::{align_reading, counter_arabic_variants, matches_reading, AlignedWord};
 pub use romaji_english::RomajiEnglishLookup;
 pub use special::{special_candidates, DateTime};
 pub use typo::{
