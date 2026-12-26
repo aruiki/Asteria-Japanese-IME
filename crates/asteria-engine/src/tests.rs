@@ -580,159 +580,369 @@ impl Scorer for TableScorer {
     }
 }
 
-#[test]
-fn repeated_reading_is_reviewed_place_by_place() {
-    let d = kaki_dict();
-    let words = crate::review::repeated_words(&d, "カキカキカキ", "牡蠣牡蠣牡蠣", "");
-    assert_eq!(words.len(), 1);
-    assert_eq!(words[0].0, "牡蠣");
-    // 「書き」の頭の字「書」は試さない。
-    assert!(!words[0].1.contains(&"書".to_owned()));
-    assert!(words[0].1.contains(&"花器".to_owned()));
-    // 場所ごとに、ほかの場所の同じ語にかからない所だけで比べる。全体を見せると、AI は同じ語を続ける文を選ぶ(#371)。
-    let review = |scorer: &mut TableScorer| {
-        crate::review::review_repeated(
-            &d,
-            scorer,
-            "アマイカキトウミノカキトハナヲイケタカキヲ",
-            "甘い牡蠣と海の牡蠣と花を生けた牡蠣を",
-            "",
-            "",
-            &no_cancel(),
+/// LLM の点と変換用の AI の点を、別々の表で付ける採点器(表にない文は 0)。
+struct TwoTables {
+    llm: &'static [(&'static str, f32)],
+    converter: &'static [(&'static str, f32)],
+    /// LLM に比べさせた文。
+    seen: Vec<String>,
+}
+
+impl TwoTables {
+    fn new(llm: &'static [(&'static str, f32)], converter: &'static [(&'static str, f32)]) -> Self {
+        Self {
+            llm,
+            converter,
+            seen: Vec::new(),
+        }
+    }
+}
+
+fn from_table(table: &[(&str, f32)], text: &str) -> f32 {
+    table
+        .iter()
+        .find(|(t, _)| *t == text)
+        .map_or(0.0, |(_, s)| *s)
+}
+
+impl Scorer for TwoTables {
+    fn lm_scores(&mut self, _: &str, texts: &[String], _: &CancelToken) -> Option<Vec<f32>> {
+        self.seen.extend(texts.iter().cloned());
+        Some(texts.iter().map(|t| from_table(self.llm, t)).collect())
+    }
+
+    fn converter_scores(&mut self, r: &RerankRequest, _: &CancelToken) -> Option<Vec<f32>> {
+        Some(
+            r.candidates
+                .iter()
+                .map(|t| from_table(self.converter, t))
+                .collect(),
         )
-    };
-    let mut scorer = TableScorer(&[
-        ("甘い柿と海の", 3.0),
-        ("と海の牡蠣と花を生けた", 1.0),
-        ("と花を生けた花器を", 5.0),
-        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 2.0),
-    ]);
-    assert_eq!(
-        review(&mut scorer).as_deref(),
-        Some("甘い柿と海の牡蠣と花を生けた花器を")
-    );
-    // 文全体で少し下がるだけなら入れ替える(昨日買った橋 → 箸の差)。
-    let mut scorer = TableScorer(&[
-        ("甘い柿と海の", 3.4),
-        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 2.8),
-    ]);
-    assert_eq!(
-        review(&mut scorer).as_deref(),
-        Some("甘い柿と海の牡蠣と花を生けた牡蠣を")
-    );
-    // 切り出した所で上がる分より大きく下がる(札 → 冊の差)。
-    let mut scorer = TableScorer(&[
-        ("甘い柿と海の", 2.8),
-        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 3.0),
-    ]);
-    assert_eq!(review(&mut scorer), None);
-    // 文全体で大きく下がる(耕作 → 工作の差)。
-    let mut scorer = TableScorer(&[
-        ("甘い柿と海の", 5.4),
-        ("甘い牡蠣と海の牡蠣と花を生けた牡蠣を", 3.7),
-    ]);
-    assert_eq!(review(&mut scorer), None);
+    }
+
+    fn score(&mut self, r: &RerankRequest, c: &CancelToken) -> Option<Vec<f32>> {
+        self.converter_scores(r, c)
+    }
+}
+
+/// (読み, 表記, 品詞, コスト) から辞書を作る。
+fn dict_of(words: &[(&str, &str, u16, i16)]) -> Dictionary {
+    let mut b = DictBuilder::new();
+    let ids = usize::from(words.iter().map(|w| w.2).max().unwrap_or(0)) + 1;
+    for &(reading, surface, lid, cost) in words {
+        b.add(reading, surface, lid, lid, cost, 0).unwrap();
+    }
+    b.set_connection(ids, ids, vec![0; ids * ids]).unwrap();
+    b.set_pos_classes(vec![PosClass::Content; ids]);
+    Dictionary::from_bytes(b.build().unwrap()).unwrap()
+}
+
+fn review_same_reading(
+    d: &Dictionary,
+    scorer: &mut TwoTables,
+    reading: &str,
+    surface: &str,
+    before: &str,
+) -> Option<String> {
+    crate::repeat::review(d, scorer, reading, surface, before, before, &no_cancel())
 }
 
 #[test]
-fn repeated_word_is_compared_with_words_sharing_a_part_of_speech() {
+fn repeated_reading_is_compared_away_from_the_other_places() {
+    let d = kaki_dict();
+    let (reading, surface) = (
+        "アマイカキトウミノカキトハナヲイケタカキヲ",
+        "甘い牡蠣と海の牡蠣と花を生けた牡蠣を",
+    );
+    let words = [
+        ("アマイ", "甘い"),
+        ("ウミ", "海"),
+        ("ハナ", "花"),
+        ("イケタ", "生けた"),
+    ];
+    let mut all: Vec<(&str, &str, u16, i16)> = vec![
+        ("カキ", "柿", 1, 1000),
+        ("カキ", "牡蠣", 1, 1200),
+        ("カキ", "花器", 1, 2000),
+        ("カキ", "書き", 1, 900),
+        ("カキ", "書", 1, 2500),
+    ];
+    all.extend(words.iter().map(|&(r, s)| (r, s, 1, 1000)));
+    let wide = dict_of(&all);
+    // 場所ごとに、ほかの場所の同じ語にかからない所だけで比べる。全体を見せると、AI は同じ語を続ける文を選ぶ(#371)。
+    // どちらの AI も選んでいるので、文全体では少し低くても入れ替える。1 回に 1 か所ずつ。
+    let mut scorer = TwoTables::new(
+        &[
+            ("甘い柿と海の", 6.0),
+            ("と花を生けた花器を", 6.0),
+            ("甘い柿と海の牡蠣と花を生けた牡蠣を", -1.0),
+            ("甘い牡蠣と海の牡蠣と花を生けた花器を", -2.0),
+            ("甘い柿と海の牡蠣と花を生けた花器を", -2.0),
+        ],
+        &[("甘い柿と海の", 5.0), ("と花を生けた花器を", 6.0)],
+    );
+    assert_eq!(
+        review_same_reading(&wide, &mut scorer, reading, surface, "").as_deref(),
+        Some("甘い柿と海の牡蠣と花を生けた花器を")
+    );
+    // 「書き」の頭の字「書」と、送りがなの違う「書き」は試さない。
+    assert!(scorer.seen.contains(&"と花を生けた花器を".to_owned()));
+    assert!(!scorer.seen.iter().any(|t| t.contains('書')));
+    // 変換用の AI がはっきり嫌うものは、LLM が好んでも入れ替えない(配線の画像 → 敗戦の画像)。
+    let mut scorer = TwoTables::new(
+        &[
+            ("甘い柿と海の", 12.0),
+            ("甘い柿と海の牡蠣と花を生けた牡蠣を", 3.0),
+        ],
+        &[("甘い柿と海の", -2.5)],
+    );
+    assert_eq!(
+        review_same_reading(&wide, &mut scorer, reading, surface, ""),
+        None
+    );
+    // 文全体で大きく下がるなら入れ替えない(耕作 → 工作、異常です → 以上です)。
+    let mut scorer = TwoTables::new(
+        &[
+            ("甘い柿と海の", 6.0),
+            ("甘い柿と海の牡蠣と花を生けた牡蠣を", -5.0),
+        ],
+        &[("甘い柿と海の", 5.0)],
+    );
+    assert_eq!(
+        review_same_reading(&wide, &mut scorer, reading, surface, ""),
+        None
+    );
+    // 対応する語が辞書になければ、何もしない。
+    let mut scorer = TwoTables::new(&[], &[]);
+    assert_eq!(
+        review_same_reading(&d, &mut scorer, reading, surface, ""),
+        None
+    );
+    assert!(scorer.seen.is_empty());
+}
+
+#[test]
+fn both_places_preferring_another_word_is_a_way_of_writing() {
+    let d = dict_of(&[
+        ("ゴハン", "御飯", 1, 4000),
+        ("ゴハン", "ご飯", 1, 2200),
+        ("クリ", "栗", 1, 1000),
+        ("マメ", "豆", 1, 1000),
+    ]);
+    let review = |llm: &'static [(&'static str, f32)]| {
+        let mut scorer = TwoTables::new(llm, &[("栗ご飯、", 4.0)]);
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "クリゴハン、マメゴハン",
+            "栗御飯、豆御飯",
+            "",
+        )
+    };
+    // どちらの場所でも「ご飯」が合うなら、書いた人の書き方なので変えない。
+    assert_eq!(review(&[("栗ご飯、", 4.0), ("豆ご飯", 4.0)]), None);
+    assert_eq!(review(&[("栗ご飯、", 4.0)]), None);
+    // もう片方で元の語がはっきり合うなら、取り違えとみる。
+    assert_eq!(
+        review(&[("栗ご飯、", 6.0), ("豆ご飯", -6.0)]).as_deref(),
+        Some("栗ご飯、豆御飯")
+    );
+}
+
+#[test]
+fn a_more_common_word_needs_a_clearer_difference() {
+    let table: &[(&str, f32)] = &[("移動した", 5.5)];
+    let review = |cost: i16| {
+        let d = dict_of(&[
+            ("イドウ", "異動", 1, 4000),
+            ("イドウ", "移動", 1, cost),
+            ("キボウ", "希望", 1, 1000),
+        ]);
+        let mut scorer = TwoTables::new(table, table);
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "イドウノキボウ、イドウシタ",
+            "異動の希望、異動した",
+            "",
+        )
+    };
+    // 同じくらいか、あまり使わない語に替えるときは、点をそのまま見る。
+    assert_eq!(review(4000).as_deref(), Some("異動の希望、移動した"));
+    assert_eq!(review(6000).as_deref(), Some("異動の希望、移動した"));
+    // 短い所では、AI はよく使う語に寄る。よく使う分を引くと、線に届かない。
+    assert_eq!(review(2000), None);
+}
+
+#[test]
+fn repeated_verbs_are_compared_within_the_same_okurigana() {
+    let d = dict_of(&[
+        ("ゼイ", "税", 1, 1000),
+        ("クニ", "国", 1, 1000),
+        ("オサメ", "納め", 2, 1000),
+        ("オサメ", "治め", 2, 1200),
+        ("オサメル", "納める", 3, 1000),
+        ("オサメル", "治める", 3, 1200),
+        ("オサメル", "治", 3, 1200),
+    ]);
+    // 「納めた」と「納める」は、送りがなが違っても同じ語。
+    let table: &[(&str, f32)] = &[("国を治める", 5.0)];
+    let mut scorer = TwoTables::new(table, table);
+    assert_eq!(
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "ゼイヲオサメタ、クニヲオサメル",
+            "税を納めた、国を納める",
+            ""
+        )
+        .as_deref(),
+        Some("税を納めた、国を治める")
+    );
+    // 送りがなのない「治」は試さない。
+    assert!(!scorer.seen.iter().any(|t| t.ends_with('治')));
+    // 「締めて」が 1 語でも、「締め」と同じように比べる。
+    let d = dict_of(&[
+        ("マド", "窓", 1, 1000),
+        ("ベルト", "ベルト", 1, 1000),
+        ("シメ", "締め", 2, 1000),
+        ("シメ", "閉め", 2, 1200),
+        ("シメテ", "締めて", 3, 1000),
+    ]);
+    let table: &[(&str, f32)] = &[("窓を閉めて、", 5.0)];
+    let mut scorer = TwoTables::new(table, table);
+    assert_eq!(
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "マドヲシメテ、ベルトヲシメタ",
+            "窓を締めて、ベルトを締めた",
+            ""
+        )
+        .as_deref(),
+        Some("窓を閉めて、ベルトを締めた")
+    );
+}
+
+#[test]
+fn names_are_not_tried_for_repeated_words() {
     const SURNAME: u16 = 1923;
-    let mut b = DictBuilder::new();
-    for (s, lid, cost) in [
-        ("席", 3, 1000), // 助数詞(一番安い)
-        ("席", 1, 1200),
-        ("咳", 1, 1900),
-        ("隻", 3, 1100),
-        ("籍", 1, 1300),
-        ("関", SURNAME, 1000),
-        ("石", 2, 1100),
-    ] {
-        b.add("セキ", s, lid, lid, cost, 0).unwrap();
-    }
-    b.set_connection(4, 4, vec![0; 16]).unwrap();
-    b.set_pos_classes(vec![PosClass::Content; 4]);
-    let d = Dictionary::from_bytes(b.build().unwrap()).unwrap();
-    let words = crate::review::repeated_words(&d, "セキセキ", "席席", "");
-    assert_eq!(words.len(), 1);
-    // 「席」は名詞でも助数詞でもあるので、どちらの仲間とも比べる。品詞の違う「石」と、名字の「関」は試さない。
-    assert_eq!(words[0].1, ["隻", "籍", "咳"]);
+    let d = dict_of(&[
+        ("セキ", "席", 1, 1200),
+        ("セキ", "咳", 2, 1900),
+        ("セキ", "咳き", 3, 2600),
+        ("セキ", "関", SURNAME, 1000),
+        ("ヒト", "人", 1, 1000),
+    ]);
+    let mut scorer = TwoTables::new(&[("咳をする人の", 6.0)], &[("咳をする人の", 6.0)]);
+    // 品詞の違う「咳」は、「咳き」(咳き込む)があっても比べ、名字の「関」は試さない。
+    assert_eq!(
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "セキヲスルヒトノセキ",
+            "席をする人の席",
+            ""
+        )
+        .as_deref(),
+        Some("咳をする人の席")
+    );
+    assert!(!scorer.seen.iter().any(|t| t.contains('関')));
 }
 
 #[test]
 fn word_copied_from_earlier_in_sentence_is_reviewed_without_it() {
-    let d = kaki_dict();
-    // 「、」の前で先に変換した「柿」をまねた。前の文なしで比べると「牡蠣」がはっきり自然。
-    let words = crate::review::repeated_words(&d, "カキ", "柿", "甘い柿を食べた後、");
-    assert_eq!(words.len(), 1);
-    struct NoContextPrefers;
-    impl Scorer for NoContextPrefers {
-        fn lm_scores(
-            &mut self,
-            left_context: &str,
-            candidates: &[String],
-            _c: &CancelToken,
-        ) -> Option<Vec<f32>> {
-            Some(
-                candidates
-                    .iter()
-                    .map(|c| match (left_context.is_empty(), c.as_str()) {
-                        (true, "牡蠣") => 5.0,
-                        (false, "柿") => 5.0,
-                        _ => 0.0,
-                    })
-                    .collect(),
-            )
-        }
-        fn score(&mut self, r: &RerankRequest, _c: &CancelToken) -> Option<Vec<f32>> {
-            Some(
-                r.candidates
-                    .iter()
-                    .map(|c| match (r.left_context.is_empty(), c.as_str()) {
-                        (true, "牡蠣") => 5.0,
-                        (false, "柿") => 5.0,
-                        _ => 0.0,
-                    })
-                    .collect(),
-            )
-        }
-        fn score_and_generate(
-            &mut self,
-            r: &RerankRequest,
-            c: &CancelToken,
-        ) -> Option<GenerationResult> {
-            let scores = self.score(r, c)?;
-            Some(GenerationResult {
-                is_generated: vec![false; r.candidates.len()],
-                candidates: r.candidates.clone(),
-                scores,
-                includes_llm: true,
-                pure_lm_ranking: true,
-            })
-        }
-    }
-    let got = crate::review::review_repeated(
-        &d,
-        &mut NoContextPrefers,
-        "カキ",
-        "柿",
-        "甘い柿を食べた後、",
-        "甘い柿を食べた後、",
-        &no_cancel(),
+    let d = dict_of(&[
+        ("カキ", "柿", 1, 1000),
+        ("カキ", "牡蠣", 1, 1200),
+        ("ウミ", "海", 1, 1000),
+    ]);
+    let table: &[(&str, f32)] = &[("海の牡蠣", 5.0)];
+    // 「、」の前で先に変換した「柿」をまねた。
+    let mut scorer = TwoTables::new(table, table);
+    assert_eq!(
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "ウミノカキ",
+            "海の柿",
+            "甘い柿を食べた後、"
+        )
+        .as_deref(),
+        Some("海の牡蠣")
     );
-    assert_eq!(got.as_deref(), Some("牡蠣"));
+    // 前の部分に同じ語がなければ、見直さない(普段の選び方に任せる)。
+    let mut scorer = TwoTables::new(table, table);
+    assert_eq!(
+        review_same_reading(
+            &d,
+            &mut scorer,
+            "ウミノカキ",
+            "海の柿",
+            "干した柿渋を塗った後、"
+        ),
+        None
+    );
+    assert!(scorer.seen.is_empty());
+}
+
+#[test]
+fn word_inside_a_longer_word_counts_as_the_same_word() {
+    let d = dict_of(&[
+        ("キョウイ", "驚異", 1, 1000),
+        ("キョウイ", "脅威", 1, 1200),
+        ("キョウイテキ", "驚異的", 1, 1000),
+        ("ハヤサ", "速さ", 1, 1000),
+        ("ハシ", "橋", 1, 1000),
+        ("ハシ", "箸", 1, 1200),
+        ("ハシノウエ", "橋の上", 1, 1000),
+        ("ウエ", "上", 1, 1000),
+        ("セキ", "席", 1, 1000),
+        ("セキ", "咳", 1, 1200),
+        ("シュッセキ", "出席", 1, 1000),
+    ]);
+    let review = |llm: &'static [(&'static str, f32)], reading: &str, surface: &str| {
+        let mut scorer = TwoTables::new(llm, llm);
+        let got = review_same_reading(&d, &mut scorer, reading, surface, "");
+        (got, scorer.seen)
+    };
+    let (reading, surface) = ("キョウイテキナハヤサハキョウイダ", "驚異的な速さは驚異だ");
+    let (got, seen) = review(&[("な速さは脅威だ", 6.0)], reading, surface);
+    assert_eq!(got.as_deref(), Some("驚異的な速さは脅威だ"));
+    // 長い語の中も、同じ案に替えて比べる。どちらの場所でもその案が合うなら、替えない。
+    assert!(seen.contains(&"脅威的な速さは".to_owned()));
+    let both: &[(&str, f32)] = &[("な速さは脅威だ", 6.0), ("脅威的な速さは", 6.0)];
+    assert_eq!(review(both, reading, surface).0, None);
+    // 言い回しの中の語も比べる。1 字の語は、熟語の中では数えない(「出席」の「席」は別の語)。
+    let hold: &[(&str, f32)] = &[("箸をもち、", 6.0)];
+    assert_eq!(
+        review(hold, "ハシヲモチ、ハシノウエ", "橋をもち、橋の上")
+            .0
+            .as_deref(),
+        Some("箸をもち、橋の上")
+    );
+    assert_eq!(
+        review(&[], "シュッセキシャノセキ", "出席しゃの席"),
+        (None, Vec::new())
+    );
 }
 
 #[test]
 fn repeated_review_leaves_single_or_fixed_words_alone() {
     let d = kaki_dict();
-    // 1 回しか出ず、前の文にもない語は対象にしない(普段の見直しに任せる)。
-    assert!(crate::review::repeated_words(&d, "カキハシ", "牡蠣橋", "").is_empty());
-    // 別の表記がない語は、何度出ても選び直さない。
-    assert!(crate::review::repeated_words(&d, "ハシハシ", "橋橋", "").is_empty());
+    let quiet = |reading: &str, surface: &str| {
+        let mut scorer = TwoTables::new(&[("牡蠣", 9.0)], &[("牡蠣", 9.0)]);
+        let got = review_same_reading(&d, &mut scorer, reading, surface, "");
+        (got, scorer.seen.len())
+    };
+    // 1 回しか出ない語、もう別の表記になっている語、別の表記がない語は、比べもしない。
+    assert_eq!(quiet("カキハシ", "柿橋"), (None, 0));
+    assert_eq!(quiet("カキカキ", "柿牡蠣"), (None, 0));
+    assert_eq!(quiet("ハシハシ", "橋橋"), (None, 0));
     // はっきり自然な文がなければ、そのまま。
-    let mut scorer = TableScorer(&[("柿柿", 1.0), ("柿牡蠣", 1.5)]);
+    let mut scorer = TwoTables::new(&[("牡蠣", 1.5)], &[("牡蠣", 1.5)]);
     assert_eq!(
-        crate::review::review_repeated(&d, &mut scorer, "カキカキ", "柿柿", "", "", &no_cancel()),
+        review_same_reading(&d, &mut scorer, "カキカキ", "柿柿", ""),
         None
     );
 }

@@ -149,6 +149,14 @@ impl Scorer for HistoryScorer {
         self.inner.lm_scores(left_context, candidates, cancel)
     }
 
+    fn converter_scores(
+        &mut self,
+        request: &RerankRequest,
+        cancel: &CancelToken,
+    ) -> Option<Vec<f32>> {
+        self.inner.converter_scores(request, cancel)
+    }
+
     fn score_and_generate(
         &mut self,
         request: &RerankRequest,
