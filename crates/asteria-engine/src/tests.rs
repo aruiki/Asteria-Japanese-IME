@@ -903,19 +903,61 @@ fn ranked(items: &[&str]) -> Vec<(String, i64)> {
     items.iter().map(|s| ((*s).to_owned(), 0)).collect()
 }
 
-/// 語だけの入力では辞書の送り仮名を残し、文章では AI の送り仮名を通す。別の語に変えるときの差は変わらない。
+fn margins(word: f32, notation: f32) -> KeepMargins {
+    KeepMargins {
+        notation,
+        swap: word,
+        other: word,
+    }
+}
+
+/// 前の文がないときに、`reading` の 1 番目が AI(`ai`、`gap` だけ高い)と辞書(`dictionary`)のどちらになるか。
+fn keep_or_change(reading: &str, ai: &str, dictionary: &str, gap: f32) -> String {
+    let mut ranked = ranked(&[ai, dictionary]);
+    let mut scores = vec![-10.0, -10.0 - gap];
+    let margins = crate::rank::keep_margins(reading.chars().count());
+    keep_incumbent(&mut ranked, &mut scores, dictionary, margins);
+    ranked.swap_remove(0).0
+}
+
+/// 文章でどの漢字の語にするかは、ほぼ同点でも AI の点で決める。「。」を付けると差が縮んで「古い橋で」へ戻っていた(#371)。
+#[test]
+fn near_ties_between_kanji_words_follow_the_ai_in_sentences() {
+    for (reading, ai, dictionary, gap) in [
+        (
+            "フルイハシデラーメンヲタベタ",
+            "古い箸でラーメンを食べた",
+            "古い橋でラーメンを食べた",
+            0.79,
+        ),
+        (
+            "フルイハシデラーメンヲタベタ。",
+            "古い箸でラーメンを食べた。",
+            "古い橋でラーメンを食べた。",
+            0.17,
+        ),
+    ] {
+        assert_eq!(keep_or_change(reading, ai, dictionary, gap), ai);
+    }
+    // 語だけの入力と、かなと漢字の書き分けは、ほぼ同点なら辞書のまま。
+    assert_eq!(keep_or_change("ヒョウケツ", "票決", "氷結", 0.17), "氷結");
+    assert_eq!(
+        keep_or_change(
+            "ヨロシクオネガイシマス",
+            "宜しくお願いします",
+            "よろしくお願いします",
+            0.12
+        ),
+        "よろしくお願いします"
+    );
+}
+
+/// 語だけの入力では辞書の送り仮名を残し、文章では AI の送り仮名を通す。
 #[test]
 fn okurigana_follows_the_dictionary_in_words_and_the_ai_in_sentences() {
-    let judge = |reading: &str, ai: &str, dictionary: &str, gap: f32| {
-        let mut ranked = vec![(ai.to_owned(), 0), (dictionary.to_owned(), 0)];
-        let mut scores = vec![-10.0, -10.0 - gap];
-        let margins = crate::rank::keep_margins(reading.chars().count());
-        keep_incumbent(&mut ranked, &mut scores, dictionary, margins);
-        ranked.swap_remove(0).0
-    };
-    assert_eq!(judge("ハレカゼ", "晴風", "晴れ風", 5.2), "晴れ風");
+    assert_eq!(keep_or_change("ハレカゼ", "晴風", "晴れ風", 5.2), "晴れ風");
     assert_eq!(
-        judge(
+        keep_or_change(
             "ショウサイニツイテオハナシシマス",
             "詳細についてお話しします",
             "詳細についてお話します",
@@ -925,7 +967,7 @@ fn okurigana_follows_the_dictionary_in_words_and_the_ai_in_sentences() {
     );
     // ほぼ同点なら、文章でも辞書のまま。
     assert_eq!(
-        judge(
+        keep_or_change(
             "ヒキツギノシリョウヲツクッテオイテ",
             "引継ぎの資料を作っておいて",
             "引き継ぎの資料を作っておいて",
@@ -940,23 +982,28 @@ fn keep_incumbent_needs_bigger_gap_for_notation_changes() {
     // 書き方だけの違いは差 5.4 でも辞書の 1 番目を残す。
     let mut r = ranked(&["晴風", "晴れ風"]);
     let mut s = vec![-10.0, -15.4];
-    assert!(keep_incumbent(&mut r, &mut s, "晴れ風", (1.0, 8.0)));
+    assert!(keep_incumbent(&mut r, &mut s, "晴れ風", margins(1.0, 8.0)));
     assert_eq!(r[0].0, "晴れ風");
     assert_eq!(s[0], -15.4);
     // 別の語は小さい差だけ残す。差が大きければ AI の 1 番目のまま(金麦)。
     let mut r = ranked(&["金麦", "勤務技"]);
     let mut s = vec![-10.0, -23.3];
-    assert!(!keep_incumbent(&mut r, &mut s, "勤務技", (1.0, 8.0)));
+    assert!(!keep_incumbent(&mut r, &mut s, "勤務技", margins(1.0, 8.0)));
     assert_eq!(r[0].0, "金麦");
     let mut r = ranked(&["京は", "今日は"]);
     let mut s = vec![-10.0, -10.5];
-    assert!(keep_incumbent(&mut r, &mut s, "今日は", (1.0, 8.0)));
+    assert!(keep_incumbent(&mut r, &mut s, "今日は", margins(1.0, 8.0)));
     assert_eq!(r[0].0, "今日は");
     // 0 なら歯止めなし(比べるため)。辞書の 1 番目が候補になければ何もしない。
     let mut r = ranked(&["晴風", "晴れ風"]);
     let mut s = vec![-10.0, -10.1];
-    assert!(!keep_incumbent(&mut r, &mut s, "晴れ風", (0.0, 0.0)));
-    assert!(!keep_incumbent(&mut r, &mut s, "はれかぜ", (1.0, 8.0)));
+    assert!(!keep_incumbent(&mut r, &mut s, "晴れ風", margins(0.0, 0.0)));
+    assert!(!keep_incumbent(
+        &mut r,
+        &mut s,
+        "はれかぜ",
+        margins(1.0, 8.0)
+    ));
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! - [`apply_homophone_bias`] は、手がかりのない文で AI が片方へ寄りすぎる同音の字を戻す。
 //! - [`place_extras`]・[`symbols_like_reading`] は、採点の前後の並べ方と、記号の書き方。
 
+use asteria_lm::multi_model::is_kanji_swap;
 use asteria_lm::rerank::{CancelToken, RerankRequest, Scorer};
 use asteria_lm::ScoreWeights;
 
@@ -93,25 +94,62 @@ pub fn rank_surfaces_scored(
 /// 送り仮名だけ違うとき(晴れ風 → 晴風、落とし物 → 落し物)は大きくする。ただし短い読み(語だけの入力)に限る。
 /// 文章では反対に AI の方が正しい(お話します → お話しします、個人情報の取扱 → 取り扱い)。開発用の 4,000 問ほどで、
 /// 語は辞書が正しいもの 4・AI 0、文章は辞書 2・AI 12 だった(docs/verification/notation-in-sentences-20261223.md)。
-/// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN` で変えられる(0 で歯止めなし。比べるため)。
+/// 漢字の語を別の漢字の語に変えるだけのとき(古い橋で → 古い箸で)は、文章では残さない([`DEFAULT_KEEP_SWAP_MARGIN_SENTENCE`])。
+/// `ASTERIA_ENGINE_KEEP_MARGIN`・`ASTERIA_ENGINE_KEEP_NOTATION_MARGIN`・`ASTERIA_ENGINE_KEEP_SWAP_MARGIN` で変えられる
+/// (0 で歯止めなし。比べるため)。
 pub const DEFAULT_KEEP_MARGIN: f32 = 0.3;
 pub const DEFAULT_KEEP_NOTATION_MARGIN: f32 = 8.0;
 /// 文章(読みが [`SENTENCE_READING`] 字以上)で、送り仮名だけ違うときの差。
 pub const DEFAULT_KEEP_NOTATION_MARGIN_SENTENCE: f32 = 1.0;
+/// 文章で、漢字の語を別の漢字の語に変えるだけのときの差。0 は、点の高い方をそのまま選ぶ。
+///
+/// どちらの語かは文の意味で決まり、辞書は文の意味を見ない。「古い箸でラーメンを食べた」は差 0.79 で通るのに、「。」を
+/// 付けると差が 0.17 に縮み、辞書の「橋」へ戻っていた(#371)。開発用の問題で分かれた所を数えると、差が 1.5 未満でも
+/// AI が 22、辞書が 11 で正しい(docs/verification/homophone-tie-20261226.md)。かなと漢字の書き分け(すべて/全て)は、
+/// ほぼ同点では半々なので、今までどおり辞書を残す。
+pub const DEFAULT_KEEP_SWAP_MARGIN_SENTENCE: f32 = 0.0;
 /// 読みがこの字数以上なら、語だけの入力ではなく文章とみなす。
 pub const SENTENCE_READING: usize = 10;
 
-/// 今の歯止めの差(別の語のとき、書き方だけ違うとき)。`reading_len` は読みの字数。
-pub(crate) fn keep_margins(reading_len: usize) -> (f32, f32) {
-    let notation = if reading_len < SENTENCE_READING {
-        DEFAULT_KEEP_NOTATION_MARGIN
+/// 辞書の 1 番目を変えるのに求める点数の差。違いの種類ごとに持つ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeepMargins {
+    /// 送り仮名だけ違う([`notation_only`])。
+    pub notation: f32,
+    /// 漢字の語を別の漢字の語に変えるだけ([`is_kanji_swap`])。
+    pub swap: f32,
+    /// そのほか(かなと漢字の書き分け、区切りの違う語)。
+    pub other: f32,
+}
+
+impl KeepMargins {
+    /// 辞書の 1 番目 `incumbent` を `top` に変えるのに要る差。
+    fn between(self, top: &str, incumbent: &str) -> f32 {
+        if notation_only(top, incumbent) {
+            self.notation
+        } else if is_kanji_swap(top, incumbent) {
+            self.swap
+        } else {
+            self.other
+        }
+    }
+}
+
+/// 今の歯止めの差。`reading_len` は読みの字数。
+pub(crate) fn keep_margins(reading_len: usize) -> KeepMargins {
+    let (notation, swap) = if reading_len < SENTENCE_READING {
+        (DEFAULT_KEEP_NOTATION_MARGIN, DEFAULT_KEEP_MARGIN)
     } else {
-        DEFAULT_KEEP_NOTATION_MARGIN_SENTENCE
+        (
+            DEFAULT_KEEP_NOTATION_MARGIN_SENTENCE,
+            DEFAULT_KEEP_SWAP_MARGIN_SENTENCE,
+        )
     };
-    (
-        knobs::margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
-        knobs::margin("ASTERIA_ENGINE_KEEP_NOTATION_MARGIN", notation),
-    )
+    KeepMargins {
+        notation: knobs::margin("ASTERIA_ENGINE_KEEP_NOTATION_MARGIN", notation),
+        swap: knobs::margin("ASTERIA_ENGINE_KEEP_SWAP_MARGIN", swap),
+        other: knobs::margin("ASTERIA_ENGINE_KEEP_MARGIN", DEFAULT_KEEP_MARGIN),
+    }
 }
 
 /// 2 つの表記の違いが、送り仮名だけか(晴れ風/晴風、落とし物/落し物)。
@@ -130,12 +168,11 @@ pub fn notation_only(a: &str, b: &str) -> bool {
 
 /// 前の文がないとき、AI の 1 番目と辞書の 1 番目(`incumbent`)の点数の差が、決めた差より小さければ、
 /// 辞書の 1 番目を先頭に戻す。戻したら `true`。`scores` は `ranked` と同じ順。
-/// `margins` は(別の語のとき、書き方だけ違うとき)。
 pub fn keep_incumbent(
     ranked: &mut Vec<(String, i64)>,
     scores: &mut Vec<f32>,
     incumbent: &str,
-    margins: (f32, f32),
+    margins: KeepMargins,
 ) -> bool {
     if ranked.len() != scores.len() || ranked.is_empty() || ranked[0].0 == incumbent {
         return false;
@@ -143,11 +180,7 @@ pub fn keep_incumbent(
     let Some(pos) = ranked.iter().position(|(s, _)| s == incumbent) else {
         return false;
     };
-    let margin = if notation_only(&ranked[0].0, incumbent) {
-        margins.1
-    } else {
-        margins.0
-    };
+    let margin = margins.between(&ranked[0].0, incumbent);
     if margin <= 0.0
         || !scores[0].is_finite()
         || !scores[pos].is_finite()
