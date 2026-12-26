@@ -41,6 +41,8 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
 - **言葉の間違いの正しい形を、打っている途中の窓と Tab の一覧にも出す**([記録](verification/mistakes-on-tab-20261227.md))。間違いのある一番上の行の
   すぐ下に、正しい形と理由を 1 つだけ足す。打ったとおりの行は動かさない(「自動で直す」の設定なら先頭)。
   `src/engine/engine_converter.cc` の `AsteriaOfferRightFormInRows`・`AsteriaTakeRightFormOutOfRows`。
+- **言葉の間違いの表に、36 の形を足した**(「あっとゆうまに」「白羽の矢があたった」「お願いたします」など。[記録](verification/wording-check-20261224.md)の
+  「足した言葉」)。人が書いた 92 万行で新しく 18 か所を見つけ、間違った知らせはない。
 
 **v5.17.1(2026-12-26)**: CI で作った MSI は 5.17.6662.100。確かめた結果は [release-v5171](verification/release-v5171-20261226.md)。利用者の PC には
 まだ入れていない。
