@@ -1025,6 +1025,427 @@ index ccb3def12..21478219d 100644
    #endif
  #endif
  #ifndef MOZC_RES_FILE_VERSION_NUMBER
+diff --git a/src/client/BUILD.bazel b/src/client/BUILD.bazel
+index 7c9a65662..d4135dea7 100644
+--- a/src/client/BUILD.bazel
++++ b/src/client/BUILD.bazel
+@@ -79,6 +79,7 @@ mozc_cc_library(
+     ],
+     deps = [
+         ":client_interface",
++        "//base:clock",
+         "//base:const",
+         "//base:file_stream",
+         "//base:file_util",
+@@ -118,6 +119,7 @@ mozc_cc_test(
+     deps = [
+         ":client",
+         ":client_interface",
++        "//base:clock_mock",
+         "//base:number_util",
+         "//base:version",
+         "//base/strings:assign",
+@@ -133,6 +135,7 @@ mozc_cc_test(
+         "@com_google_absl//absl/container:flat_hash_map",
+         "@com_google_absl//absl/log",
+         "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/time",
+     ],
+ )
+ 
+diff --git a/src/client/client.cc b/src/client/client.cc
+index 91cd6c7ae..858a5fb8d 100644
+--- a/src/client/client.cc
++++ b/src/client/client.cc
+@@ -31,6 +31,7 @@
+ 
+ #include "client/client.h"
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
+ #include <ios>
+@@ -44,6 +45,7 @@
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/time/time.h"
++#include "base/clock.h"
+ #include "base/const.h"
+ #include "base/file_stream.h"
+ #include "base/file_util.h"
+@@ -93,6 +95,22 @@ constexpr absl::Duration kDefaultTimeout = absl::Seconds(30);  // 30 sec for opt
+ // called from Destructor. When an application calls DeleteSession
+ // explicitly, the default timeout is used.
+ constexpr absl::Duration kDeleteSessionOnDestructorTimeout = absl::Seconds(1);
++
++// Asteria: エンジンを起動できなかったときの試し直し。更新の間はエンジンが何度か止められ、起動の途中で止められると
++// 失敗になる。元の Mozc は 1 回の失敗であきらめるので、そのアプリは開き直すまで打てなかった。
++//
++// 次に起動するまでの間。失敗するたびに倍にする。
++constexpr absl::Duration kFirstStartWait = absl::Milliseconds(500);
++constexpr absl::Duration kLongestStartWait = absl::Seconds(5);
++// その間も、ほかのアプリが起動したエンジンにすぐつながるよう、動いているかだけは確かめる。
++constexpr absl::Duration kPingWait = absl::Milliseconds(500);
++// 起動の失敗までにこれより長く待たされたら(遅い PC、応えないエンジン)、待たされた時間のこの倍だけ休む。
++// 打つ手を何度も止めないため。確かめるだけのときは、もっと長く休む。
++constexpr absl::Duration kSlowStart = absl::Seconds(3);
++constexpr int kRestAfterSlowStart = 3;
++constexpr int kRestAfterPing = 10;
++// これだけ続けて起動できなければ、窓を出して知らせる。更新にかかるのは 10 秒ほど。
++constexpr absl::Duration kReportStartFailureAfter = absl::Seconds(20);
+ }  // namespace
+ 
+ Client::Client()
+@@ -167,15 +185,10 @@ bool Client::EnsureConnection() {
+       // have basically the same treatment.
+       [[fallthrough]];
+     case SERVER_UNKNOWN:
+-      if (StartServer()) {
+-        server_status_ = SERVER_INVALID_SESSION;
+-        return true;
+-      } else {
+-        LOG(ERROR) << "Cannot start server";
+-        OnFatal(ServerLauncherInterface::SERVER_FATAL);
+-        server_status_ = SERVER_FATAL;
+-        return false;
+-      }
++      return StartServerOrRetryLater();
++      break;
++    case SERVER_START_FAILED:
++      return RetryStartServer();
+       break;
+     default:
+       LOG(ERROR) << "Unknown status: " << server_status_;
+@@ -721,6 +734,59 @@ bool Client::StartServer() {
+   return true;
+ }
+ 
++bool Client::StartServerOrRetryLater() {
++  const absl::Time began = Clock::GetAbslTime();
++  if (StartServer()) {
++    OnServerStarted();
++    return true;
++  }
++  LOG(ERROR) << "Cannot start server";
++  const absl::Time now = Clock::GetAbslTime();
++  const absl::Duration waited = now - began;
++  StartFailures& failures = start_failures_;
++  if (failures.count == 0) failures.since = began;
++  const absl::Duration wait =
++      std::min(kFirstStartWait * (1 << std::min(failures.count, 10)),
++               kLongestStartWait);
++  ++failures.count;
++  failures.last_try = now;
++  failures.next_ping = now + kPingWait;
++  failures.next_start =
++      now + (waited > kSlowStart ? waited * kRestAfterSlowStart : wait);
++  // 起動できない間のキーは、そのままアプリに渡る。つながった後で前の続きを打ち直すと、文字が二重になる。
++  ResetHistory();
++  server_status_ = SERVER_START_FAILED;
++  if (!failures.reported &&
++      now - failures.since >= kReportStartFailureAfter) {
++    failures.reported = true;
++    OnFatal(ServerLauncherInterface::SERVER_FATAL);
++  }
++  return false;
++}
++
++bool Client::RetryStartServer() {
++  const absl::Time now = Clock::GetAbslTime();
++  // 時計が戻されたときは、待たずに試す。
++  if (now >= start_failures_.next_start || now < start_failures_.last_try) {
++    return StartServerOrRetryLater();
++  }
++  if (now < start_failures_.next_ping) return false;
++  if (PingServer()) {
++    OnServerStarted();
++    return true;
++  }
++  const absl::Time after = Clock::GetAbslTime();
++  start_failures_.last_try = after;
++  start_failures_.next_ping =
++      after + std::max(kPingWait, (after - now) * kRestAfterPing);
++  return false;
++}
++
++void Client::OnServerStarted() {
++  start_failures_ = StartFailures();
++  server_status_ = SERVER_INVALID_SESSION;
++}
++
+ void Client::OnFatal(ServerLauncherInterface::ServerErrorType type) {
+   if (server_launcher_ != nullptr) {
+     server_launcher_->OnFatal(type);
+@@ -790,7 +856,7 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
+ 
+       server_status_ = SERVER_UNKNOWN;
+       if (!EnsureConnection()) {
+-        server_status_ = SERVER_VERSION_MISMATCH;
++        // Asteria: 版の違いではなく、起動できなかっただけなので、SERVER_START_FAILED のまま試し直す。
+         LOG(ERROR) << "Ensure Connection failed";
+         return false;
+       }
+diff --git a/src/client/client.h b/src/client/client.h
+index c2eb2b9a4..0e2340840 100644
+--- a/src/client/client.h
++++ b/src/client/client.h
+@@ -171,7 +171,18 @@ class Client : public ClientInterface {
+     SERVER_TIMEOUT,           // server is blocked
+     SERVER_VERSION_MISMATCH,  // server version is different
+     SERVER_BROKEN_MESSAGE,    // server's message is broken
+-    SERVER_FATAL              // cannot start server (binary is broken/missing)
++    SERVER_FATAL,             // cannot start server (binary is broken/missing)
++    SERVER_START_FAILED       // Asteria: 起動できなかった。間をおいて試し直す
++  };
++
++  // Asteria: 起動に失敗し続けている間の記録。起動できたら消す。
++  struct StartFailures {
++    int count = 0;
++    absl::Time since;       // 1 回目に起動し始めた時刻
++    absl::Time last_try;    // 最後に起動か確認をした時刻
++    absl::Time next_ping;   // 次に、動いているかだけを確かめる時刻
++    absl::Time next_start;  // 次に起動する時刻
++    bool reported = false;  // 起動できないと知らせたか
+   };
+ 
+   // Dump the recent user inputs to specified file with label
+@@ -189,6 +200,12 @@ class Client : public ClientInterface {
+   // Linux/Mac: searching from default path
+   bool StartServer();
+ 
++  // Asteria: エンジンを起動する。できなければ、次に試す時刻を決めて SERVER_START_FAILED にする。
++  bool StartServerOrRetryLater();
++  // Asteria: SERVER_START_FAILED のとき、時刻が来ていれば試し直す。キーを打つたびに呼ばれる。
++  bool RetryStartServer();
++  void OnServerStarted();
++
+   // Displays a message box to notify the user of fatal error.
+   void OnFatal(ServerLauncherInterface::ServerErrorType type);
+ 
+@@ -247,6 +264,7 @@ class Client : public ClientInterface {
+   std::string response_;
+   absl::Duration timeout_;
+   ServerStatus server_status_;
++  StartFailures start_failures_;
+   uint32_t server_protocol_version_;
+   uint32_t server_process_id_;
+   std::string server_product_version_;
+diff --git a/src/client/client_test.cc b/src/client/client_test.cc
+index d0a14b581..4463f3ccb 100644
+--- a/src/client/client_test.cc
++++ b/src/client/client_test.cc
+@@ -41,6 +41,8 @@
+ #include "absl/strings/str_join.h"
+ #include "absl/strings/str_split.h"
+ #include "absl/strings/string_view.h"
++#include "absl/time/time.h"
++#include "base/clock_mock.h"
+ #include "base/number_util.h"
+ #include "base/strings/assign.h"
+ #include "base/version.h"
+@@ -104,6 +106,8 @@ class TestServerLauncher : public ServerLauncherInterface {
+     }
+     factory_->SetServerProtocolVersion(server_protocol_version_);
+     start_server_called_ = true;
++    ++start_server_count_;
++    if (clock_ != nullptr) clock_->Advance(start_server_time_);
+     return start_server_result_;
+   }
+ 
+@@ -125,6 +129,14 @@ class TestServerLauncher : public ServerLauncherInterface {
+ 
+   bool start_server_called() const { return start_server_called_; }
+ 
++  int start_server_count() const { return start_server_count_; }
++
++  // StartServer() にかかる時間。
++  void set_start_server_time(ClockMock* clock, absl::Duration time) {
++    clock_ = clock;
++    start_server_time_ = time;
++  }
++
+   void set_start_server_called(bool start_server_called) {
+     start_server_called_ = start_server_called;
+   }
+@@ -168,6 +180,9 @@ class TestServerLauncher : public ServerLauncherInterface {
+   IPCClientFactoryMock* factory_;
+   bool start_server_result_;
+   bool start_server_called_;
++  int start_server_count_ = 0;
++  ClockMock* clock_ = nullptr;
++  absl::Duration start_server_time_;
+   bool force_terminate_server_result_;
+   bool force_terminate_server_called_;
+   uint32_t server_protocol_version_;
+@@ -256,6 +271,141 @@ TEST_F(ClientTest, ConnectionError) {
+   EXPECT_FALSE(client_->SendCommand(command, &output));
+ }
+ 
++// Asteria: 起動に失敗しても、あきらめずに試し直す。
++class ClientStartFailureTest : public ClientTest {
++ protected:
++  void SetUp() override {
++    ClientTest::SetUp();
++    client_factory_->SetConnection(false);
++    server_launcher_->set_start_server_result(false);
++  }
++
++  int errors() {
++    return server_launcher_->error_count(ServerLauncherInterface::SERVER_FATAL);
++  }
++
++  ScopedClockMock clock_{ParseTimeOrDie("2026-12-26T00:00:00Z")};
++};
++
++TEST_F(ClientStartFailureTest, TriesAgainAfterAWhile) {
++  EXPECT_FALSE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 1);
++  // すぐに打った次のキーでは、まだ試さない。
++  server_launcher_->set_start_server_result(true);
++  clock_->Advance(absl::Milliseconds(100));
++  EXPECT_FALSE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 1);
++  clock_->Advance(absl::Milliseconds(400));
++  EXPECT_TRUE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 2);
++  // 更新の途中だけの失敗では、窓を出さない。
++  EXPECT_EQ(errors(), 0);
++}
++
++TEST_F(ClientStartFailureTest, FindsTheServerStartedByAnotherApp) {
++  EXPECT_FALSE(client_->EnsureConnection());
++  clock_->Advance(absl::Milliseconds(500));
++  EXPECT_FALSE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 2);
++  // 次に起動するのは 1 秒後。その前でも、動いていればつながる。
++  client_factory_->SetConnection(true);
++  client_factory_->SetResult(true);
++  clock_->Advance(absl::Milliseconds(500));
++  EXPECT_TRUE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 2);
++  EXPECT_EQ(errors(), 0);
++}
++
++TEST_F(ClientStartFailureTest, ReportsOnceWhenItKeepsFailing) {
++  // 0.1 秒ごとに 1 分間打つ。
++  for (int i = 0; i < 600; ++i) {
++    EXPECT_FALSE(client_->EnsureConnection());
++    if (i < 195) {
++      EXPECT_EQ(errors(), 0) << i;
++    }
++    clock_->Advance(absl::Milliseconds(100));
++  }
++  EXPECT_EQ(errors(), 1);
++  // 起動は 0・0.5・1.5・3.5・7.5 秒と、その後は 5 秒ごと。
++  EXPECT_EQ(server_launcher_->start_server_count(), 15);
++  // 知らせた後でも、起動できるようになれば打てる。
++  server_launcher_->set_start_server_result(true);
++  clock_->Advance(absl::Seconds(5));
++  EXPECT_TRUE(client_->EnsureConnection());
++}
++
++TEST_F(ClientStartFailureTest, CountsFromTheStartEachTime) {
++  EXPECT_FALSE(client_->EnsureConnection());
++  server_launcher_->set_start_server_result(true);
++  clock_->Advance(absl::Seconds(1));
++  EXPECT_TRUE(client_->EnsureConnection());
++  // 1 時間後にまた失敗しても、初めての失敗と同じ。
++  clock_->Advance(absl::Hours(1));
++  client_->Reset();
++  server_launcher_->set_start_server_result(false);
++  EXPECT_FALSE(client_->EnsureConnection());
++  EXPECT_EQ(errors(), 0);
++  server_launcher_->set_start_server_result(true);
++  clock_->Advance(absl::Milliseconds(500));
++  EXPECT_TRUE(client_->EnsureConnection());
++}
++
++TEST_F(ClientStartFailureTest, RestsAfterALongWait) {
++  // 40 秒待たされて失敗した。
++  server_launcher_->set_start_server_time(clock_.operator->(), absl::Seconds(40));
++  EXPECT_FALSE(client_->EnsureConnection());
++  EXPECT_EQ(errors(), 1);
++  // 打つ手を何度も止めないよう、しばらくは起動しない。
++  for (int i = 0; i < 110; ++i) {
++    clock_->Advance(absl::Seconds(1));
++    EXPECT_FALSE(client_->EnsureConnection());
++  }
++  EXPECT_EQ(server_launcher_->start_server_count(), 1);
++  // 遅れて動き出したエンジンには、すぐつながる。
++  client_factory_->SetConnection(true);
++  client_factory_->SetResult(true);
++  clock_->Advance(absl::Seconds(1));
++  EXPECT_TRUE(client_->EnsureConnection());
++  EXPECT_EQ(server_launcher_->start_server_count(), 1);
++}
++
++TEST_F(ClientStartFailureTest, ClockSetBack) {
++  EXPECT_FALSE(client_->EnsureConnection());
++  server_launcher_->set_start_server_result(true);
++  clock_->Advance(-absl::Hours(1));
++  EXPECT_TRUE(client_->EnsureConnection());
++}
++
++TEST_F(ClientStartFailureTest, KeysTypedBeforeTheFailureAreNotTypedAgain) {
++  EXPECT_TRUE(SetupConnection(123));
++  commands::KeyEvent key_event;
++  key_event.set_special_key(commands::KeyEvent::ENTER);
++  commands::Output mock_output;
++  mock_output.set_id(123);
++  mock_output.set_consumed(true);
++  SetMockOutput(mock_output);
++  commands::Output output;
++  EXPECT_TRUE(client_->SendKey(key_event, &output));
++  std::vector<commands::Input> history;
++  ClientTestPeer(*client_).GetHistoryInputs(&history);
++  EXPECT_EQ(history.size(), 1);
++
++  // エンジンが止められ、起動の途中でもう一度止められた。
++  client_factory_->SetConnection(false);
++  server_launcher_->set_start_server_result(false);
++  EXPECT_FALSE(client_->SendKey(key_event, &output));
++  ClientTestPeer(*client_).GetHistoryInputs(&history);
++  EXPECT_TRUE(history.empty());
++
++  EXPECT_EQ(errors(), 0);
++  clock_->Advance(absl::Milliseconds(500));
++  client_factory_->SetConnection(true);
++  server_launcher_->set_start_server_result(true);
++  EXPECT_TRUE(client_->SendKey(key_event, &output));
++  ClientTestPeer(*client_).GetHistoryInputs(&history);
++  EXPECT_EQ(history.size(), 1);
++}
++
+ TEST_F(ClientTest, SendKey) {
+   const int mock_id = 123;
+   EXPECT_TRUE(SetupConnection(mock_id));
+@@ -798,6 +948,26 @@ TEST_F(ClientTest, ServerUpdate) {
+   EXPECT_TRUE(server_launcher_->start_server_called());
+ }
+ 
++// Asteria: 前の版のエンジンを止めた後、新しい版の起動が途中で止められても、版の違いとは見なさない。
++TEST_F(ClientTest, ServerUpdateStartsLater) {
++  ScopedClockMock clock(ParseTimeOrDie("2026-12-26T00:00:00Z"));
++  SetupProductVersion(-1);
++  EXPECT_TRUE(SetupConnection(0));
++  server_launcher_->set_start_server_result(false);
++  EXPECT_FALSE(client_->EnsureSession());
++
++  server_launcher_->set_start_server_result(true);
++  server_launcher_->set_product_version_after_start_server(
++      Version::GetMozcVersion());
++  clock->Advance(absl::Milliseconds(500));
++  EXPECT_TRUE(client_->EnsureSession());
++  EXPECT_EQ(server_launcher_->error_count(
++                ServerLauncherInterface::SERVER_VERSION_MISMATCH),
++            0);
++  EXPECT_EQ(server_launcher_->error_count(ServerLauncherInterface::SERVER_FATAL),
++            0);
++}
++
+ TEST_F(ClientTest, ServerUpdateToNewer) {
+   SetupProductVersion(1);  // new version
+   server_launcher_->set_start_server_result(true);
 diff --git a/src/client/server_launcher.cc b/src/client/server_launcher.cc
 index d46b15cea..5d9025ee3 100644
 --- a/src/client/server_launcher.cc
@@ -22329,10 +22750,10 @@ index 40a10582d..9efa46767 100644
  )
 diff --git a/src/engine/asteria_mistake_notice.cc b/src/engine/asteria_mistake_notice.cc
 new file mode 100644
-index 000000000..561fd4abe
+index 000000000..0f8737b0d
 --- /dev/null
 +++ b/src/engine/asteria_mistake_notice.cc
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,283 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "engine/asteria_mistake_notice.h"
 +
@@ -22452,7 +22873,6 @@ index 000000000..561fd4abe
 +  context_ = std::string(context);
 +  pieces_ = std::move(pieces);
 +  fixed_ = false;
-+  kept_quiet_ = false;
 +  only_shows_ = false;
 +  corrections_.clear();
 +  underlines_.clear();
@@ -22481,13 +22901,6 @@ index 000000000..561fd4abe
 +  };
 +  for (const asteria::WordingFinding& finding :
 +       asteria::CheckWording(context_, text, today)) {
-+    // 続けて使われなかった段の数。自動で直していたものは、黙ってやめずに、まず知らせるだけにする。
-+    const int restraint = quiet().CountIgnored(finding.quiet_key) /
-+                          AsteriaQuietNotices::kEnough;
-+    if (restraint >= (fixes_unasked ? 2 : 1)) {
-+      kept_quiet_ = true;
-+      continue;
-+    }
 +    // 直すところのある切れ。切れ目に字を足すときは、後ろの切れに足す。
 +    size_t at = 0;
 +    while (at + 1 < pieces_.size() && ends[at] <= finding.begin) ++at;
@@ -22526,11 +22939,14 @@ index 000000000..561fd4abe
 +    removed += Util::CharsLen(
 +        view.substr(finding.begin, finding.end - finding.begin));
 +    AddUnderline(fixed_begin, after_fixing(end), &fixed_underlines_);
-+    if (restraint > 0 || finding.kind == asteria::WordingKind::kWeekday) {
++    if (finding.kind == asteria::WordingKind::kWeekday) only_shows_ = true;
++
++    if (!fixes_unasked || finding.quiet_key.empty()) continue;
++    // 続けて戻された間違いは、自動では直さない。知らせることはやめない(docs/adr/0108)。
++    if (quiet().CountIgnored(finding.quiet_key) >=
++        AsteriaQuietNotices::kEnough) {
 +      only_shows_ = true;
 +    }
-+
-+    if (finding.quiet_key.empty()) continue;
 +    const auto shown = std::find_if(
 +        shown_.begin(), shown_.end(), [&](const Shown& other) {
 +          return other.quiet_key == finding.quiet_key;
@@ -22577,7 +22993,6 @@ index 000000000..561fd4abe
 +  pieces_.clear();
 +  fixed_ = false;
 +  went_back_ = false;
-+  kept_quiet_ = false;
 +  only_shows_ = false;
 +  corrections_.clear();
 +  underlines_.clear();
@@ -22624,10 +23039,10 @@ index 000000000..561fd4abe
 +}  // namespace mozc
 diff --git a/src/engine/asteria_mistake_notice.h b/src/engine/asteria_mistake_notice.h
 new file mode 100644
-index 000000000..030bd775d
+index 000000000..e6edfe53b
 --- /dev/null
 +++ b/src/engine/asteria_mistake_notice.h
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,119 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 変換中の文にある間違いの知らせの状態(#394、カード 103)。
 +//
@@ -22675,7 +23090,7 @@ index 000000000..030bd775d
 +    std::vector<Underline> changes;
 +  };
 +
-+  // 出しすぎた知らせの記録。nullptr なら、サーバー全体で 1 つのもの。試験では差し替える。
++  // 自動の直しを控える間違いの記録。nullptr なら、サーバー全体で 1 つのもの。試験では差し替える。
 +  explicit AsteriaMistakeNotice(AsteriaQuietNotices* quiet = nullptr)
 +      : quiet_(quiet) {}
 +
@@ -22694,15 +23109,13 @@ index 000000000..030bd775d
 +    return visible() && !fixed_ && !only_shows_;
 +  }
 +
-+  // 文が確定した。end より前の文節の知らせについて、使われたかどうかを覚える。
++  // 文が確定した。「自動で直す」なら、end より前の文節の直しが使われたかどうかを覚える。
 +  void Committed(size_t end);
 +
 +  void Clear();
 +
 +  bool visible() const { return !corrections_.empty(); }
 +  bool fixed() const { return fixed_; }
-+  // 間違いはあったが、何度も使われなかった知らせなので出さなかった。
-+  bool kept_quiet() const { return kept_quiet_; }
 +
 +  const std::vector<Correction>& corrections() const { return corrections_; }
 +  const std::vector<Underline>& underlines() const { return underlines_; }
@@ -22712,7 +23125,7 @@ index 000000000..030bd775d
 +  }
 +
 + private:
-+  // この変換で見せた知らせ。
++  // この変換で見せた知らせ。「自動で直す」のときだけ覚える。
 +  struct Shown {
 +    std::string quiet_key;
 +    absl::Time since;
@@ -22727,7 +23140,6 @@ index 000000000..030bd775d
 +  std::vector<Piece> pieces_;
 +  bool fixed_ = false;
 +  bool went_back_ = false;  // 直した文を見て、直す前に戻した
-+  bool kept_quiet_ = false;
 +  bool only_shows_ = false;  // 自動では直さず、知らせるだけにする
 +  std::vector<Correction> corrections_;
 +  std::vector<Underline> underlines_;
@@ -22752,10 +23164,10 @@ index 000000000..030bd775d
 +#endif  // MOZC_ENGINE_ASTERIA_MISTAKE_NOTICE_H_
 diff --git a/src/engine/asteria_mistake_notice_test.cc b/src/engine/asteria_mistake_notice_test.cc
 new file mode 100644
-index 000000000..0116fa490
+index 000000000..27183d201
 --- /dev/null
 +++ b/src/engine/asteria_mistake_notice_test.cc
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,403 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "engine/asteria_mistake_notice.h"
 +
@@ -22825,11 +23237,18 @@ index 000000000..0116fa490
 +    return absl::StrJoin(result, "; ");
 +  }
 +
-+  // 1 文を見せて、seconds 秒後に確定する。
++  // 「自動で直す」で 1 文を見せて、直さないまま seconds 秒後に確定する。
 +  void ShowAndCommit(absl::string_view text, double seconds) {
-+    notice_.Check("", {{0, std::string(text)}});
++    notice_.Check("", {{0, std::string(text)}}, /*fixes_unasked=*/true);
 +    clock_->Advance(absl::Seconds(seconds));
 +    notice_.Committed(1);
++  }
++
++  // この文を、たずねずに直してよいか。知らせることは、いつもやめない。
++  bool FixesUnasked(absl::string_view text) {
++    notice_.Check("", {{0, std::string(text)}}, /*fixes_unasked=*/true);
++    EXPECT_TRUE(notice_.visible()) << text;
++    return notice_.can_fix_unasked();
 +  }
 +
 +  // 2026年12月24日は木曜日。
@@ -22987,16 +23406,13 @@ index 000000000..0116fa490
 +  notice_.Committed(1);
 +  check();
 +  EXPECT_TRUE(notice_.can_fix_unasked());
-+  // 知らせも 2 回続けて使われなければ、出さない。
-+  for (int i = 0; i < 4; ++i) {
++  // 知らせが何回使われなくても、知らせることはやめない。
++  for (int i = 0; i < 10; ++i) {
 +    check();
 +    EXPECT_EQ(notice_.can_fix_unasked(), i < 2) << i;
 +    EXPECT_TRUE(notice_.visible()) << i;
 +    go_back();
 +  }
-+  check();
-+  EXPECT_FALSE(notice_.visible());
-+  EXPECT_TRUE(notice_.kept_quiet());
 +  // ほかの種類の間違いは、変わらず直す。
 +  notice_.Check("", {{0, "シュミレーション"}}, true);
 +  EXPECT_TRUE(notice_.can_fix_unasked());
@@ -23013,82 +23429,92 @@ index 000000000..0116fa490
 +  EXPECT_FALSE(notice_.fixed());
 +}
 +
-+TEST_F(AsteriaMistakeNoticeTest, QuietAfterCommittingAsIsTwice) {
++TEST_F(AsteriaMistakeNoticeTest, AlwaysTells) {
++  // 設定が「知らせる」なら、何回そのまま確定しても知らせる。回数も覚えない。
++  for (int i = 0; i < 10; ++i) {
++    notice_.Check("", {{0, "明日は来れますか"}});
++    EXPECT_EQ(Corrections(), "0:明日は来られますか/「ら」を抜かない形") << i;
++    clock_->Advance(absl::Seconds(3));
++    notice_.Committed(1);
++  }
++  EXPECT_EQ(quiet_.CountIgnored("ら抜き"), 0);
++  // 前の版が覚えた回数が残っていても、知らせる。
++  for (int i = 0; i < 4; ++i) quiet_.Ignored("ら抜き");
++  notice_.Check("", {{0, "一人で起きれます"}});
++  EXPECT_TRUE(notice_.visible());
++}
++
++TEST_F(AsteriaMistakeNoticeTest, OnlyTellsAfterCommittingAsIsTwice) {
 +  ShowAndCommit("明日は来れますか", 3);
 +  ShowAndCommit("一人で起きれます", 3);
-+  // 同じ「ら抜き」の知らせは、もう出さない。
-+  notice_.Check("", {{0, "もう食べれない"}});
-+  EXPECT_FALSE(notice_.visible());
-+  EXPECT_TRUE(notice_.kept_quiet());
-+  // ほかの知らせは出す。
-+  notice_.Check("", {{0, "もう食べれないシュミレーション"}});
-+  EXPECT_TRUE(notice_.visible());
-+  EXPECT_EQ(Corrections(), "0:もう食べれないシミュレーション/正しい書き方");
++  // 同じ「ら抜き」は、もう自動では直さない。
++  EXPECT_FALSE(FixesUnasked("もう食べれない"));
++  EXPECT_EQ(Corrections(), "0:もう食べられない/「ら」を抜かない形");
++  // ほかの間違いは直す。
++  EXPECT_TRUE(FixesUnasked("もう食べないシュミレーション"));
++  // 一緒にあるときは、まとめてたずねる。
++  EXPECT_FALSE(FixesUnasked("もう食べれないシュミレーション"));
++  EXPECT_EQ(Corrections(),
++            "0:もう食べられないシミュレーション/「ら」を抜かない形・正しい書き方");
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, QuickCommitsDoNotCount) {
 +  // 見る間もなく確定したときは、使わなかったとは言えない。
 +  for (int i = 0; i < 5; ++i) ShowAndCommit("明日は来れますか", 0.3);
-+  notice_.Check("", {{0, "明日は来れますか"}});
-+  EXPECT_TRUE(notice_.visible());
++  EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, UsingItKeepsItComing) {
 +  ShowAndCommit("明日は来れますか", 3);
-+  // Tab で直した。
-+  notice_.Check("", {{0, "明日は来れますか"}});
++  // 直した文のまま確定した。
++  EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +  notice_.SetFixed(true);
 +  clock_->Advance(absl::Seconds(3));
 +  notice_.Committed(1);
 +  ShowAndCommit("明日は来れますか", 3);
 +  // 候補の一覧から、直した形を選んだ。
-+  notice_.Check("", {{0, "明日は来れますか"}});
++  EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +  clock_->Advance(absl::Seconds(3));
-+  notice_.Check("", {{0, "明日は来られますか"}});
++  notice_.Check("", {{0, "明日は来られますか"}}, /*fixes_unasked=*/true);
 +  notice_.Committed(1);
 +  ShowAndCommit("明日は来れますか", 3);
-+  notice_.Check("", {{0, "明日は来れますか"}});
-+  EXPECT_TRUE(notice_.visible());
++  EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, LookingAndGoingBackIsNotUsing) {
 +  for (int i = 0; i < 2; ++i) {
-+    notice_.Check("", {{0, "明日は来れますか"}});
++    EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +    notice_.SetFixed(true);
 +    clock_->Advance(absl::Seconds(3));
 +    notice_.SetFixed(false);
 +    notice_.Committed(1);
 +  }
-+  notice_.Check("", {{0, "明日は来れますか"}});
-+  EXPECT_FALSE(notice_.visible());
++  EXPECT_FALSE(FixesUnasked("明日は来れますか"));
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, GoingBackIsSeeing) {
 +  // 直した文から戻したのなら、すぐに確定しても、見たうえで使わなかったと分かる。
 +  for (int i = 0; i < 2; ++i) {
-+    notice_.Check("", {{0, "明日は来れますか"}});
++    EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +    notice_.SetFixed(true);
 +    notice_.SetFixed(false);
 +    notice_.Committed(1);
 +  }
-+  notice_.Check("", {{0, "明日は来れますか"}});
-+  EXPECT_FALSE(notice_.visible());
++  EXPECT_FALSE(FixesUnasked("明日は来れますか"));
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, TwoInOneSentenceCountOnce) {
 +  ShowAndCommit("見れるし食べれる", 3);
-+  notice_.Check("", {{0, "明日は来れますか"}});
-+  EXPECT_TRUE(notice_.visible());
++  EXPECT_TRUE(FixesUnasked("明日は来れますか"));
 +}
 +
 +TEST_F(AsteriaMistakeNoticeTest, OnlyTheCommittedPartCounts) {
 +  for (int i = 0; i < 2; ++i) {
-+    notice_.Check("", {{0, "明日は"}, {1, "来れますか"}});
++    notice_.Check("", {{0, "明日は"}, {1, "来れますか"}}, /*fixes_unasked=*/true);
 +    clock_->Advance(absl::Seconds(3));
 +    notice_.Committed(1);  // 「明日は」だけを確定した。
 +  }
-+  notice_.Check("", {{0, "来れますか"}});
-+  EXPECT_TRUE(notice_.visible());
++  EXPECT_TRUE(FixesUnasked("来れますか"));
 +}
 +
 +// 変換した文の線を、打った読みの中の位置に直す。「[」と「]」で囲んで見せる。
@@ -23142,18 +23568,12 @@ index 000000000..0116fa490
 +            "ほんじつは[ばっく]");
 +}
 +
-+TEST_F(AsteriaMistakeNoticeTest, WeekdayIsNeverQuiet) {
-+  for (int i = 0; i < 4; ++i) ShowAndCommit("12月24日(水)", 3);
-+  notice_.Check("", {{0, "12月24日(水)"}});
-+  EXPECT_TRUE(notice_.visible());
-+}
-+
 +}  // namespace
 +}  // namespace engine
 +}  // namespace mozc
 diff --git a/src/engine/asteria_quiet_notices.cc b/src/engine/asteria_quiet_notices.cc
 new file mode 100644
-index 000000000..c65f91adb
+index 000000000..f2aec960e
 --- /dev/null
 +++ b/src/engine/asteria_quiet_notices.cc
 @@ -0,0 +1,96 @@
@@ -23178,8 +23598,8 @@ index 000000000..c65f91adb
 +namespace {
 +
 +constexpr absl::string_view kFileName = "asteria_quiet_notices.txt";
-+// これより先は数えても変わらない(知らせるだけにする、出さない、の 2 段)。
-+constexpr int kMost = 2 * AsteriaQuietNotices::kEnough;
++// これより先は数えても変わらない。
++constexpr int kMost = AsteriaQuietNotices::kEnough;
 +
 +}  // namespace
 +
@@ -23255,15 +23675,15 @@ index 000000000..c65f91adb
 +}  // namespace mozc
 diff --git a/src/engine/asteria_quiet_notices.h b/src/engine/asteria_quiet_notices.h
 new file mode 100644
-index 000000000..eebf77ed4
+index 000000000..e21d70826
 --- /dev/null
 +++ b/src/engine/asteria_quiet_notices.h
 @@ -0,0 +1,53 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
-+// Asteria: 使われなかった間違いの知らせを、次から出さないための記録(#394、カード 103)。
++// Asteria: 「自動で直す」を、続けて戻された間違いだけ控えるための記録(#394、カード 103)。
 +//
-+// 同じ知らせが続けて 2 回使われなかったら、打つときには出さない。設定が「自動で直す」のときは、
-+// 2 回で自動の直しをやめて知らせるだけにし、もう 2 回で出さなくする。保存するのは知らせの名前と
++// 設定が「自動で直す」のとき、同じ間違いの直しが続けて 2 回使われなかったら、次からは知らせるだけにする。
++// 知らせることはやめない(docs/adr/0108)。設定が「知らせる」のときは数えない。保存するのは間違いの名前と
 +// 回数だけで、入力した文は保存しない。設定を選び直すか、学習履歴を消すと忘れる。
 +#ifndef MOZC_ENGINE_ASTERIA_QUIET_NOTICES_H_
 +#define MOZC_ENGINE_ASTERIA_QUIET_NOTICES_H_
@@ -23280,7 +23700,7 @@ index 000000000..eebf77ed4
 +
 +class AsteriaQuietNotices {
 + public:
-+  // 続けてこの数だけ使われなかったら、1 段控える。
++  // 続けてこの数だけ使われなかったら、自動では直さない。
 +  static constexpr int kEnough = 2;
 +
 +  // path が空なら保存しない(試験用)。
@@ -23314,7 +23734,7 @@ index 000000000..eebf77ed4
 +#endif  // MOZC_ENGINE_ASTERIA_QUIET_NOTICES_H_
 diff --git a/src/engine/asteria_quiet_notices_test.cc b/src/engine/asteria_quiet_notices_test.cc
 new file mode 100644
-index 000000000..5f89fc975
+index 000000000..97dc4bd78
 --- /dev/null
 +++ b/src/engine/asteria_quiet_notices_test.cc
 @@ -0,0 +1,77 @@
@@ -23335,7 +23755,7 @@ index 000000000..5f89fc975
 +TEST(AsteriaQuietNoticesTest, CountsWhatWasIgnoredInARow) {
 +  AsteriaQuietNotices notices("");
 +  EXPECT_EQ(notices.CountIgnored("ら抜き"), 0);
-+  for (const int count : {1, 2, 3, 4, 4, 4}) {  // 数えるのは 2 段ぶんまで
++  for (const int count : {1, 2, 2, 2}) {  // 決まりが変わる数より先は数えない
 +    notices.Ignored("ら抜き");
 +    EXPECT_EQ(notices.CountIgnored("ら抜き"), count);
 +  }
@@ -23389,7 +23809,7 @@ index 000000000..5f89fc975
 +  EXPECT_EQ(notices.CountIgnored("ら抜き"), 0);
 +  EXPECT_EQ(notices.CountIgnored("アボガド"), 0);
 +  EXPECT_EQ(notices.CountIgnored("的を得"), 0);
-+  EXPECT_EQ(notices.CountIgnored("さ入れ"), 4);
++  EXPECT_EQ(notices.CountIgnored("さ入れ"), 2);
 +}
 +
 +}  // namespace
@@ -24016,7 +24436,7 @@ index 000000000..40d593b85
 +}  // namespace engine
 +}  // namespace mozc
 diff --git a/src/engine/engine.cc b/src/engine/engine.cc
-index 70719c951..c272859c1 100644
+index 70719c951..984125680 100644
 --- a/src/engine/engine.cc
 +++ b/src/engine/engine.cc
 @@ -44,6 +44,7 @@
@@ -24031,13 +24451,13 @@ index 70719c951..c272859c1 100644
  bool Engine::ReloadAndWait() { return Reload() && Wait(); }
  
  bool Engine::ClearUserHistory() {
-+  // Asteria: 使われずに出さなくなった間違いの知らせも、また出す(#394)。
++  // Asteria: 続けて戻されて控えていた「自動で直す」も、また始める(#394)。
 +  engine::AsteriaQuietNotices::Get().Clear();
    if (converter_) {
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..ee4713651 100644
+index fd03a6c0c..1bb392e21 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -44,8 +44,10 @@
@@ -25517,7 +25937,7 @@ index fd03a6c0c..ee4713651 100644
    const Segment& segment = segments_.conversion_segment(segment_index_);
    output::FillAllCandidateWords(segment, candidate_list_, category, candidates);
  }
-@@ -1820,15 +2787,475 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,15 +2787,473 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -25622,11 +26042,9 @@ index fd03a6c0c..ee4713651 100644
 +    AsteriaBuildSentenceWalk();
 +  }
 +  // Space で変換したところなら、打ったとおりの文を選んだまま一覧を開く。正しい形と理由が、すぐ 2 番目に見える
-+  // (docs/adr/0107)。それ以外では、「もしかして」の一覧も自分からは開かない。何度も使われずに出さなくなった
-+  // 知らせのときも、一覧で同じことを言わない。
-+  if (asteria_notice_.visible() || asteria_notice_.kept_quiet()) {
-+    SetCandidateListVisible(opens_list && asteria_notice_.visible() &&
-+                            !asteria_notice_.fixed());
++  // (docs/adr/0107)。それ以外では、「もしかして」の一覧も自分からは開かない。
++  if (asteria_notice_.visible()) {
++    SetCandidateListVisible(opens_list && !asteria_notice_.fixed());
 +  }
 +}
 +
@@ -25993,7 +26411,7 @@ index fd03a6c0c..ee4713651 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +3263,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +3261,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -26300,7 +26718,7 @@ index f8e3b43ec..2aab6d75d 100644
        config::Config::SelectionShortcut selection_shortcut) = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..871ad3d85 100644
+index 808058c64..c7907803f 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -43,12 +43,17 @@
@@ -27011,7 +27429,7 @@ index 808058c64..871ad3d85 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5473,1264 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5473,1265 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -27436,13 +27854,12 @@ index 808058c64..871ad3d85 100644
 +  EXPECT_CALL(*mock_, ResizeSegment(_, _, _, _)).WillOnce(Return(true));
 +  converter_->SegmentWidthShrink(*composer_);
 +  EXPECT_EQ(Window(Pop()), "");
-+  // 2 回続けて使わなかった間違いでは、もう開かない。
-+  for (int i = 0; i < 2; ++i) {
-+    EXPECT_EQ(space(wrong), "一覧");
++  // 何回使わなくても、間違いがあれば開く(docs/adr/0108)。
++  for (int i = 0; i < 5; ++i) {
++    EXPECT_EQ(space(wrong), "一覧") << i;
 +    clock->Advance(absl::Seconds(2));
 +    CommitAll();
 +  }
-+  EXPECT_EQ(space(wrong), "");
 +}
 +
 +TEST_F(EngineConverterMistakeNoticeTest, EnterKeepsWhatWasTyped) {
@@ -27606,26 +28023,20 @@ index 808058c64..871ad3d85 100644
 +  EXPECT_EQ(Preedit(Pop()), "[得た]質問ですね");
 +}
 +
-+TEST_F(EngineConverterMistakeNoticeTest, QuietAfterNotBeingUsedTwice) {
++TEST_F(EngineConverterMistakeNoticeTest, TellsHoweverOftenItIsNotUsed) {
 +  ScopedClockMock clock(ParseTimeOrDie("2026-12-24T12:00:00Z"));
 +  Segments segments = MakeSegments(
 +      {{"しゅみれーしょん", {"シュミレーション", "シミュレーション"}}});
 +  segments.mutable_conversion_segment(0)->mutable_candidate(1)->attributes |=
 +      converter::Attribute::SPELLING_CORRECTION;
-+  for (int i = 0; i < 2; ++i) {
++  for (int i = 0; i < 5; ++i) {
++    // 打っている途中から、毎回知らせる。
++    EXPECT_EQ(Type(segments), "[しゅみれーしょん]") << i;
 +    Convert(segments);
-+    EXPECT_EQ(Preedit(Pop()), "[シュミレーション]");
++    EXPECT_EQ(Preedit(Pop()), "[シュミレーション]") << i;
 +    clock->Advance(absl::Seconds(2));
 +    EXPECT_EQ(CommitAll(), "シュミレーション");
 +  }
-+  // 「もしかして」の一覧で、同じことを言い直しもしない。
-+  Convert(segments);
-+  const commands::Output output = Pop();
-+  EXPECT_EQ(Preedit(output), "シュミレーション");
-+  EXPECT_EQ(Window(output), "");
-+  converter_->Cancel();
-+  // 打っている途中も同じ。
-+  EXPECT_EQ(Type(segments), "しゅみれーしょん");
 +}
 +
 +TEST_F(EngineConverterMistakeNoticeTest, ChoosingTheRightFormKeepsItComing) {
@@ -27648,14 +28059,25 @@ index 808058c64..871ad3d85 100644
 +TEST_F(EngineConverterMistakeNoticeTest, NothingIsRememberedInPrivate) {
 +  ScopedClockMock clock(ParseTimeOrDie("2026-12-24T12:00:00Z"));
 +  const Segments segments = MakeSegments({{"これますか", {"来れますか"}}});
++  FixUnasked();
++  const auto send_back = [&] {
++    Convert(segments);
++    const std::string shown = Preedit(Pop());
++    converter_->AsteriaGoBackToTyped();
++    Pop();
++    clock->Advance(absl::Seconds(2));
++    EXPECT_EQ(CommitAll(), "来れますか");
++    return shown;
++  };
++  // 何回戻しても、覚えないので自動で直し続ける。
 +  config_->set_incognito_mode(true);
 +  converter_->SetConfig(config_);
-+  for (int i = 0; i < 3; ++i) {
-+    Convert(segments);
-+    EXPECT_EQ(Preedit(Pop()), "[来れます]か");
-+    clock->Advance(absl::Seconds(2));
-+    CommitAll();
-+  }
++  for (int i = 0; i < 3; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
++  // いつもの状態なら、2 回戻した後は知らせるだけになる。
++  config_->set_incognito_mode(false);
++  converter_->SetConfig(config_);
++  for (int i = 0; i < 2; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
++  EXPECT_EQ(send_back(), "[来れます]か");
 +}
 +
 +TEST_F(EngineConverterMistakeNoticeTest, SaysNothingWhenItShouldNot) {
@@ -27864,7 +28286,7 @@ index 808058c64..871ad3d85 100644
 +  EXPECT_EQ(CommitAll(), "来られますか");
 +}
 +
-+TEST_F(EngineConverterMistakeNoticeTest, UnaskedFixBecomesANoticeThenStops) {
++TEST_F(EngineConverterMistakeNoticeTest, UnaskedFixBecomesANotice) {
 +  ScopedClockMock clock(ParseTimeOrDie("2026-12-24T12:00:00Z"));
 +  FixUnasked();
 +  const Segments segments = MakeSegments({{"これますか", {"来れますか"}}});
@@ -27875,16 +28297,13 @@ index 808058c64..871ad3d85 100644
 +    Pop();
 +    EXPECT_EQ(CommitAll(), "来れますか");
 +  }
-+  // 続けて 2 回戻したら、直さずに知らせるだけにする。
-+  for (int i = 0; i < 2; ++i) {
++  // 続けて 2 回戻したら、直さずに知らせるだけにする。知らせることはやめない。
++  for (int i = 0; i < 5; ++i) {
 +    Convert(segments);
-+    EXPECT_EQ(Preedit(Pop()), "[来れます]か");
++    EXPECT_EQ(Preedit(Pop()), "[来れます]か") << i;
 +    clock->Advance(absl::Seconds(2));
 +    EXPECT_EQ(CommitAll(), "来れますか");
 +  }
-+  // それも使わなければ、何も出さない。
-+  Convert(segments);
-+  EXPECT_EQ(Preedit(Pop()), "来れますか");
 +}
 +
 +TEST_F(EngineConverterMistakeNoticeTest, UnaskedFixAtTheEndOfTheSentence) {
@@ -62025,7 +62444,7 @@ index a9903ecd3..f54b633b8 100644
    bool MoveCursorToEndInternal(mozc::commands::Command* command,
                                 bool clear_undo);
 diff --git a/src/session/session_handler.cc b/src/session/session_handler.cc
-index 0d8dd6f8c..4741b3748 100644
+index 0d8dd6f8c..780e1367d 100644
 --- a/src/session/session_handler.cc
 +++ b/src/session/session_handler.cc
 @@ -51,6 +51,7 @@
@@ -62040,7 +62459,7 @@ index 0d8dd6f8c..4741b3748 100644
                                                              *current_config);
  
    if (is_config_updated) {
-+    // Asteria: 間違いの知らせの設定を変えたら、使われずに出さなくなったものも、また出す(#394)。
++    // Asteria: 言葉の間違いの設定を変えたら、続けて戻されて控えていた「自動で直す」も、また始める(#394)。
 +    if (config_->asteria_mistake_action() !=
 +        current_config->asteria_mistake_action()) {
 +      engine::AsteriaQuietNotices::Get().Clear();
@@ -62219,7 +62638,7 @@ index 1bce7497e..1a370de25 100644
      : public SessionHandlerScenarioTestBase,
        public WithParamInterface<std::tuple<const char*, commands::Request>> {
 diff --git a/src/session/session_handler_test.cc b/src/session/session_handler_test.cc
-index 2113fa3b8..d444d738d 100644
+index 2113fa3b8..7d0cfb868 100644
 --- a/src/session/session_handler_test.cc
 +++ b/src/session/session_handler_test.cc
 @@ -50,6 +50,7 @@
@@ -62234,7 +62653,7 @@ index 2113fa3b8..d444d738d 100644
    }
  }
  
-+// Asteria: 使われずに出さなくなった間違いの知らせ(#394)を、また出すきっかけ。
++// Asteria: 続けて戻されて控えていた「自動で直す」(#394)を、また始めるきっかけ。
 +TEST_F(SessionHandlerTest, QuietNoticesComeBack) {
 +  SessionHandler handler(CreateMockDataEngine());
 +  engine::AsteriaQuietNotices& notices = engine::AsteriaQuietNotices::Get();

@@ -929,6 +929,54 @@ def fixed_from_start(a):
     return fixed
 
 
+class _Process(ctypes.Structure):
+    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", ctypes.c_size_t), ("module", w.DWORD),
+                ("threads", w.DWORD), ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD), ("name", w.WCHAR * 260)]
+
+
+def kill_servers(seconds):
+    """seconds 秒の間、変換サーバーが始まるたびに、使えるようになる前に止める。止めた数を返す。"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = w.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(_Process)]
+    k.TerminateProcess.argtypes, k.CloseHandle.argtypes = [w.HANDLE, w.UINT], [w.HANDLE]
+    killed, end = set(), time.monotonic() + seconds
+    while time.monotonic() < end:
+        every = k.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+        one = _Process(size=ctypes.sizeof(_Process))
+        more = k.Process32FirstW(every, ctypes.byref(one))
+        while more:
+            if one.name.lower() == "mozc_server.exe" and one.pid not in killed:
+                h = k.OpenProcess(1, False, one.pid)  # PROCESS_TERMINATE
+                if h:
+                    if k.TerminateProcess(h, 1):
+                        killed.add(one.pid)
+                    k.CloseHandle(h)
+            more = k.Process32NextW(every, ctypes.byref(one))
+        k.CloseHandle(every)
+        time.sleep(0.002)
+    return len(killed)
+
+
+def killed_while_starting(a):
+    """変換サーバーが起動の途中で何度も止められても(更新の間に起きる)、アプリを開き直さずにまた変換できる"""
+    killed = []
+    killer = threading.Thread(target=lambda: killed.append(kill_servers(4)))
+    killer.start()
+    while killer.is_alive():
+        a.d.type("nihon", gap=0.1)
+        a.d.press("esc")
+    need(killed and killed[0] >= 2, f"起動の途中で止められなかった: {killed}")
+    end = time.monotonic() + 15
+    while True:
+        a.clear()
+        a.ime(True)
+        want = convert(a)
+        a.flush()
+        if a.settled() == want or time.monotonic() > end:
+            return want
+
+
 # 最後まで試せたが、外れた操作があったときの終了コード(道具が途中で止まったときの 1 と分ける)。
 OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
@@ -936,6 +984,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, long_sentence, space_through_sentence, katakana_key, tab_prediction,
          mistake_notice, mistake_left, click_back, mode_per_app]
+LAST = [server_restart, fixed_from_start, killed_while_starting]  # 変換サーバーを止めるので、最後に試す
 APPS = dict(notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             firefox=Firefox, vscode=VSCode, console=Console)
 
@@ -1044,7 +1093,7 @@ def run_app(name, desk, out, cases):
             print(f"  {name:14}{row['case']:20}{row['result']:6}{errors[0] if errors else ''}", flush=True)
         after = asteria_pids()
         result["restarted"] = sorted(k for k in before if after.get(k) != before[k])
-        for case in (server_restart, fixed_from_start):  # 変換サーバーを止めるので、最後に試す
+        for case in LAST:
             result["cases"].append(run_case(a, case, out))
             print(f"  {name:14}{case.__name__:20}{result['cases'][-1]['result']}", flush=True)
     except Failed as e:
@@ -1134,7 +1183,7 @@ def report(results):
     lines = ["# アプリの表", "", "○ 通った、△ たまに外れる、× いつも外れる、空欄 試していない", ""]
     if apps:
         lines += ["| 操作 | " + " | ".join(r["app"] for r in apps) + " |", "| --- |" + " --- |" * len(apps)]
-        for c in [*CASES, server_restart, fixed_from_start]:
+        for c in [*CASES, *LAST]:
             cells = [next((mark[x["result"]] for x in r["cases"] if x["case"] == c.__name__), "") for r in apps]
             lines.append(f"| {c.__doc__}({c.__name__}) | " + " | ".join(cells) + " |")
     lines += [f"\n- {r['app']}: " + "、".join(f"{c['case']} {mark[c['result']]}" for c in r["cases"]) for r in results if r not in apps]

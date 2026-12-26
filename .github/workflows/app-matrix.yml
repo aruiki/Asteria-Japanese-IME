@@ -73,3 +73,44 @@ jobs:
             app-matrix/*.md
             app-matrix/*.png
             app-matrix/*.txt
+
+  # Chrome で打っている間に、版だけを上げた同じ MSI を上から入れ、入れた後もどのアプリでも打てるか(mozc/tools/upgrade_open_apps.py)。
+  # v5.17.0 までは、およそ 4 台に 1 台で Chrome だけが打てなくなった。たまにしか起きないので、台数で見る。
+  upgrade:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      KOTORI_DISPOSABLE_RUNNER: github-hosted
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: MSI を取ってくる
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          foreach ($name in 'Asteria64.msi', 'AsteriaModels64.msi') {
+            gh run download $env:RUN_ID --repo ${{ github.repository }} --name $name --dir installer
+            if ($LASTEXITCODE -ne 0) { throw "$name を取得できない" }
+          }
+          python -m pip install --quiet pillow psutil
+      - name: 開いたまま入れ替えて打つ
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python -u mozc/tools/upgrade_open_apps.py --old installer/AsteriaModels64.msi installer/Asteria64.msi --during type:chrome --after chrome,notepad,edge --out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-${{ strategy.job-index }}
+          path: |
+            out/*.json
+            out/*.png
+            out/install-new.log
