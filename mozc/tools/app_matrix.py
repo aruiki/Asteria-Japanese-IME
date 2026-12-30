@@ -854,21 +854,23 @@ def space_through_sentence(a):
 
 # 未確定の文字の下線に色を付けないアプリ(docs/adr/0106 の「出ないとき」)。
 NO_RED_LINE = ("richedit", "console", "vscode")
-# 選んでいる文節の背景(tip_display_attributes.cc の kFocusBackColor)。
-FOCUS_BACK = (207, 227, 255)
+# 選んでいる文節の線と背景(tip_display_attributes.cc の kFocusLineColor・kFocusBackColor)。
+FOCUS_LINE, FOCUS_BACK = (47, 123, 255), (207, 227, 255)
 
 
 def focus_area(a):
-    """選んでいる文節の背景の色が付いた所と、その中の濃い点(文字)の数。付いていなければ None。"""
+    """選んでいる文節の青い線の (左, 上, 右, 下) と、線の上に背景の色が付いているか、読める文字の点の数。線がなければ None。"""
     from PIL import ImageGrab
     image = ImageGrab.grab(a.d.rect(a.hwnd)).convert("RGB")
-    mask = image.convert("L")
-    # 同じ色だけを数える。Chrome のタブの色(211, 227, 253)が、とても近い。
-    mask.putdata([255 if dot == FOCUS_BACK else 0 for dot in image.getdata()])
-    box = mask.getbbox()
-    if not box or sum(mask.histogram()[1:]) < 100:
+    dots, width = list(image.getdata()), image.width
+    rows = [y for y in range(image.height) if dots[y * width:(y + 1) * width].count(FOCUS_LINE) >= 20]
+    if not rows:
         return None
-    return box, sum(image.crop(box).convert("L").histogram()[:90])
+    line = dots[rows[0] * width:(rows[0] + 1) * width]
+    left, right = line.index(FOCUS_LINE), width - line[::-1].index(FOCUS_LINE)
+    text = image.crop((left, rows[0] - 24, right, rows[0] - 1))
+    # 同じ色だけを数える。Chrome のタブの色(211, 227, 253)が、とても近い。
+    return (left, rows[0], right, rows[-1] + 1), list(text.getdata()).count(FOCUS_BACK) >= 100, text_under(text)
 
 
 def focus_mark(a):
@@ -877,18 +879,24 @@ def focus_mark(a):
     a.d.type("hashi")
     a.d.press("space", gap=2.0)
     shot(a.out / f"{a.name}-focus-word.png")
-    need(not shows or not focus_area(a), "1 語だけの変換に、背景の色が付いている")
+    need(not shows or not focus_area(a), "1 語だけの変換に、青い線が付いている")
     a.clear()
     a.d.type("kokonosobayanohasihakitanai", gap=0.01)
     a.d.press("space", gap=1.0)
-    found = wait(lambda: focus_area(a), 20) if shows else time.sleep(4)
+    if shows:
+        wait(lambda: focus_area(a), 20)
+    else:
+        time.sleep(4)
     time.sleep(0.5)
     shot(a.out / f"{a.name}-focus-sentence.png")
     if shows:
-        need(found, "選んでいる文節に、背景の色が付かない")
-        (left, top, right, bottom), dark = focus_area(a) or found
-        print(f"    背景の付いた所 {(left, top, right, bottom)}、その中の濃い点 {dark}", flush=True)
-        need(dark >= 20, f"背景の上の文字が読めない(濃い点 {dark})")
+        found = focus_area(a)
+        need(found, "選んでいる文節に、青い線が付かない")
+        line, back, letters = found
+        print(f"    青い線 {line}、背景 {'あり' if back else 'なし'}、読める文字の点 {letters}", flush=True)
+        # Chrome と Edge は、変換中の文字の背景の色を使わない(docs/adr/0118)。
+        need(back != isinstance(a, (Chrome, Edge)), f"背景の色が、{'付いている' if back else '付かない'}")
+        need(letters >= 20, f"選んでいる文節の文字が読めない(点 {letters})")
     a.d.press("enter", gap=0.5)
     a.flush()
     wait(lambda: a.text().strip(), 4)
