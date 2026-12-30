@@ -2,9 +2,9 @@
 
 **次にやること**:
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
-- **新しい版の知らせ**: いまは v5.19.0 の知らせが 10 台に 1 台へ出ている(12/30 11:59 から)。v5.20.0 を 12/30 14:04 に公開したので([記録](verification/release-v5200-20261230.md))、
-  v5.20.0 の知らせに置き換えてよいかを利用者に聞く(10 台に 1 台から)。`python -X utf8 mozc/tools/sign_update.py make v5.20.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
-  作って `publish` する。1 日たって不具合の報告がなければ、全員に広げてよいかを聞く。不具合の報告があれば `sign_update.py stop`。
+- **v5.20.0 の知らせを全員に広げる。** 12/30 14:04 に公開し([記録](verification/release-v5200-20261230.md))、15:34 から 10 台に 1 台へ知らせている(v5.19.0 の知らせと置き換えた)。
+  12/31 の夕方まで不具合の報告がなければ、広げてよいかを利用者に聞く。`python -X utf8 mozc/tools/sign_update.py make v5.20.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
+  作って `publish` する。不具合の報告があれば `sign_update.py stop`。
   **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。
 - [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)は、12/30 に閉じた
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
@@ -13,7 +13,7 @@
 - [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、報告者が 84 文すべてで直ったと確かめたので、12/30 に閉じた。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。要素ごとに要る・要らないを根拠で決め、虹色と動きを絞って入れた。
   利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。
-  README の設定画面の絵(`docs/images/readme/`)は、差し替え案を利用者に見せてから替える。
+  README の設定画面の絵(`docs/images/readme/`)も、利用者に見せてから新しい画面に替えた。
 - [463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)(GPU のメモリが 8 GB の PC でメモリを減らす試作)は、選んだ人だけが使う形(構成①)の
   [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470) が 12/30 に届いた(`crates/` の中だけ、+1,031 行)。中身はまだ見ていない。取り込む前に利用者へ知らせる。
   設定のスイッチと、Mozc を通した確認、アプリでの試験はこちらで行う。
