@@ -44,13 +44,6 @@
 
 ふつうの文を 801文 変換して、直しが要ったのは **10文** でした。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/counts-dark.png">
-    <img src="docs/images/readme/counts-light.png" alt="ふつうの文 801文のうち、直しが要った文の数。Asteria 10、Meltype 19、TEKITO 32、shunti IME 34、Microsoft IME 63、Google日本語入力 79" width="100%">
-  </picture>
-</p>
-
 名前や専門用語の多い文にも、打ち間違いにも強い IME です。下の数字は、Space で最初に出た変換が正しかった割合です。
 
 | 問題 | Asteria | ほかの最高 | Microsoft | Google |
