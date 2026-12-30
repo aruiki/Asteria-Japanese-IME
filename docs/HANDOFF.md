@@ -1,21 +1,22 @@
-# 現在の引き継ぎ(2026-12-30、公開版は v5.19.0)
+# 現在の引き継ぎ(2026-12-30、公開版は v5.20.0)
 
 **次にやること**:
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
-- **v5.19.0 の知らせを全員に広げる。** 12/30 11:07 に公開し([記録](verification/release-v5190-20261230.md))、11:59 から 10 台に 1 台へ知らせている(v5.18.2 の知らせと置き換えた)。
-  12/31 の昼まで不具合の報告がなければ、広げてよいかを利用者に聞く。`python -X utf8 mozc/tools/sign_update.py make v5.19.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
-  作って `publish` する。不具合の報告があれば `sign_update.py stop`。
+- **新しい版の知らせ**: いまは v5.19.0 の知らせが 10 台に 1 台へ出ている(12/30 11:59 から)。v5.20.0 を 12/30 14:04 に公開したので([記録](verification/release-v5200-20261230.md))、
+  v5.20.0 の知らせに置き換えてよいかを利用者に聞く(10 台に 1 台から)。`python -X utf8 mozc/tools/sign_update.py make v5.20.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
+  作って `publish` する。1 日たって不具合の報告がなければ、全員に広げてよいかを聞く。不具合の報告があれば `sign_update.py stop`。
   **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。
 - [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)は、12/30 に閉じた
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
 - [452 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/452)(折り返した文に候補の窓が重なる)を直した。10 種類の入力欄で確かめた
   ([記録](verification/candidate-below-wrapped-text-20261229.md))。v5.18.2 で出した。12/30 に報告者へ返事をした。直ったと返事が来たら閉じる。
-- [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、12/30 に返事をした。直ったと返事が来たら閉じる。
+- [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、報告者が 84 文すべてで直ったと確かめたので、12/30 に閉じた。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。要素ごとに要る・要らないを根拠で決め、虹色と動きを絞って入れた。
-  利用者が見た目を見て、12/30 に取り込んだ([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))。v5.20.0 で公開する。
+  利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。
   README の設定画面の絵(`docs/images/readme/`)は、差し替え案を利用者に見せてから替える。
-- [463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)(GPU のメモリが 8 GB の PC でメモリを減らす試作)は、選んだ人だけが使う形(構成①)の PR を頼んだ。
-  PR が来たら、取り込む前に利用者へ知らせる。設定のスイッチと、Mozc を通した確認、アプリでの試験はこちらで行う。
+- [463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)(GPU のメモリが 8 GB の PC でメモリを減らす試作)は、選んだ人だけが使う形(構成①)の
+  [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470) が 12/30 に届いた(`crates/` の中だけ、+1,031 行)。中身はまだ見ていない。取り込む前に利用者へ知らせる。
+  設定のスイッチと、Mozc を通した確認、アプリでの試験はこちらで行う。
 - [カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する)。進め方と見せ方は利用者と決めた(1 文ずつ順に開き、終わりに小さな札を出す)。
   MultiType を先に出すことになったので、v5.20.0 より後で出す。
 - **小文字で打ったふつうの英単語が、全部大文字になることがある**(v5.18.2 からある。「konomenuha」が「このMENUは」、「bag」が「BAG」、「nice」が「NICE」)。`mixed.rs` の
