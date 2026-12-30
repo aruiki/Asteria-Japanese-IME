@@ -151,7 +151,14 @@ function WaitDownload([int]$count, [string]$from) {
     Start-Sleep 1
   }
   Shot "download-$from"
-  Say "${from}: 受け取ったもの [$(($files | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_.FullName).Hash.Substring(0, 16))" }) -join '、')]"
+  # Edge が名前を変えている途中だと読めないので、少し待って読み直す。
+  $lines = foreach ($f in $files) {
+    for ($i = 0; $i -lt 5 -and -not ($hash = (Get-FileHash $f.FullName -ErrorAction SilentlyContinue).Hash); $i++) {
+      Start-Sleep 1; $f = Get-ChildItem "$env:USERPROFILE\Downloads" -File | Where-Object Length -eq $f.Length | Select-Object -First 1
+    }
+    "$($f.Name) $($f.Length) $(if ($hash) { $hash.Substring(0, 16) } else { '読めない' })"
+  }
+  Say "${from}: 受け取ったもの [$($lines -join '、')]"
 }
 
 # 初めて開いた Edge の案内を出さない(試験のじゃまになる)。
