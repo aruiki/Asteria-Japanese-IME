@@ -15,7 +15,7 @@
   利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。
   README の設定画面の絵(`docs/images/readme/`)も、利用者に見せてから新しい画面に替えた。
 - **打たない間に GPU のメモリを空けるスイッチを付けた**([463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)、[ADR 0117](adr/0117-release-idle-gpu.md)、
-  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。次の版で出す。
+  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。次の版で出す。
   エンジンの側は Rukoto さんの [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470)(12/30 に取り込んだ。AGPL-3.0 以外での配布・利用も、PR の中で承諾をもらっている)。
   463 番は、スイッチの入った版を公開してから、報告者に知らせる。
 - [カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する)。進め方と見せ方は利用者と決めた(1 文ずつ順に開き、終わりに小さな札を出す)。

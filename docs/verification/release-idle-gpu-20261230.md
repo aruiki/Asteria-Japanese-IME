@@ -41,6 +41,17 @@ PR 470 を調べたときの測定では、読み直した直後の約 1 秒は�
 見本のデータで開いて、明るい配色と暗い配色の絵を利用者に見せ、この見た目で決まった(2026-12-30)。検索では「VRAM」「GPU」で見つかる。
 `//gui/config_dialog:kotori_settings_bridge_test`(初めはオフ、保存できる、知らせは出ない)と `//rewriter:lm_rewriter_test` は合格。
 
+## アプリでの動き
+
+スイッチを取り込んだ main の MSI([ビルド](https://github.com/aruiki/Asteria-Japanese-IME/actions/runs/52747691173))を、GitHub の使い捨ての Windows に入れて、14 種類の入力先で
+394 項目を試した([実行](https://github.com/aruiki/Asteria-Japanese-IME/actions/runs/52752374151))。スイッチは初めのオフのまま。この Windows に GPU はないので、見たのは、ふだんの入力が変わっていないこと。
+
+- いつも外れる項目はなかった。391 項目は 1 回目で通った。
+- VS Code の 3 項目(`space_through_sentence`・`window_below_lines`・`mistake_tab`)は、1 回目に外れ、やり直しで通った。外れたときは、欄の文字がまだ空だったか、
+  確定した後も候補の窓が残っていた。
+- この 3 項目だけを、[同じ MSI](https://github.com/aruiki/Asteria-Japanese-IME/actions/runs/52755381460) と [v5.20.0 の MSI](https://github.com/aruiki/Asteria-Japanese-IME/actions/runs/52755398707) で
+  9 回ずつ打ち直すと、どちらも 27 回すべて 1 回目で通った。スイッチで変わったところは見つからなかった。1 回目に外れた理由は分かっていない。
+
 ## 確かめていないこと
 
 - 本当に GPU のメモリが小さい PC と、ほかのアプリがメモリを使い切っている PC。どちらも、環境変数やファイルを隠すことで真似た。
