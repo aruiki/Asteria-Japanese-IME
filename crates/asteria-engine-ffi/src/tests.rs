@@ -59,6 +59,7 @@ fn abi_version_matches_header() {
         "#define ASTERIA_ENGINE_ABI_VERSION {}u",
         ABI_VERSION
     )));
+    assert!(h.contains("void asteria_engine_set_idle_unload(AsteriaEngine* engine, int seconds);"));
     assert_eq!(asteria_engine_abi_version(), ABI_VERSION);
 }
 
@@ -202,6 +203,28 @@ fn open_choose_read_and_free_without_ai() {
         asteria_lm::multi_model::GEN_BEAMS_FLOOR.load(std::sync::atomic::Ordering::Relaxed),
         0
     );
+
+    // アイドル解放秒数: NULL でも開いた engine でも設定でき、0 以下は常駐(None)。最後に未設定へ戻す。
+    if std::env::var_os("ASTERIA_IDLE_UNLOAD_SECS").is_none() {
+        // SAFETY: NULL と開いた engine の両方を検証する。
+        unsafe {
+            asteria_engine_set_idle_unload(std::ptr::null_mut(), 45);
+            assert_eq!(
+                asteria_engine::idle_unload_duration(),
+                Some(Duration::from_secs(45))
+            );
+            asteria_engine_set_idle_unload(e, 30);
+            assert_eq!(
+                asteria_engine::idle_unload_duration(),
+                Some(Duration::from_secs(30))
+            );
+            asteria_engine_set_idle_unload(e, 0);
+            assert_eq!(asteria_engine::idle_unload_duration(), None);
+            asteria_engine_set_idle_unload(e, -5);
+            assert_eq!(asteria_engine::idle_unload_duration(), None);
+        }
+        asteria_engine::reset_idle_unload_override();
+    }
 
     // SAFETY: open が返した engine を 1 回だけ閉じる。
     unsafe {

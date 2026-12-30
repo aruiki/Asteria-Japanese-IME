@@ -115,6 +115,9 @@ void asteria_engine_cancel(AsteriaEngine* engine);
 void asteria_engine_set_effort(AsteriaEngine* engine, int level);
 /* 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を決める。古い DLL にはない。 */
 void asteria_engine_set_think_preset(AsteriaEngine* engine, int preset);
+/* 入力がないときに GPU のモデルを外すまでの秒数(0 以下 = 外さない[既定]、1 以上 = その秒数で解放)。
+ * open の前に engine = NULL で呼ぶと起動時の読み込みも省く。開いた engine に渡すと実行中に切り替わる。古い DLL にはない。 */
+void asteria_engine_set_idle_unload(AsteriaEngine* engine, int seconds);
 
 /* 切り替えなし入力(docs/adr/0115)。打ったキーを、日本語の所と英語の所に分ける。変換のエンジンとは別に開き、
  * どのスレッドから呼んでもよい。古い DLL にはない。 */

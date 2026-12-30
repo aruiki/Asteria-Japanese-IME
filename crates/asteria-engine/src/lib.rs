@@ -46,9 +46,15 @@ pub use rank::{
     rank_surfaces, rank_surfaces_scored, symbols_like_reading, HomophoneBias, KeepMargins,
     RankedSurfaces, DEFAULT_KEEP_MARGIN, DEFAULT_KEEP_NOTATION_MARGIN, HOMOPHONE_BIASES,
 };
-pub use scorer::{open_scorer, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN};
+pub use scorer::{
+    open_scorer, open_scorer_nonblocking, HistoryScorer, ScorerOptions, CONTEXT_HISTORY_MARGIN,
+};
 pub use typo::{Guess, Hypothesis, Kind, TypoFix, TypoFixer, TypoPlan};
-pub use worker::{ChooseError, EngineHandle, EngineStatus};
+pub use worker::{
+    idle_unload_duration, parse_idle_unload_secs, reset_idle_unload_override, set_idle_unload_secs,
+    ChooseError, EngineHandle, EngineStatus, ManagedScorer, ScorerLoadFn,
+    DEFAULT_LOAD_RETRY_COOLDOWN, MIN_SYNC_LOAD_BUDGET,
+};
 
 /// 既定で AI が採点する上位の件数(REQ-6-1 の K)。
 pub const DEFAULT_K: usize = 16;
@@ -229,6 +235,17 @@ impl Engine {
 
     pub fn has_scorer(&self) -> bool {
         self.scorer.is_some()
+    }
+
+    /// 採点器を差し替える(オンデマンド読み込み用)。
+    pub fn set_scorer(&mut self, scorer: Box<dyn Scorer>, weights: ScoreWeights) {
+        self.scorer = Some(scorer);
+        self.weights = weights;
+    }
+
+    /// 採点器を外して解放する(アイドル時の VRAM 解放用)。外したら `true`。
+    pub fn drop_scorer(&mut self) -> bool {
+        self.scorer.take().is_some()
     }
 
     /// 確定した結果を文脈の学習へ渡す(asteria-server の確定の学習と同じ手順、docs/adr/0082)。

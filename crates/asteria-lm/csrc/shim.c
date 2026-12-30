@@ -25,6 +25,27 @@
 
 #define ASTERIA_LLAMA_BUILD "b11259"
 
+/* Asteria: アイドル解放からの復帰(主モデル読込直後にバックグラウンドの判定役読込と並走する場面)や
+ * 解放時の競合を防ぐため、ランタイム初期化・モデル/コンテキストの生成と破棄を直列化する。 */
+#ifdef _WIN32
+static SRWLOCK g_lm_lifecycle_lock = SRWLOCK_INIT;
+static void lm_lifecycle_lock(void) {
+    AcquireSRWLockExclusive(&g_lm_lifecycle_lock);
+}
+static void lm_lifecycle_unlock(void) {
+    ReleaseSRWLockExclusive(&g_lm_lifecycle_lock);
+}
+#else
+#include <pthread.h>
+static pthread_mutex_t g_lm_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lm_lifecycle_lock(void) {
+    pthread_mutex_lock(&g_lm_lifecycle_lock);
+}
+static void lm_lifecycle_unlock(void) {
+    pthread_mutex_unlock(&g_lm_lifecycle_lock);
+}
+#endif
+
 static void asteria_lm_quiet(enum ggml_log_level level, const char * text, void * user_data) {
     (void) level;
     (void) text;
@@ -274,7 +295,7 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
 }
 #endif
 
-int32_t asteria_lm_init_runtime(const char * dir, int use_gpu, int allow_integrated) {
+static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int allow_integrated) {
 #ifdef _WIN32
     if (g_dyn.active) {
         select_best_gpu(use_gpu, allow_integrated);
@@ -373,8 +394,19 @@ dyn_fail:
     return 0;
 }
 
+int32_t asteria_lm_init_runtime(const char * dir, int use_gpu, int allow_integrated) {
+    lm_lifecycle_lock();
+    int32_t rc = asteria_lm_init_runtime_locked(dir, use_gpu, allow_integrated);
+    lm_lifecycle_unlock();
+    return rc;
+}
+
 void asteria_lm_init(void) {
-    (void) asteria_lm_init_runtime(NULL, 0, 0);
+    lm_lifecycle_lock();
+    if (!g_dyn.active && !g_dyn.initialized_static) {
+        (void) asteria_lm_init_runtime_locked(NULL, 0, 0);
+    }
+    lm_lifecycle_unlock();
 }
 
 int32_t asteria_lm_using_dynamic(void) {
@@ -402,33 +434,41 @@ const char * asteria_lm_gpu_name(void) {
 }
 
 struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
+    lm_lifecycle_lock();
+    struct llama_model * model = NULL;
     if (g_dyn.active) {
         struct llama_model_params params = g_dyn.p_model_default_params();
         params.vocab_only = vocab_only != 0;
-        static ggml_backend_dev_t s_devs[2];
+        ggml_backend_dev_t devs[2];
         if (!params.vocab_only && g_dyn.use_gpu && g_dyn.gpu_dev != NULL) {
-            s_devs[0] = g_dyn.gpu_dev;
-            s_devs[1] = NULL;
-            params.devices = s_devs;
+            devs[0] = g_dyn.gpu_dev;
+            devs[1] = NULL;
+            params.devices = devs;
             params.n_gpu_layers = 999;
             params.load_mode = LLAMA_LOAD_MODE_NONE;
         } else {
             params.n_gpu_layers = 0;
         }
-        return g_dyn.p_model_load_from_file(path, params);
+        model = g_dyn.p_model_load_from_file(path, params);
+    } else {
+        struct llama_model_params params = llama_model_default_params();
+        params.vocab_only = vocab_only != 0;
+        params.n_gpu_layers = 0;
+        model = llama_model_load_from_file(path, params);
     }
-    struct llama_model_params params = llama_model_default_params();
-    params.vocab_only = vocab_only != 0;
-    params.n_gpu_layers = 0;
-    return llama_model_load_from_file(path, params);
+    lm_lifecycle_unlock();
+    return model;
 }
 
 void asteria_lm_free(struct llama_model * model) {
+    if (!model) return;
+    lm_lifecycle_lock();
     if (g_dyn.active) {
         g_dyn.p_model_free(model);
     } else {
         llama_model_free(model);
     }
+    lm_lifecycle_unlock();
 }
 
 int32_t asteria_lm_n_vocab(const struct llama_model * model) {
@@ -481,6 +521,8 @@ int32_t asteria_lm_meta(const struct llama_model * model, const char * key, char
 struct llama_context * asteria_lm_ctx_new(struct llama_model * model, uint32_t n_ctx, uint32_t n_seq,
                                          int32_t n_threads) {
     uint32_t batch_cap = n_ctx < 256 ? n_ctx : 256;
+    lm_lifecycle_lock();
+    struct llama_context * ctx = NULL;
     if (g_dyn.active) {
         struct llama_context_params params = g_dyn.p_context_default_params();
         params.n_ctx = n_ctx;
@@ -491,25 +533,31 @@ struct llama_context * asteria_lm_ctx_new(struct llama_model * model, uint32_t n
         params.n_threads_batch = n_threads;
         params.kv_unified = true;
         params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        return g_dyn.p_init_from_model(model, params);
+        ctx = g_dyn.p_init_from_model(model, params);
+    } else {
+        struct llama_context_params params = llama_context_default_params();
+        params.n_ctx = n_ctx;
+        params.n_batch = batch_cap;
+        params.n_ubatch = batch_cap;
+        params.n_seq_max = n_seq;
+        params.n_threads = n_threads;
+        params.n_threads_batch = n_threads;
+        params.kv_unified = true;
+        ctx = llama_init_from_model(model, params);
     }
-    struct llama_context_params params = llama_context_default_params();
-    params.n_ctx = n_ctx;
-    params.n_batch = batch_cap;
-    params.n_ubatch = batch_cap;
-    params.n_seq_max = n_seq;
-    params.n_threads = n_threads;
-    params.n_threads_batch = n_threads;
-    params.kv_unified = true;
-    return llama_init_from_model(model, params);
+    lm_lifecycle_unlock();
+    return ctx;
 }
 
 void asteria_lm_ctx_free(struct llama_context * ctx) {
+    if (!ctx) return;
+    lm_lifecycle_lock();
     if (g_dyn.active) {
         g_dyn.p_free(ctx);
     } else {
         llama_free(ctx);
     }
+    lm_lifecycle_unlock();
 }
 
 void asteria_lm_clear(struct llama_context * ctx) {

@@ -40,6 +40,21 @@ pub struct ScorerOptions<'a> {
 
 /// 採点器を開く。戻り値は(採点器, 点の合わせ方, 説明)。
 pub fn open_scorer(opts: ScorerOptions<'_>) -> Result<(Box<dyn Scorer>, ScoreWeights, String)> {
+    open_scorer_inner(opts, true)
+}
+
+/// 採点器を開く。判定役(TinySwallow など)の読み込み完了は待たず、主モデルが読めた時点で返す。
+/// アイドル解放からの復帰で初回の待ち時間を抑えるために使う。
+pub fn open_scorer_nonblocking(
+    opts: ScorerOptions<'_>,
+) -> Result<(Box<dyn Scorer>, ScoreWeights, String)> {
+    open_scorer_inner(opts, false)
+}
+
+fn open_scorer_inner(
+    opts: ScorerOptions<'_>,
+    wait_judge: bool,
+) -> Result<(Box<dyn Scorer>, ScoreWeights, String)> {
     let tel: SharedTelemetry = Arc::new(Mutex::new(RuntimeTelemetry::default()));
     let dir = opts
         .bundle_dir
@@ -68,7 +83,9 @@ pub fn open_scorer(opts: ScorerOptions<'_>) -> Result<(Box<dyn Scorer>, ScoreWei
             Arc::clone(&tel),
         )
         .context("MultiModelScorer 初期化失敗")?;
-        scorer.wait_judge_ready();
+        if wait_judge {
+            scorer.wait_judge_ready();
+        }
         if let Some(d) = opts.dict {
             let validator: ReadingValidator =
                 Arc::new(move |r, t| asteria_lattice::matches_reading(&d, r, t));

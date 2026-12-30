@@ -16,11 +16,13 @@ use std::time::Duration;
 
 use asteria_dict::Dictionary;
 use asteria_engine::{
-    open_scorer, AiOutcome, ChooseError, ChooseRequest, ChooseResult, Engine, EngineHandle,
-    EngineStatus, KeyStroke, LearnSegment, ScorerOptions, SentenceCandidate, Source, DEFAULT_K,
+    idle_unload_duration, open_scorer, open_scorer_nonblocking, set_idle_unload_secs, AiOutcome,
+    ChooseError, ChooseRequest, ChooseResult, Engine, EngineHandle, EngineStatus, KeyStroke,
+    LearnSegment, ManagedScorer, ScorerOptions, SentenceCandidate, Source, DEFAULT_K,
+    DEFAULT_LOAD_RETRY_COOLDOWN,
 };
 use asteria_learn::ContextHistory;
-use asteria_lm::catalog::LmQuality;
+use asteria_lm::catalog::{LmQuality, ModelBundlePaths};
 use asteria_lm::ScoreWeights;
 
 pub const ABI_VERSION: u32 = 1;
@@ -113,18 +115,17 @@ fn cstring(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-/// 辞書・モデルを読み、エンジンを作る(専用のスレッドで呼ばれる)。
-#[allow(clippy::too_many_arguments)]
-pub fn load_engine(
+struct OpenedBase {
+    dict: Arc<Dictionary>,
+    user: Option<Arc<ContextHistory>>,
+    histories: Vec<Arc<ContextHistory>>,
+}
+
+fn open_dict_and_histories(
     dict_path: &Path,
-    model_dir: Option<&Path>,
-    runtime_dir: Option<&Path>,
-    tier: LmQuality,
-    gpu: bool,
-    integrated: bool,
     history_path: Option<&Path>,
     context_defaults: bool,
-) -> anyhow::Result<Engine> {
+) -> anyhow::Result<OpenedBase> {
     let dict = Arc::new(
         Dictionary::open(dict_path)
             .map_err(|e| anyhow::anyhow!("{} を辞書として読めない: {e}", dict_path.display()))?,
@@ -139,34 +140,18 @@ pub fn load_engine(
         h.load_bundled_defaults();
         histories.push(Arc::new(h));
     }
-    // GPU のない PC は、同梱の mitsume があれば採点器(LLM)を読まずに mitsume で選ぶ(docs/adr/0096)。
-    // CPU で LLM を回すより速く、開発用のセットでの正解も多い(973 → 1007/1127)。
-    let cpu_mitsume = if gpu {
-        None
-    } else {
-        model_dir.and_then(|dir| {
-            asteria_engine::mitsume::Mitsume::from_dirs(runtime_dir.unwrap_or(dir), dir)
-        })
-    };
-    let mut engine = match model_dir {
-        Some(_) if cpu_mitsume.is_some() => {
-            Engine::new(dict, None, ScoreWeights::default(), DEFAULT_K).with_mitsume(cpu_mitsume)
-        }
-        Some(dir) => {
-            let (scorer, weights, _desc) = open_scorer(ScorerOptions {
-                bundle_dir: Some(dir),
-                lm_file: None,
-                runtime_dir: runtime_dir.unwrap_or(dir),
-                tier,
-                gpu,
-                integrated,
-                dict: Some(Arc::clone(&dict)),
-                histories,
-            })?;
-            Engine::new(dict, Some(scorer), weights, DEFAULT_K)
-        }
-        None => Engine::new(dict, None, ScoreWeights::default(), DEFAULT_K),
-    };
+    Ok(OpenedBase {
+        dict,
+        user,
+        histories,
+    })
+}
+
+fn attach_user_and_english(
+    mut engine: Engine,
+    user: Option<Arc<ContextHistory>>,
+    model_dir: Option<&Path>,
+) -> Engine {
     if let Some(u) = user {
         engine = engine.with_user_history(u);
     }
@@ -179,7 +164,154 @@ pub fn load_engine(
     if let Some(text) = read("mitsume/english.dat") {
         engine = engine.with_english_counts(&text);
     }
-    Ok(engine)
+    engine
+}
+
+/// 辞書・モデルを読み、エンジンを作る(専用のスレッドで呼ばれる)。
+#[allow(clippy::too_many_arguments)]
+pub fn load_engine(
+    dict_path: &Path,
+    model_dir: Option<&Path>,
+    runtime_dir: Option<&Path>,
+    tier: LmQuality,
+    gpu: bool,
+    integrated: bool,
+    history_path: Option<&Path>,
+    context_defaults: bool,
+) -> anyhow::Result<Engine> {
+    let base = open_dict_and_histories(dict_path, history_path, context_defaults)?;
+    // GPU のない PC は、同梱の mitsume があれば採点器(LLM)を読まずに mitsume で選ぶ(docs/adr/0096)。
+    // CPU で LLM を回すより速く、開発用のセットでの正解も多い(973 → 1007/1127)。
+    let cpu_mitsume = if gpu {
+        None
+    } else {
+        model_dir.and_then(|dir| {
+            asteria_engine::mitsume::Mitsume::from_dirs(runtime_dir.unwrap_or(dir), dir)
+        })
+    };
+    let engine = match model_dir {
+        Some(_) if cpu_mitsume.is_some() => {
+            Engine::new(base.dict, None, ScoreWeights::default(), DEFAULT_K)
+                .with_mitsume(cpu_mitsume)
+        }
+        Some(dir) => {
+            let (scorer, weights, _desc) = open_scorer(ScorerOptions {
+                bundle_dir: Some(dir),
+                lm_file: None,
+                runtime_dir: runtime_dir.unwrap_or(dir),
+                tier,
+                gpu,
+                integrated,
+                dict: Some(Arc::clone(&base.dict)),
+                histories: base.histories,
+            })?;
+            Engine::new(base.dict, Some(scorer), weights, DEFAULT_K)
+        }
+        None => Engine::new(base.dict, None, ScoreWeights::default(), DEFAULT_K),
+    };
+    Ok(attach_user_and_english(engine, base.user, model_dir))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_managed_engine(
+    dict_path: &Path,
+    model_dir: Option<&Path>,
+    runtime_dir: Option<&Path>,
+    tier: LmQuality,
+    gpu: bool,
+    integrated: bool,
+    history_path: Option<&Path>,
+    context_defaults: bool,
+) -> anyhow::Result<(Engine, Option<ManagedScorer>)> {
+    let Some(dir) = model_dir.filter(|_| gpu) else {
+        return load_engine(
+            dict_path,
+            model_dir,
+            runtime_dir,
+            tier,
+            gpu,
+            integrated,
+            history_path,
+            context_defaults,
+        )
+        .map(|e| (e, None));
+    };
+
+    let rt_dir = runtime_dir.unwrap_or(dir);
+    let backend = asteria_lm::init_runtime(Some(rt_dir), true, integrated);
+    if !backend.has_gpu {
+        return load_engine(
+            dict_path,
+            model_dir,
+            runtime_dir,
+            tier,
+            gpu,
+            integrated,
+            history_path,
+            context_defaults,
+        )
+        .map(|e| (e, None));
+    }
+
+    let bundle = ModelBundlePaths::discover(dir, None, tier);
+    let primary_path = if tier <= LmQuality::Low {
+        bundle.zenz_small.clone().or_else(|| bundle.genmai.clone())
+    } else {
+        bundle.genmai.clone().or_else(|| bundle.zenz_small.clone())
+    }
+    .or_else(|| bundle.native_generator.clone())
+    .ok_or_else(|| anyhow::anyhow!("利用可能な GGUF モデルがありません"))?;
+
+    let judge_path = if tier >= LmQuality::High {
+        bundle.judge.as_ref().or(bundle.tinyswallow.as_ref())
+    } else if tier >= LmQuality::Standard {
+        bundle.tinyswallow.as_ref()
+    } else {
+        None
+    }
+    .filter(|p| p.as_path() != primary_path.as_path())
+    .cloned();
+
+    let mut prewarm_files = vec![primary_path];
+    if let Some(j) = judge_path {
+        prewarm_files.push(j);
+    }
+
+    let base = open_dict_and_histories(dict_path, history_path, context_defaults)?;
+    let dict = base.dict;
+    let histories = base.histories;
+    let engine = attach_user_and_english(
+        Engine::new(Arc::clone(&dict), None, ScoreWeights::default(), DEFAULT_K),
+        base.user,
+        model_dir,
+    );
+
+    let dir_owned = dir.to_path_buf();
+    let rt_owned = rt_dir.to_path_buf();
+    let managed = ManagedScorer {
+        loader: Box::new(move |wait_judge| {
+            let opts = ScorerOptions {
+                bundle_dir: Some(&dir_owned),
+                lm_file: None,
+                runtime_dir: &rt_owned,
+                tier,
+                gpu: true,
+                integrated,
+                dict: Some(Arc::clone(&dict)),
+                histories: histories.clone(),
+            };
+            let (scorer, weights, _desc) = if wait_judge {
+                open_scorer(opts)?
+            } else {
+                open_scorer_nonblocking(opts)?
+            };
+            Ok((scorer, weights))
+        }),
+        idle_unload: idle_unload_duration(),
+        retry_cooldown: DEFAULT_LOAD_RETRY_COOLDOWN,
+        prewarm_files,
+    };
+    Ok((engine, Some(managed)))
 }
 
 fn to_result(r: ChooseResult) -> AsteriaEngineResult {
@@ -246,8 +378,8 @@ pub unsafe extern "C" fn asteria_engine_open(
             return std::ptr::null_mut();
         };
         let defaults = context_defaults != 0;
-        let handle = EngineHandle::spawn(move || {
-            load_engine(
+        let handle = EngineHandle::spawn_managed(move || {
+            load_managed_engine(
                 &dict,
                 model.as_deref(),
                 runtime.as_deref(),
@@ -541,6 +673,27 @@ pub extern "C" fn asteria_engine_set_effort(_engine: *mut AsteriaEngine, level: 
     let _ = catch_unwind(|| {
         asteria_engine::effort::set(u8::try_from(level.max(0)).unwrap_or(u8::MAX));
     });
+}
+
+/// 入力がないときに GPU のモデルを外すまでの秒数を変える(0 以下 = 外さない[既定])。
+/// `engine` が NULL でもプロセス全体の既定値を更新する(`open` の前に呼ぶと起動時の読み込みも省く)。
+///
+/// # Safety
+/// `engine` は NULL か `asteria_engine_open` が返した生きているもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_set_idle_unload(
+    engine: *mut AsteriaEngine,
+    seconds: c_int,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let secs = u64::try_from(seconds.max(0)).unwrap_or(0);
+        set_idle_unload_secs(secs);
+        if !engine.is_null() {
+            let dur = idle_unload_duration();
+            // SAFETY: NULL でない engine は open が返した生きているもの(関数の約束)。
+            let _ = unsafe { &(*engine).handle }.set_idle_unload(dur);
+        }
+    }));
 }
 
 /// # Safety
