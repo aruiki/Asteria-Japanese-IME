@@ -68298,10 +68298,10 @@ index d8dbb0b66..358193c14 100644
      srcs = ["tip_display_attributes.cc"],
 diff --git a/src/win32/tip/asteria_mistake_text.cc b/src/win32/tip/asteria_mistake_text.cc
 new file mode 100644
-index 000000000..463df73c2
+index 000000000..6029f9630
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.cc
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,106 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
 +
@@ -68383,15 +68383,37 @@ index 000000000..463df73c2
 +  return rect;
 +}
 +
++RECT AsteriaLowestLine(const RECT& first, const RECT& last,
++                       const std::vector<RECT>& others, const RECT& document,
++                       bool vertical) {
++  const bool has_document =
++      document.left < document.right && document.top < document.bottom;
++  RECT lowest = last;
++  for (const RECT& other : others) {
++    // キャレットは、幅のない四角で返ることがある。
++    if (other.right < other.left || other.bottom <= other.top) continue;
++    if (vertical) {
++      if (other.right > first.right) continue;
++      if (has_document && other.right <= document.left) continue;
++      if (other.left < lowest.left) lowest = other;
++    } else {
++      if (other.top < first.top) continue;
++      if (has_document && other.top >= document.bottom) continue;
++      if (other.bottom > lowest.bottom) lowest = other;
++    }
++  }
++  return lowest;
++}
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
 diff --git a/src/win32/tip/asteria_mistake_text.h b/src/win32/tip/asteria_mistake_text.h
 new file mode 100644
-index 000000000..8104f1e8e
+index 000000000..151c77863
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,71 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 間違いの知らせ(#394、docs/adr/0103)の位置を、アプリに渡す単位へ直す。
 +//
@@ -68451,6 +68473,13 @@ index 000000000..8104f1e8e
 +RECT AsteriaCoverLines(const RECT& first, const RECT& last,
 +                       const RECT& document, bool vertical);
 +
++// Word は、折り返した文でも、最後の文字の場所を 1 行目のまま答えることがある(#452)。ほかの聞き方で得た場所 others のうち、
++// いちばん下の行(縦書きでは、いちばん左の行)のものを返す。使えるものがなければ last のまま。空の四角、打ち始めより上の
++// もの、入力欄の外のものは使わない。
++RECT AsteriaLowestLine(const RECT& first, const RECT& last,
++                       const std::vector<RECT>& others, const RECT& document,
++                       bool vertical);
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
@@ -68458,10 +68487,10 @@ index 000000000..8104f1e8e
 +#endif  // MOZC_WIN32_TIP_ASTERIA_MISTAKE_TEXT_H_
 diff --git a/src/win32/tip/asteria_mistake_text_test.cc b/src/win32/tip/asteria_mistake_text_test.cc
 new file mode 100644
-index 000000000..6b04241cf
+index 000000000..f7148ad42
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text_test.cc
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,168 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
 +
@@ -68469,6 +68498,7 @@ index 000000000..6b04241cf
 +
 +#include <array>
 +#include <cstdint>
++#include <tuple>
 +#include <utility>
 +#include <vector>
 +
@@ -68590,6 +68620,39 @@ index 000000000..6b04241cf
 +  // 縦書きでは、行は左へ増える。
 +  EXPECT_EQ(cover(first, {440, 40, 460, 60}, document, true),
 +            (Rect{440, 100, 520, 120}));
++}
++
++// Asteria: 最後の文字の場所が 1 行目のままでも、ほかの聞き方で分かった下の行を使う(#452、Word)。
++TEST(AsteriaMistakeTextTest, LowestLine) {
++  using Rect = std::tuple<LONG, LONG, LONG, LONG>;
++  const RECT document = {0, 0, 800, 600};
++  const auto lowest = [](const RECT& first, const RECT& last,
++                         const std::vector<RECT>& others, const RECT& document,
++                         bool vertical) {
++    const RECT r = AsteriaLowestLine(first, last, others, document, vertical);
++    return Rect{r.left, r.top, r.right, r.bottom};
++  };
++  const RECT first = {500, 100, 520, 120};
++  const Rect same = {500, 100, 520, 120};
++  // ほかに分かったことがなければ、変えない。
++  EXPECT_EQ(lowest(first, first, {}, document, false), same);
++  // 文全体を囲む四角と、幅のないキャレットのうち、下のほう。
++  EXPECT_EQ(lowest(first, first,
++                   {{40, 100, 780, 148}, {60, 148, 60, 168}}, document, false),
++            (Rect{60, 148, 60, 168}));
++  // 空の四角、打ち始めより上のもの、入力欄の下のものは使わない。
++  EXPECT_EQ(lowest(first, first,
++                   {{0, 0, 0, 0}, {40, 20, 60, 140}, {40, 600, 60, 620}},
++                   document, false),
++            same);
++  // 最後の文字の場所のほうが下なら、そのまま。
++  EXPECT_EQ(lowest(first, {40, 148, 60, 168}, {{40, 124, 60, 144}}, document,
++                   false),
++            (Rect{40, 148, 60, 168}));
++  // 縦書きでは、左の行。
++  EXPECT_EQ(lowest(first, first, {{440, 40, 460, 40}, {440, 40, 460, 60}},
++                   document, true),
++            (Rect{440, 40, 460, 60}));
 +}
 +
 +}  // namespace
@@ -68815,10 +68878,10 @@ index 000000000..146b80923
 +}  // namespace win32
 +}  // namespace mozc
 diff --git a/src/win32/tip/tip_display_attributes.cc b/src/win32/tip/tip_display_attributes.cc
-index 309f4cf35..63b23d8db 100644
+index 309f4cf35..e0f98d40d 100644
 --- a/src/win32/tip/tip_display_attributes.cc
 +++ b/src/win32/tip/tip_display_attributes.cc
-@@ -64,6 +64,43 @@ constexpr TF_DISPLAYATTRIBUTE kConvertedAttribute = {
+@@ -64,6 +64,76 @@ constexpr TF_DISPLAYATTRIBUTE kConvertedAttribute = {
      TF_ATTR_TARGET_CONVERTED  // attribute info
  };
  
@@ -68859,10 +68922,43 @@ index 309f4cf35..63b23d8db 100644
 +constexpr TF_DISPLAYATTRIBUTE kFixedConvertedAttribute =
 +    DottedAttribute(kFixedColor, TF_ATTR_TARGET_CONVERTED);
 +
++// Asteria: 文節が 2 つ以上ある文で、いま選んでいる文節の目印(docs/adr/0118)。背景の色を決めるときは、文字の色も
++// 決める。暗い画面のアプリの白い文字が、明るい背景の上で読めなくならないようにするため。
++constexpr COLORREF kFocusLineColor = RGB(47, 123, 255);
++constexpr COLORREF kFocusBackColor = RGB(207, 227, 255);
++constexpr COLORREF kFocusTextColor = RGB(0, 0, 0);
++
++constexpr TF_DISPLAYATTRIBUTE FocusAttribute(TF_DA_LINESTYLE style,
++                                             COLORREF line_color) {
++  return {
++      {TF_CT_COLORREF, {static_cast<int>(kFocusTextColor)}},  // text color
++      {TF_CT_COLORREF, {static_cast<int>(kFocusBackColor)}},  // background
++      style,                                             // underline style
++      TRUE,                                              // underline boldness
++      {TF_CT_COLORREF, {static_cast<int>(line_color)}},  // underline color
++      TF_ATTR_TARGET_CONVERTED                           // attribute info
++  };
++}
++
++constexpr std::wstring_view kFocusDescription =
++    L"TextService Display Attribute Focus";
++constexpr TF_DISPLAYATTRIBUTE kFocusAttribute =
++    FocusAttribute(TF_LS_SOLID, kFocusLineColor);
++
++constexpr std::wstring_view kMistakeFocusDescription =
++    L"TextService Display Attribute Mistake Focus";
++constexpr TF_DISPLAYATTRIBUTE kMistakeFocusAttribute =
++    FocusAttribute(TF_LS_DOT, kMistakeColor);
++
++constexpr std::wstring_view kFixedFocusDescription =
++    L"TextService Display Attribute Fixed Focus";
++constexpr TF_DISPLAYATTRIBUTE kFixedFocusAttribute =
++    FocusAttribute(TF_LS_DOT, kFixedColor);
++
  #ifdef GOOGLE_JAPANESE_INPUT_BUILD
  
  // {DDF5CDBA-C3FF-4BAF-B817-CC9210FAD27E}
-@@ -80,6 +117,34 @@ constexpr GUID kDisplayAttributeConverted = {
+@@ -80,6 +150,55 @@ constexpr GUID kDisplayAttributeConverted = {
      0x4d29,
      {0xbd, 0x2f, 0xe4, 0x13, 0xa9, 0x44, 0xb7, 0xe4}};
  
@@ -68894,10 +68990,31 @@ index 309f4cf35..63b23d8db 100644
 +    0x45f2,
 +    {0xad, 0xfc, 0x18, 0x48, 0x45, 0x69, 0x18, 0x64}};
 +
++// {99CD3925-C73A-492B-87B8-753410EA5C52}
++constexpr GUID kDisplayAttributeFocus = {
++    0x99cd3925,
++    0xc73a,
++    0x492b,
++    {0x87, 0xb8, 0x75, 0x34, 0x10, 0xea, 0x5c, 0x52}};
++
++// {075E8E14-6962-424B-91A6-63C005BB74A2}
++constexpr GUID kDisplayAttributeMistakeFocus = {
++    0x075e8e14,
++    0x6962,
++    0x424b,
++    {0x91, 0xa6, 0x63, 0xc0, 0x05, 0xbb, 0x74, 0xa2}};
++
++// {103F94A9-03CE-4E56-9EA3-60214DB5279E}
++constexpr GUID kDisplayAttributeFixedFocus = {
++    0x103f94a9,
++    0x03ce,
++    0x4e56,
++    {0x9e, 0xa3, 0x60, 0x21, 0x4d, 0xb5, 0x27, 0x9e}};
++
  #else  // GOOGLE_JAPANESE_INPUT_BUILD
  
  // {84CA1E7E-3020-4D1C-8968-DDA372D1E067}
-@@ -96,6 +161,34 @@ constexpr GUID kDisplayAttributeConverted = {
+@@ -96,6 +215,55 @@ constexpr GUID kDisplayAttributeConverted = {
      0x4365,
      {0xa5, 0xdc, 0x71, 0xf6, 0x7e, 0x79, 0x74, 0x37}};
  
@@ -68929,10 +69046,31 @@ index 309f4cf35..63b23d8db 100644
 +    0x4b06,
 +    {0x9e, 0xa7, 0x4f, 0xbf, 0x29, 0x22, 0xb0, 0xa3}};
 +
++// {0B0A1E90-3AED-439A-9D41-FA8E9131519C}
++constexpr GUID kDisplayAttributeFocus = {
++    0x0b0a1e90,
++    0x3aed,
++    0x439a,
++    {0x9d, 0x41, 0xfa, 0x8e, 0x91, 0x31, 0x51, 0x9c}};
++
++// {AA5A2E3E-7027-4E9D-AA68-A696FB7DAF25}
++constexpr GUID kDisplayAttributeMistakeFocus = {
++    0xaa5a2e3e,
++    0x7027,
++    0x4e9d,
++    {0xaa, 0x68, 0xa6, 0x96, 0xfb, 0x7d, 0xaf, 0x25}};
++
++// {3FA1F638-3CC2-44F5-8CE9-7DBFB1F5E0FB}
++constexpr GUID kDisplayAttributeFixedFocus = {
++    0x3fa1f638,
++    0x3cc2,
++    0x44f5,
++    {0x8c, 0xe9, 0x7d, 0xbf, 0xb1, 0xf5, 0xe0, 0xfb}};
++
  #endif  // !GOOGLE_JAPANESE_INPUT_BUILD
  
  }  // namespace
-@@ -152,6 +245,40 @@ const GUID& TipDisplayAttributeConverted::guid() {
+@@ -152,6 +320,64 @@ const GUID& TipDisplayAttributeConverted::guid() {
    return kDisplayAttributeConverted;
  }
  
@@ -68970,14 +69108,38 @@ index 309f4cf35..63b23d8db 100644
 +  return kDisplayAttributeFixedConverted;
 +}
 +
++TipDisplayAttributeFocus::TipDisplayAttributeFocus()
++    : TipDisplayAttribute(kDisplayAttributeFocus, kFocusAttribute,
++                          kFocusDescription) {}
++
++const GUID& TipDisplayAttributeFocus::guid() {
++  return kDisplayAttributeFocus;
++}
++
++TipDisplayAttributeMistakeFocus::TipDisplayAttributeMistakeFocus()
++    : TipDisplayAttribute(kDisplayAttributeMistakeFocus, kMistakeFocusAttribute,
++                          kMistakeFocusDescription) {}
++
++const GUID& TipDisplayAttributeMistakeFocus::guid() {
++  return kDisplayAttributeMistakeFocus;
++}
++
++TipDisplayAttributeFixedFocus::TipDisplayAttributeFixedFocus()
++    : TipDisplayAttribute(kDisplayAttributeFixedFocus, kFixedFocusAttribute,
++                          kFixedFocusDescription) {}
++
++const GUID& TipDisplayAttributeFixedFocus::guid() {
++  return kDisplayAttributeFixedFocus;
++}
++
  }  // namespace tsf
  }  // namespace win32
  }  // namespace mozc
 diff --git a/src/win32/tip/tip_display_attributes.h b/src/win32/tip/tip_display_attributes.h
-index 15b61ffd2..cbf4004e8 100644
+index 15b61ffd2..81b147738 100644
 --- a/src/win32/tip/tip_display_attributes.h
 +++ b/src/win32/tip/tip_display_attributes.h
-@@ -82,6 +82,38 @@ class TipDisplayAttributeConverted : public TipDisplayAttribute {
+@@ -82,6 +82,61 @@ class TipDisplayAttributeConverted : public TipDisplayAttribute {
    static const GUID& guid();
  };
  
@@ -69013,14 +69175,37 @@ index 15b61ffd2..cbf4004e8 100644
 +  static const GUID& guid();
 +};
 +
++// Asteria: 文節が 2 つ以上ある文で、いま選んでいる文節(docs/adr/0118)。青い線と薄い青の背景で、文のどこかをひと目で
++// 分かるようにする。間違いとして知らせるところと自動で直したところは、背景だけを同じにして、線はそれぞれの点線のまま。
++class TipDisplayAttributeFocus : public TipDisplayAttribute {
++ public:
++  TipDisplayAttributeFocus();
++
++  static const GUID& guid();
++};
++
++class TipDisplayAttributeMistakeFocus : public TipDisplayAttribute {
++ public:
++  TipDisplayAttributeMistakeFocus();
++
++  static const GUID& guid();
++};
++
++class TipDisplayAttributeFixedFocus : public TipDisplayAttribute {
++ public:
++  TipDisplayAttributeFixedFocus();
++
++  static const GUID& guid();
++};
++
  }  // namespace tsf
  }  // namespace win32
  }  // namespace mozc
 diff --git a/src/win32/tip/tip_display_attributes_test.cc b/src/win32/tip/tip_display_attributes_test.cc
-index 6afe5158e..a383661a7 100644
+index 6afe5158e..2871ed6aa 100644
 --- a/src/win32/tip/tip_display_attributes_test.cc
 +++ b/src/win32/tip/tip_display_attributes_test.cc
-@@ -130,6 +130,37 @@ TEST(TipDisplayAttributesTest, SetAttributeInfo) {
+@@ -130,6 +130,61 @@ TEST(TipDisplayAttributesTest, SetAttributeInfo) {
    EXPECT_EQ(info.lsStyle, kTestAttribute.lsStyle);
  }
  
@@ -69053,6 +69238,30 @@ index 6afe5158e..a383661a7 100644
 +  check(mistake_converted, converted, RGB(232, 17, 35));
 +  TipDisplayAttributeFixedConverted fixed_converted;
 +  check(fixed_converted, converted, RGB(224, 102, 0));
++}
++
++// Asteria: 選んでいる文節の目印(docs/adr/0118)。背景を付けるときは、暗い画面の白い文字が読めなくならないように、文字の色も
++// 決める。間違いの知らせと重なったときは、線を赤と橙の点線のままにする。
++TEST(TipDisplayAttributesTest, FocusHasBackgroundAndReadableText) {
++  const auto check = [](TipDisplayAttribute& focus, TF_DA_LINESTYLE style,
++                        COLORREF color) {
++    TF_DISPLAYATTRIBUTE info;
++    EXPECT_EQ(focus.GetAttributeInfo(&info), S_OK);
++    EXPECT_EQ(info.lsStyle, style);
++    EXPECT_EQ(info.crLine.type, TF_CT_COLORREF);
++    EXPECT_EQ(info.crLine.cr, color);
++    EXPECT_EQ(info.crBk.type, TF_CT_COLORREF);
++    EXPECT_EQ(info.crBk.cr, RGB(207, 227, 255));
++    EXPECT_EQ(info.crText.type, TF_CT_COLORREF);
++    EXPECT_EQ(info.crText.cr, RGB(0, 0, 0));
++    EXPECT_EQ(info.bAttr, TF_ATTR_TARGET_CONVERTED);
++  };
++  TipDisplayAttributeFocus focus;
++  check(focus, TF_LS_SOLID, RGB(47, 123, 255));
++  TipDisplayAttributeMistakeFocus mistake;
++  check(mistake, TF_LS_DOT, RGB(232, 17, 35));
++  TipDisplayAttributeFixedFocus fixed;
++  check(fixed, TF_LS_DOT, RGB(224, 102, 0));
 +}
 +
  }  // namespace
@@ -69443,7 +69652,7 @@ index 640c76986..0d867f77b 100644
    static bool CancelCompositionAsync(TipTextService* text_service,
                                       ITfContext* context);
 diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
-index 4c0548761..52abd9a76 100644
+index 4c0548761..d89001d29 100644
 --- a/src/win32/tip/tip_edit_session_impl.cc
 +++ b/src/win32/tip/tip_edit_session_impl.cc
 @@ -49,6 +49,7 @@
@@ -69454,7 +69663,28 @@ index 4c0548761..52abd9a76 100644
  #include "win32/tip/tip_composition_util.h"
  #include "win32/tip/tip_edit_session.h"
  #include "win32/tip/tip_input_mode_manager.h"
-@@ -338,12 +339,47 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
+@@ -304,6 +305,10 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
+     return result;
+   }
+ 
++  // Asteria: 文節が 2 つ以上あるときは、いま選んでいる文節がどこかを、色でも見せる(docs/adr/0118)。1 つだけなら
++  // 探すところがないので、これまでの線のままにする。
++  const bool marks_focus = preedit.segment_size() > 1;
++
+   // Set each segment's display attribute
+   int start = 0;
+   int end = 0;
+@@ -315,7 +320,8 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
+     if (annotation == Preedit::Segment::UNDERLINE) {
+       attribute = text_service->input_attribute();
+     } else if (annotation == Preedit::Segment::HIGHLIGHT) {
+-      attribute = text_service->converted_attribute();
++      attribute = marks_focus ? text_service->focus_attribute()
++                              : text_service->converted_attribute();
+     } else {  // mozc::commands::Preedit::Segment::NONE or unknown value
+       continue;
+     }
+@@ -338,12 +344,51 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
      if (FAILED(result)) {
        return result;
      }
@@ -69495,10 +69725,14 @@ index 4c0548761..52abd9a76 100644
 +          var.lVal = attribute;
 +          break;
 +        case AsteriaMark::kMistake:
-+          var.lVal = text_service->mistake_attribute(converted);
++          var.lVal = converted && marks_focus
++                         ? text_service->mistake_focus_attribute()
++                         : text_service->mistake_attribute(converted);
 +          break;
 +        case AsteriaMark::kFixed:
-+          var.lVal = text_service->fixed_attribute(converted);
++          var.lVal = converted && marks_focus
++                         ? text_service->fixed_focus_attribute()
++                         : text_service->fixed_attribute(converted);
 +          break;
 +      }
 +      result = display_attribute->SetValue(write_cookie, run_range.get(),
@@ -69508,7 +69742,7 @@ index 4c0548761..52abd9a76 100644
      if (segment.has_key()) {
        const std::wstring& reading_string =
            StringUtil::KeyToReading(segment.key());
-@@ -504,6 +540,11 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
+@@ -504,6 +549,11 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
      std::vector<InputScope> input_scopes;
      result = TipRangeUtil::GetInputScopes(selection_range.get(), write_cookie,
                                            &input_scopes);
@@ -69521,7 +69755,7 @@ index 4c0548761..52abd9a76 100644
          text_service->GetThreadContext()->GetInputModeManager();
      const auto actions = input_mode_manager->OnChangeInputScope(input_scopes);
 diff --git a/src/win32/tip/tip_enum_display_attributes.cc b/src/win32/tip/tip_enum_display_attributes.cc
-index 3df03f394..63adbf3fe 100644
+index 3df03f394..f24cef2de 100644
 --- a/src/win32/tip/tip_enum_display_attributes.cc
 +++ b/src/win32/tip/tip_enum_display_attributes.cc
 @@ -34,6 +34,7 @@
@@ -69532,7 +69766,7 @@ index 3df03f394..63adbf3fe 100644
  #include <utility>
  
  #include "absl/base/nullability.h"
-@@ -74,6 +75,18 @@ STDMETHODIMP TipEnumDisplayAttributes::Next(
+@@ -74,6 +75,26 @@ STDMETHODIMP TipEnumDisplayAttributes::Next(
      } else if (index_ == 1) {
        attribute_array[items] =
            MakeComPtr<TipDisplayAttributeConverted>().detach();
@@ -69548,10 +69782,18 @@ index 3df03f394..63adbf3fe 100644
 +    } else if (index_ == 5) {
 +      attribute_array[items] =
 +          MakeComPtr<TipDisplayAttributeFixedConverted>().detach();
++    } else if (index_ == 6) {
++      attribute_array[items] = MakeComPtr<TipDisplayAttributeFocus>().detach();
++    } else if (index_ == 7) {
++      attribute_array[items] =
++          MakeComPtr<TipDisplayAttributeMistakeFocus>().detach();
++    } else if (index_ == 8) {
++      attribute_array[items] =
++          MakeComPtr<TipDisplayAttributeFixedFocus>().detach();
      } else {
        break;
      }
-@@ -94,12 +107,11 @@ STDMETHODIMP TipEnumDisplayAttributes::Reset() {
+@@ -94,12 +115,11 @@ STDMETHODIMP TipEnumDisplayAttributes::Reset() {
  // Implements the IEnumTfDisplayAttributeInfo::Skip() function.
  // This function skips |count| items in this enumeration list.
  STDMETHODIMP TipEnumDisplayAttributes::Skip(ULONG count) {
@@ -69562,7 +69804,7 @@ index 3df03f394..63adbf3fe 100644
 -  }
 -  return S_OK;
 +  // Asteria: 残りの数だけ進める。足りなければ、そこで終わったことを伝える。
-+  constexpr ULONG kCount = 6;
++  constexpr ULONG kCount = 9;
 +  const ULONG rest = kCount - static_cast<ULONG>(index_);
 +  index_ += static_cast<LONG>(std::min(count, rest));
 +  return count <= rest ? S_OK : S_FALSE;
@@ -69570,7 +69812,7 @@ index 3df03f394..63adbf3fe 100644
  
  }  // namespace tsf
 diff --git a/src/win32/tip/tip_enum_display_attributes_test.cc b/src/win32/tip/tip_enum_display_attributes_test.cc
-index e8579c9c4..a9f44509b 100644
+index e8579c9c4..3444af4e6 100644
 --- a/src/win32/tip/tip_enum_display_attributes_test.cc
 +++ b/src/win32/tip/tip_enum_display_attributes_test.cc
 @@ -32,6 +32,7 @@
@@ -69586,14 +69828,14 @@ index e8579c9c4..a9f44509b 100644
    TipEnumDisplayAttributes enum_display_attribute;
  
 -  ITfDisplayAttributeInfo* infolist[4] = {};
-+  ITfDisplayAttributeInfo* infolist[8] = {};
++  ITfDisplayAttributeInfo* infolist[12] = {};
  
    ULONG fetched = 0;
    const HRESULT result =
        enum_display_attribute.Next(std::size(infolist), infolist, &fetched);
    EXPECT_EQ(result, S_FALSE);
 -  EXPECT_EQ(fetched, 2);
-+  EXPECT_EQ(fetched, 6);
++  EXPECT_EQ(fetched, 9);
  
 -  EXPECT_NE(infolist[0], nullptr);
 -  EXPECT_NE(infolist[1], nullptr);
@@ -69619,11 +69861,11 @@ index e8579c9c4..a9f44509b 100644
 +      ++count;
 +    }
 +  };
-+  EXPECT_EQ(enum_display_attribute.Skip(5), S_OK);
++  EXPECT_EQ(enum_display_attribute.Skip(8), S_OK);
 +  EXPECT_EQ(rest(), 1);
 +  EXPECT_EQ(enum_display_attribute.Skip(1), S_FALSE);
 +  EXPECT_EQ(enum_display_attribute.Reset(), S_OK);
-+  EXPECT_EQ(enum_display_attribute.Skip(6), S_OK);
++  EXPECT_EQ(enum_display_attribute.Skip(9), S_OK);
 +  EXPECT_EQ(rest(), 0);
 +  EXPECT_EQ(enum_display_attribute.Reset(), S_OK);
 +  EXPECT_EQ(enum_display_attribute.Skip(100), S_FALSE);
@@ -69953,7 +70195,7 @@ index 7f4581b20..4d0734f1f 100644
  }  // namespace win32
  }  // namespace mozc
 diff --git a/src/win32/tip/tip_private_context.h b/src/win32/tip/tip_private_context.h
-index 13f3b8d69..830505e10 100644
+index 13f3b8d69..51347526c 100644
 --- a/src/win32/tip/tip_private_context.h
 +++ b/src/win32/tip/tip_private_context.h
 @@ -33,6 +33,7 @@
@@ -69964,7 +70206,7 @@ index 13f3b8d69..830505e10 100644
  
  #include "client/client_interface.h"
  #include "protocol/commands.pb.h"
-@@ -68,6 +69,26 @@ class TipPrivateContext {
+@@ -68,6 +69,27 @@ class TipPrivateContext {
    VirtualKey* mutable_last_down_key();
    const InputBehavior& input_behavior() const;
    InputBehavior* mutable_input_behavior();
@@ -69986,6 +70228,7 @@ index 13f3b8d69..830505e10 100644
 +  struct AsteriaLines {
 +    LONG extra = 0;    // 1 行目のほかに避ける高さ(縦書きでは幅)
 +    std::string text;  // 古い入力欄で、場所をたずねたときの文
++    std::string word_text;  // Word で、並べ終えた後に聞き直すよう頼んだ文
 +  };
 +  AsteriaLines* mutable_asteria_lines();
  
@@ -70969,7 +71212,7 @@ index a03c33fa2..c44b3358e 100644
    // A variant of TipSurroundingText::Get. One difference is that this method
    // moves the anchor position of the selection at the end of the range.
 diff --git a/src/win32/tip/tip_text_service.cc b/src/win32/tip/tip_text_service.cc
-index beaef1a55..db994783f 100644
+index beaef1a55..280b76862 100644
 --- a/src/win32/tip/tip_text_service.cc
 +++ b/src/win32/tip/tip_text_service.cc
 @@ -31,6 +31,7 @@
@@ -71009,7 +71252,7 @@ index beaef1a55..db994783f 100644
  #include "win32/tip/tip_ui_handler.h"
  
  namespace mozc {
-@@ -111,6 +117,12 @@ volatile bool g_module_unloaded = false;
+@@ -111,6 +117,14 @@ volatile bool g_module_unloaded = false;
  volatile DWORD g_tls_index = TLS_OUT_OF_INDEXES;
  
  constexpr UINT kUpdateUIMessage = WM_USER;
@@ -71019,10 +71262,12 @@ index beaef1a55..db994783f 100644
 +constexpr int kKotoriPassKeyTurns = 4;
 +// Kotori: 入力中の候補を取り直すタイマー(タスクのウィンドウ。docs/adr/0039)。
 +constexpr UINT_PTR kKotoriRefreshTimerId = 0x4b4f;
++// Asteria: 候補の窓の場所を、後で決め直すタイマー(#452)。
++constexpr UINT_PTR kAsteriaUpdateUITimerId = 0x4b50;
  
  #ifdef GOOGLE_JAPANESE_INPUT_BUILD
  
-@@ -417,6 +429,10 @@ class TipTextServiceImpl
+@@ -417,6 +431,13 @@ class TipTextServiceImpl
          keyboard_inputmode_conversion_cookie_(TF_INVALID_COOKIE),
          input_attribute_(TF_INVALID_GUIDATOM),
          converted_attribute_(TF_INVALID_GUIDATOM),
@@ -71030,10 +71275,13 @@ index beaef1a55..db994783f 100644
 +        mistake_converted_attribute_(TF_INVALID_GUIDATOM),
 +        fixed_input_attribute_(TF_INVALID_GUIDATOM),
 +        fixed_converted_attribute_(TF_INVALID_GUIDATOM),
++        focus_attribute_(TF_INVALID_GUIDATOM),
++        mistake_focus_attribute_(TF_INVALID_GUIDATOM),
++        fixed_focus_attribute_(TF_INVALID_GUIDATOM),
          thread_context_(nullptr),
          task_window_handle_(nullptr),
          renderer_callback_window_handle_(nullptr) {}
-@@ -477,6 +493,7 @@ class TipTextServiceImpl
+@@ -477,6 +498,7 @@ class TipTextServiceImpl
      UninitRendererCallbackWindow();
  
      UninitTaskWindow();
@@ -71041,7 +71289,7 @@ index beaef1a55..db994783f 100644
  
      // Release the ITfCategoryMgr.
      category_.reset();
-@@ -613,6 +630,9 @@ class TipTextServiceImpl
+@@ -613,6 +635,9 @@ class TipTextServiceImpl
        LOG(WARNING) << "WriteActiveUsageInfo failed";
      }
  
@@ -71051,7 +71299,7 @@ index beaef1a55..db994783f 100644
      // Copy the initial mode.
      DWORD native_mode = 0;
      if (TipStatus::GetInputModeConversion(thread_mgr, client_id,
-@@ -669,6 +689,15 @@ class TipTextServiceImpl
+@@ -669,6 +694,21 @@ class TipTextServiceImpl
        *attribute = MakeComPtr<TipDisplayAttributeInput>().detach();
      } else if (::IsEqualGUID(guid, TipDisplayAttributeConverted::guid())) {
        *attribute = MakeComPtr<TipDisplayAttributeConverted>().detach();
@@ -71064,10 +71312,16 @@ index beaef1a55..db994783f 100644
 +      *attribute = MakeComPtr<TipDisplayAttributeFixedInput>().detach();
 +    } else if (::IsEqualGUID(guid, TipDisplayAttributeFixedConverted::guid())) {
 +      *attribute = MakeComPtr<TipDisplayAttributeFixedConverted>().detach();
++    } else if (::IsEqualGUID(guid, TipDisplayAttributeFocus::guid())) {
++      *attribute = MakeComPtr<TipDisplayAttributeFocus>().detach();
++    } else if (::IsEqualGUID(guid, TipDisplayAttributeMistakeFocus::guid())) {
++      *attribute = MakeComPtr<TipDisplayAttributeMistakeFocus>().detach();
++    } else if (::IsEqualGUID(guid, TipDisplayAttributeFixedFocus::guid())) {
++      *attribute = MakeComPtr<TipDisplayAttributeFixedFocus>().detach();
      } else {
        *attribute = nullptr;
        return E_INVALIDARG;
-@@ -714,6 +743,10 @@ class TipTextServiceImpl
+@@ -714,6 +754,10 @@ class TipTextServiceImpl
    STDMETHODIMP OnSetFocus(ITfDocumentMgr* focused,
                            ITfDocumentMgr* previous) override {
      GetThreadContext()->IncrementFocusRevision();
@@ -71078,7 +71332,7 @@ index beaef1a55..db994783f 100644
      OnDocumentMgrChanged(focused);
      return S_OK;
    }
-@@ -729,6 +762,8 @@ class TipTextServiceImpl
+@@ -729,6 +773,8 @@ class TipTextServiceImpl
    // ITfThreadFocusSink
    STDMETHODIMP OnSetThreadFocus() override {
      EnsureKanaLockUnlocked();
@@ -71087,7 +71341,7 @@ index beaef1a55..db994783f 100644
  
      // A temporary workaround for b/24793812.  When previous attempt to
      // establish conection failed, retry again as if this was the first attempt.
-@@ -804,6 +839,7 @@ class TipTextServiceImpl
+@@ -804,6 +850,7 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -71095,7 +71349,7 @@ index beaef1a55..db994783f 100644
      return TipKeyeventHandler::OnKeyDown(this, context, wparam, lparam, eaten);
    }
    STDMETHODIMP OnKeyUp(ITfContext* context, WPARAM wparam, LPARAM lparam,
-@@ -813,6 +849,7 @@ class TipTextServiceImpl
+@@ -813,6 +860,7 @@ class TipTextServiceImpl
        eaten = &dummy_eaten;
      }
      *eaten = FALSE;
@@ -71103,7 +71357,7 @@ index beaef1a55..db994783f 100644
      return TipKeyeventHandler::OnKeyUp(this, context, wparam, lparam, eaten);
    }
    STDMETHODIMP OnPreservedKey(ITfContext* context, REFGUID guid,
-@@ -827,6 +864,7 @@ class TipTextServiceImpl
+@@ -827,6 +875,7 @@ class TipTextServiceImpl
      if (it == preserved_key_map_.end()) {
        return result;
      }
@@ -71111,7 +71365,7 @@ index beaef1a55..db994783f 100644
      const UINT vk = it->second;
      const UINT alt_down = (::GetKeyState(VK_MENU) & 0x8000) != 0 ? 1 : 0;
      const UINT scan_code = ::MapVirtualKey(VK_F10, 0);
-@@ -892,8 +930,11 @@ class TipTextServiceImpl
+@@ -892,8 +941,11 @@ class TipTextServiceImpl
      }
  
      if (::IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
@@ -71123,7 +71377,7 @@ index beaef1a55..db994783f 100644
        TipEditSession::OnOpenCloseChangedAsync(this);
      }
      return S_OK;
-@@ -901,6 +942,7 @@ class TipTextServiceImpl
+@@ -901,6 +953,7 @@ class TipTextServiceImpl
  
    // TipLangBarCallback
    STDMETHODIMP OnMenuSelect(ItemId menu_id) override {
@@ -71131,7 +71385,7 @@ index beaef1a55..db994783f 100644
      switch (menu_id) {
        case TipLangBarCallback::kDirect:
        case TipLangBarCallback::kHiragana:
-@@ -924,6 +966,7 @@ class TipTextServiceImpl
+@@ -924,6 +977,7 @@ class TipTextServiceImpl
      }
    }
    STDMETHODIMP OnItemClick(const wchar_t* description) override {
@@ -71139,7 +71393,7 @@ index beaef1a55..db994783f 100644
      // Change input mode to be consistent with MSIME 2012 on Windows 8.
      const bool open =
          thread_context_->GetInputModeManager()->GetEffectiveOpenClose();
-@@ -945,6 +988,12 @@ class TipTextServiceImpl
+@@ -945,6 +999,19 @@ class TipTextServiceImpl
    TfGuidAtom converted_attribute() const override {
      return converted_attribute_;
    }
@@ -71149,13 +71403,27 @@ index beaef1a55..db994783f 100644
 +  TfGuidAtom fixed_attribute(bool converted) const override {
 +    return converted ? fixed_converted_attribute_ : fixed_input_attribute_;
 +  }
++  TfGuidAtom focus_attribute() const override { return focus_attribute_; }
++  TfGuidAtom mistake_focus_attribute() const override {
++    return mistake_focus_attribute_;
++  }
++  TfGuidAtom fixed_focus_attribute() const override {
++    return fixed_focus_attribute_;
++  }
    HWND renderer_callback_window_handle() const override {
      return renderer_callback_window_handle_;
    }
-@@ -973,6 +1022,75 @@ class TipTextServiceImpl
+@@ -973,6 +1040,82 @@ class TipTextServiceImpl
      PostMessageW(task_window_handle_, kUpdateUIMessage, 0, 0);
    }
  
++  void AsteriaScheduleUIUpdate(uint32_t delay_ms) override {
++    if (!::IsWindow(task_window_handle_)) {
++      return;
++    }
++    ::SetTimer(task_window_handle_, kAsteriaUpdateUITimerId, delay_ms, nullptr);
++  }
++
 +  // Kotori: 入力中の候補の取り直し(docs/adr/0039)。タスクのウィンドウのタイマーで遅らせる。
 +  // 同じ ID の SetTimer は前のものを置き換えるので、続けて打てば最後の打鍵から数え直す。
 +  void KotoriScheduleRefresh(ITfContext* context, uint32_t delay_ms) override {
@@ -71228,7 +71496,7 @@ index beaef1a55..db994783f 100644
    void UpdateLangbar(bool enabled, uint32_t mozc_mode) override {
      langbar_.UpdateMenu(enabled, mozc_mode);
    }
-@@ -1002,6 +1120,321 @@ class TipTextServiceImpl
+@@ -1002,6 +1145,321 @@ class TipTextServiceImpl
      return static_cast<TipTextServiceImpl*>(::TlsGetValue(g_tls_index));
    }
  
@@ -71550,7 +71818,7 @@ index beaef1a55..db994783f 100644
    HRESULT OnDocumentMgrChanged(ITfDocumentMgr* document_mgr) {
      // nullptr document is not an error.
      if (document_mgr != nullptr) {
-@@ -1311,8 +1744,28 @@ class TipTextServiceImpl
+@@ -1311,8 +1769,41 @@ class TipTextServiceImpl
      // converted strings.
      RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
          TipDisplayAttributeInput::guid(), &input_attribute_));
@@ -71577,11 +71845,24 @@ index beaef1a55..db994783f 100644
 +                                    &fixed_converted_attribute_))) {
 +      fixed_converted_attribute_ = converted_attribute_;
 +    }
++    // Asteria: 選んでいる文節の目印(docs/adr/0118)が使えなければ、これまでの線で出す。
++    if (FAILED(category_->RegisterGUID(TipDisplayAttributeFocus::guid(),
++                                       &focus_attribute_))) {
++      focus_attribute_ = converted_attribute_;
++    }
++    if (FAILED(category_->RegisterGUID(TipDisplayAttributeMistakeFocus::guid(),
++                                       &mistake_focus_attribute_))) {
++      mistake_focus_attribute_ = mistake_converted_attribute_;
++    }
++    if (FAILED(category_->RegisterGUID(TipDisplayAttributeFixedFocus::guid(),
++                                       &fixed_focus_attribute_))) {
++      fixed_focus_attribute_ = fixed_converted_attribute_;
++    }
 +    return S_OK;
    }
  
    HRESULT InitTaskWindow() {
-@@ -1332,6 +1785,7 @@ class TipTextServiceImpl
+@@ -1332,6 +1823,7 @@ class TipTextServiceImpl
      if (!::IsWindow(task_window_handle_)) {
        return S_FALSE;
      }
@@ -71589,7 +71870,7 @@ index beaef1a55..db994783f 100644
      ::DestroyWindow(task_window_handle_);
      task_window_handle_ = nullptr;
      return S_OK;
-@@ -1349,6 +1803,14 @@ class TipTextServiceImpl
+@@ -1349,6 +1841,19 @@ class TipTextServiceImpl
          self->OnUpdateUI();
          return 0;
        }
@@ -71601,10 +71882,15 @@ index beaef1a55..db994783f 100644
 +        self->OnKotoriRefreshTimer();
 +        return 0;
 +      }
++      if (message == WM_TIMER && wparam == kAsteriaUpdateUITimerId) {
++        ::KillTimer(window_handle, kAsteriaUpdateUITimerId);
++        self->OnUpdateUI();
++        return 0;
++      }
      }
      return ::DefWindowProcW(window_handle, message, wparam, lparam);
    }
-@@ -1452,6 +1914,25 @@ class TipTextServiceImpl
+@@ -1452,6 +1957,25 @@ class TipTextServiceImpl
    // Stores the flag passed to ActivateEx.
    DWORD activate_flags_;
  
@@ -71630,7 +71916,7 @@ index beaef1a55..db994783f 100644
    // Represents the cookie ID for the thread manager.
    DWORD thread_mgr_cookie_;
  
-@@ -1468,6 +1949,10 @@ class TipTextServiceImpl
+@@ -1468,6 +1992,13 @@ class TipTextServiceImpl
    // Represents the display attributes.
    TfGuidAtom input_attribute_;
    TfGuidAtom converted_attribute_;
@@ -71638,10 +71924,13 @@ index beaef1a55..db994783f 100644
 +  TfGuidAtom mistake_converted_attribute_;
 +  TfGuidAtom fixed_input_attribute_;
 +  TfGuidAtom fixed_converted_attribute_;
++  TfGuidAtom focus_attribute_;
++  TfGuidAtom mistake_focus_attribute_;
++  TfGuidAtom fixed_focus_attribute_;
  
    // Used for LangBar integration.
    TipLangBar langbar_;
-@@ -1481,6 +1966,17 @@ class TipTextServiceImpl
+@@ -1481,6 +2012,17 @@ class TipTextServiceImpl
    PreservedKeyMap preserved_key_map_;
    std::unique_ptr<TipThreadContext> thread_context_;
    HWND task_window_handle_;
@@ -71660,20 +71949,24 @@ index beaef1a55..db994783f 100644
  };
  
 diff --git a/src/win32/tip/tip_text_service.h b/src/win32/tip/tip_text_service.h
-index 04d348c59..3bfe1b5a7 100644
+index 04d348c59..ede6dcd86 100644
 --- a/src/win32/tip/tip_text_service.h
 +++ b/src/win32/tip/tip_text_service.h
-@@ -64,6 +64,9 @@ class TipTextService : public IUnknown {
+@@ -64,6 +64,13 @@ class TipTextService : public IUnknown {
    // Returns the GUID atom for the display attributes.
    virtual TfGuidAtom input_attribute() const = 0;
    virtual TfGuidAtom converted_attribute() const = 0;
 +  // Asteria: 間違いとして知らせるところと、自動で直したところ(#394)。converted は、選んでいる文節か。
 +  virtual TfGuidAtom mistake_attribute(bool converted) const = 0;
 +  virtual TfGuidAtom fixed_attribute(bool converted) const = 0;
++  // Asteria: 文節が 2 つ以上ある文で、いま選んでいる文節(docs/adr/0118)。
++  virtual TfGuidAtom focus_attribute() const = 0;
++  virtual TfGuidAtom mistake_focus_attribute() const = 0;
++  virtual TfGuidAtom fixed_focus_attribute() const = 0;
  
    // Returns the window handle of render callback window.
    // Returns nullptr if it is not available.
-@@ -80,6 +83,15 @@ class TipTextService : public IUnknown {
+@@ -80,6 +87,17 @@ class TipTextService : public IUnknown {
    // Returns true if the language bar is initialized.
    virtual bool IsLangbarInitialized() const = 0;
  
@@ -71682,6 +71975,8 @@ index 04d348c59..3bfe1b5a7 100644
 +  virtual void KotoriScheduleRefresh(ITfContext* context, uint32_t delay_ms) {}
 +  // Kotori: 頼んでいた取り直しを取り消す(次の打鍵など)。
 +  virtual void KotoriCancelRefresh() {}
++  // Asteria: delay_ms 後に、候補の窓の場所を決め直す。前に頼んだものは取り消す。
++  virtual void AsteriaScheduleUIUpdate(uint32_t delay_ms) {}
 +  // Asteria: 受け取ったキーを、いま列に並んでいるメッセージの後で、フォーカスのあるウィンドウに渡し直す。渡せないキーなら
 +  // false(呼び出し側は、そのままアプリに渡す)。
 +  virtual bool KotoriPassKeyLater(WPARAM wparam, LPARAM lparam) { return false; }
@@ -71750,10 +72045,10 @@ index 89a6b8fdc..ca263bc9d 100644
  
  }  // namespace tsf
 diff --git a/src/win32/tip/tip_ui_handler_conventional.cc b/src/win32/tip/tip_ui_handler_conventional.cc
-index abcdf6c03..a1898dfaa 100644
+index abcdf6c03..b54fe9bcc 100644
 --- a/src/win32/tip/tip_ui_handler_conventional.cc
 +++ b/src/win32/tip/tip_ui_handler_conventional.cc
-@@ -29,11 +29,13 @@
+@@ -29,12 +29,16 @@
  
  #include "win32/tip/tip_ui_handler_conventional.h"
  
@@ -71763,11 +72058,14 @@ index abcdf6c03..a1898dfaa 100644
  #include <windows.h>
  
  #include <cstddef>
++#include <cstdint>
 +#include <string>
  #include <utility>
++#include <vector>
  
  #include "absl/log/check.h"
-@@ -45,6 +47,7 @@
+ #include "base/win32/com.h"
+@@ -45,6 +49,7 @@
  #include "protocol/renderer_command.pb.h"
  #include "renderer/win32/win32_renderer_client.h"
  #include "win32/base/input_state.h"
@@ -71775,8 +72073,13 @@ index abcdf6c03..a1898dfaa 100644
  #include "win32/tip/tip_composition_util.h"
  #include "win32/tip/tip_dll_module.h"
  #include "win32/tip/tip_input_mode_manager.h"
-@@ -61,39 +64,10 @@ namespace {
+@@ -59,41 +64,15 @@ namespace win32 {
+ namespace tsf {
+ namespace {
  
++// Asteria: Word が打った文を並べ終えるのを待つ時間(#452)。
++constexpr uint32_t kAsteriaWordLayoutDelayMs = 150;
++
  using ::mozc::commands::Preedit;
  using ::mozc::renderer::win32::Win32RendererClient;
 -using Segment = ::mozc::commands::Preedit_Segment;
@@ -71815,7 +72118,7 @@ index abcdf6c03..a1898dfaa 100644
  bool FillVisibility(ITfUIElementMgr* ui_element_manager,
                      TipPrivateContext* private_context,
                      RendererCommand* command) {
-@@ -197,11 +171,148 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
+@@ -197,11 +176,199 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
    return selection_range;
  }
  
@@ -71890,11 +72193,45 @@ index abcdf6c03..a1898dfaa 100644
 +                                            range.get(), rect, nullptr));
 +}
 +
++// Asteria: Word の文書(Outlook のメールの本文も)に打っているか。文書を並べる部品は、どちらも wwlib.dll。
++bool AsteriaIsWord() { return ::GetModuleHandleW(L"wwlib.dll") != nullptr; }
++
++// Asteria: 変換中の文の最後の行を探すための、最後の文字を聞くほかの聞き方。文全体を囲む四角、選択の場所、Windows の
++// キャレットの場所。
++std::vector<RECT> AsteriaOtherLineRects(ITfContext* context,
++                                        ITfContextView* context_view,
++                                        TfEditCookie read_cookie,
++                                        ITfRange* composition_range) {
++  std::vector<RECT> rects;
++  RECT rect = {};
++  if (SUCCEEDED(TipRangeUtil::GetTextExt(context_view, read_cookie,
++                                         composition_range, &rect, nullptr))) {
++    rects.push_back(rect);
++  }
++  const wil::com_ptr_nothrow<ITfRange> selection =
++      GetSelectionRange(context, read_cookie);
++  if (selection &&
++      SUCCEEDED(TipRangeUtil::GetTextExt(context_view, read_cookie,
++                                         selection.get(), &rect, nullptr))) {
++    rects.push_back(rect);
++  }
++  GUITHREADINFO info = {};
++  info.cbSize = sizeof(info);
++  if (::GetGUIThreadInfo(::GetCurrentThreadId(), &info) &&
++      info.hwndCaret != nullptr) {
++    rect = info.rcCaret;
++    ::MapWindowPoints(info.hwndCaret, HWND_DESKTOP,
++                      reinterpret_cast<POINT*>(&rect), 2);
++    rects.push_back(rect);
++  }
++  return rects;
++}
++
 +// Asteria: 打っている文が次の行へ折り返しているとき、text_rect(打ち始めの文字の場所)を最後の行まで広げる。候補の窓は、
 +// text_rect の下か上に出るので、打っている文に重ならなくなる(#452)。told は、TSF が答えたままの打ち始めの場所。
 +void AsteriaCoverTextLines(TipTextService* text_service,
 +                           TipPrivateContext* private_context,
-+                           ITfContextView* context_view,
++                           ITfContext* context, ITfContextView* context_view,
 +                           TfEditCookie read_cookie,
 +                           ITfRange* composition_range, HWND target_window,
 +                           const RECT& document_rect, const RECT& told,
@@ -71938,7 +72275,24 @@ index abcdf6c03..a1898dfaa 100644
 +  };
 +
 +  RECT last = {};
-+  if (find_last(&last)) {
++  bool found = find_last(&last);
++  if (AsteriaIsWord()) {
++    // Word は、最後の文字の場所を 1 行目のまま答えるか、まだ答えないことがある。ほかの聞き方でも探し、並べ終えた後に
++    // もう一度だけ聞き直す。
++    last = AsteriaLowestLine(told, found ? last : told,
++                             AsteriaOtherLineRects(context, context_view,
++                                                   read_cookie,
++                                                   composition_range),
++                             document_rect, vertical);
++    found = true;
++    if (lines->word_text != text) {
++      lines->word_text = text;
++      text_service->AsteriaScheduleUIUpdate(kAsteriaWordLayoutDelayMs);
++      // 下の行がまだ分からないうちは、前と同じだけ避けておく。
++      found = vertical ? last.left < told.left : last.bottom > told.bottom;
++    }
++  }
++  if (found) {
 +    const RECT covered =
 +        AsteriaCoverLines(*text_rect, last, document_rect, vertical);
 +    lines->extra = vertical ? text_rect->left - covered.left
@@ -71965,7 +72319,7 @@ index abcdf6c03..a1898dfaa 100644
                        TfEditCookie read_cookie, bool has_composition,
                        ApplicationInfo* app_info, bool* no_layout) {
    if (private_context == nullptr) {
-@@ -217,7 +328,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -217,7 +384,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -71975,7 +72329,7 @@ index abcdf6c03..a1898dfaa 100644
  
    wil::com_ptr_nothrow<ITfRange> range =
        has_composition ? GetCompositionRange(context, read_cookie)
-@@ -238,13 +350,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -238,13 +406,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
    if (FAILED(target_range->Collapse(read_cookie, TF_ANCHOR_START))) {
      return false;
    }
@@ -71992,7 +72346,7 @@ index abcdf6c03..a1898dfaa 100644
      return false;
    }
  
-@@ -273,6 +381,38 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -273,6 +437,38 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -72031,13 +72385,14 @@ index abcdf6c03..a1898dfaa 100644
    RendererCommand::CharacterPosition* composition_target =
        app_info->mutable_composition_target();
    composition_target->set_position(0);
-@@ -283,6 +423,15 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -283,6 +479,16 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      composition_target->set_vertical_writing(vertical_writing);
    }
  
 +  if (has_composition) {
-+    AsteriaCoverTextLines(text_service, private_context, context_view.get(),
-+                          read_cookie, range.get(), target_window,
++    AsteriaCoverTextLines(text_service, private_context, context,
++                          context_view.get(), read_cookie, range.get(),
++                          target_window,
 +                          document_rect, told_rect, vertical_writing,
 +                          &text_rect);
 +  } else {
@@ -72047,7 +72402,7 @@ index abcdf6c03..a1898dfaa 100644
    RendererCommand::Point* point = composition_target->mutable_top_left();
    if (vertical_writing) {
      // [Vertical Writing]
-@@ -345,7 +494,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
+@@ -345,7 +551,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
    DCHECK(ui_element_manager);
    FillVisibility(ui_element_manager.get(), private_context, command);
    FillWindowHandle(context, app_info);
