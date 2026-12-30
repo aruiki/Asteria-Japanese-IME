@@ -46,6 +46,19 @@
 
 部品の試験: `//win32/tip:asteria_mistake_text_test`(`AsteriaCoverLines` の、折り返し・欄の外・場所が取れないとき)。
 
+## Word で、まだ重なる(2026-12-30)
+
+メモ帳では直ったが、Word では窓が 1 行目のすぐ下に出て、2 行目を隠すと、報告者が GIF で知らせてくれた。
+
+原因は確かめられていない(手元にも GitHub にも Word がない)。GIF では、文が 3 行になっても窓の場所が 1 行目の下のままなので、Word が最後の文字の場所を 1 行目のまま答えるか、
+まだ並べ終えていないと答えているとみる。Word と Outlook の本文(`wwlib.dll` を読み込んでいるアプリ)でだけ、次の 2 つを足した。
+
+- 最後の文字のほかに、文の全体・選択の場所・Windows のキャレットの場所も聞き、いちばん下の行を使う(`AsteriaOtherLineRects`・`AsteriaLowestLine`)。
+- 文が変わってから 150 ミリ秒後に、もう一度だけ聞き直す(`AsteriaScheduleUIUpdate`)。
+
+ほかのアプリの動きは変えていない。アプリの表の `window_below_lines` は、10 種類の入力欄で全部通った([実行](https://github.com/aruiki/Asteria-Japanese-IME/actions/runs/52758394356))。
+**Word で直ったかは、公開した後に報告者に見てもらうまで分からない。**
+
 ## 確かめていないこと
 
 - 縦書き。左へ増えた行も避けるように作り、部品の試験は通したが、縦書きのアプリでは試していない。
