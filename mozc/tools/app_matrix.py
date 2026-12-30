@@ -894,8 +894,8 @@ def focus_mark(a):
         need(found, "選んでいる文節に、青い線が付かない")
         line, back, letters = found
         print(f"    青い線 {line}、背景 {'あり' if back else 'なし'}、読める文字の点 {letters}", flush=True)
-        # Chrome と Edge は、変換中の文字の背景の色を使わない(docs/adr/0118)。
-        need(back != isinstance(a, (Chrome, Edge)), f"背景の色が、{'付いている' if back else '付かない'}")
+        # Chrome と Edge と WPF は、変換中の文字の背景の色を使わない(docs/adr/0118)。
+        need(back != isinstance(a, (Chrome, Edge, Wpf)), f"背景の色が、{'付いている' if back else '付かない'}")
         need(letters >= 20, f"選んでいる文節の文字が読めない(点 {letters})")
     a.d.press("enter", gap=0.5)
     a.flush()
