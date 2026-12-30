@@ -32111,10 +32111,10 @@ index 000000000..814eb1e30
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..7e7c98b55
+index 000000000..1499eee2d
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,648 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -32205,6 +32205,7 @@ index 000000000..7e7c98b55
 +    {"kotori_homophone_hints", 0, 0},
 +    {"kotori_romaji_english", 0, 0},
 +    {"asteria_use_integrated_gpu", 0, 0},
++    {"asteria_release_idle_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
 +    {"asteria_settings_theme", 0, 2},
 +    {"asteria_space_skips_reading_top", 0, 0},
@@ -32862,10 +32863,10 @@ index 000000000..5e832a108
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..341dd39d5
+index 000000000..c5d6e4ddb
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,558 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -33184,6 +33185,22 @@ index 000000000..341dd39d5
 +  result = bridge.Handle(QJsonObject{
 +      {"op", "save"}, {"config", config}, {"env", QJsonObject{{"imeHotKeyDisabled", false}}}});
 +  EXPECT_FALSE(result.value("ok").toBool());
++}
++
++// Asteria: 打たない間に GPU のメモリを空ける(#463、docs/adr/0117)。はじめはオフで、すぐ効くので知らせは出さない。
++TEST_F(KotoriSettingsBridgeTest, GpuMemoryIsKeptByDefault) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_FALSE(config.value("asteria_release_idle_gpu").toBool(true));
++  config["asteria_release_idle_gpu"] = true;
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_))
++      .WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
++  const QJsonObject result =
++      bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}});
++  EXPECT_TRUE(result.value("ok").toBool());
++  EXPECT_TRUE(result.value("notices").toArray().isEmpty());
++  EXPECT_TRUE(saved.asteria_release_idle_gpu());
 +}
 +
 +// Asteria: 言葉の間違いを見つけたときの動き(#394、docs/adr/0103)。はじめは「知らせる」。
@@ -35244,10 +35261,10 @@ index 000000000..5b727a332
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..3c91d8aad
+index 000000000..b9c82d453
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1387 @@
+@@ -0,0 +1,1393 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -35380,6 +35397,12 @@ index 000000000..3c91d8aad
 +              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
 +              desc: '再起動すると変わります。', search: 'CPU',
 +              when: () => state.gpuVramGb < 3,
++              disabledWhen: () => !cfg().kotori_lm_enabled,
++            },
++            {
++              type: 'switch', key: 'asteria_release_idle_gpu', label: '打たない間、GPU のメモリを空ける',
++              desc: '1 分打たないと空けます。次の最初の変換は、少し遅くなることがあります。', search: 'VRAM ゲーム 解放 節約',
++              when: () => state.gpuVramGb >= 3,
 +              disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +          ],
@@ -36570,7 +36593,7 @@ index 000000000..3c91d8aad
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_use_integrated_gpu: true, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_use_integrated_gpu: true, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
 +      use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -38100,7 +38123,7 @@ index b0c1e6cf6..9fe46a067 100644
  
  message Command {
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..74a85a4aa 100644
+index 7d735374e..5313988c3 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -38112,7 +38135,7 @@ index 7d735374e..74a85a4aa 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,103 @@ message Config {
+@@ -360,6 +360,106 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -38212,6 +38235,9 @@ index 7d735374e..74a85a4aa 100644
 +  optional bool asteria_doubtful_words_first = 228 [default = true];
 +  // Asteria: 切り替えなし入力(お試し。docs/adr/0115)。ローマ字入力のまま打った英語を見分けて、英字のまま出す。
 +  optional bool asteria_switchless = 240 [default = false];
++  // Asteria: しばらく打たないときに、AI のモデルを GPU から外してメモリを空ける(#463、docs/adr/0117)。次に打ち始めると
++  // 読み込み直す。既定はオフで、読み込んだまま待つ。
++  optional bool asteria_release_idle_gpu = 241 [default = false];
 +
    //////////////////////////////////////////////////////////////
    //
@@ -40514,10 +40540,10 @@ index 4bbcddeca..cb4a15af6 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..ea518f0a6
+index 000000000..7d7dbc837
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,145 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -40635,6 +40661,9 @@ index 000000000..ea518f0a6
 +void asteria_engine_set_effort(AsteriaEngine* engine, int level);
 +/* 思考時間の目盛り(1〜8)。考える量と AI が作る文の本数の両方を決める。古い DLL にはない。 */
 +void asteria_engine_set_think_preset(AsteriaEngine* engine, int preset);
++/* 入力がないときに GPU のモデルを外すまでの秒数(0 以下 = 外さない[既定]、1 以上 = その秒数で解放)。
++ * open の前に engine = NULL で呼ぶと起動時の読み込みも省く。開いた engine に渡すと実行中に切り替わる。古い DLL にはない。 */
++void asteria_engine_set_idle_unload(AsteriaEngine* engine, int seconds);
 +
 +/* 切り替えなし入力(docs/adr/0115)。打ったキーを、日本語の所と英語の所に分ける。変換のエンジンとは別に開き、
 + * どのスレッドから呼んでもよい。古い DLL にはない。 */
@@ -40662,10 +40691,10 @@ index 000000000..ea518f0a6
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..a8edd5789
+index 000000000..c695097dc
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,272 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -40718,6 +40747,7 @@ index 000000000..a8edd5789
 +std::mutex g_mu;
 +AsteriaEngineClient* g_clients[2] = {nullptr, nullptr};
 +bool g_tried[2] = {false, false};
++int g_idle_unload = 0;  // SetIdleUnload の秒数
 +
 +}  // namespace
 +
@@ -40739,6 +40769,7 @@ index 000000000..a8edd5789
 +  decltype(&asteria_engine_set_effort) set_effort = nullptr;
 +  decltype(&asteria_engine_set_think_preset) set_think_preset = nullptr;
 +  decltype(&asteria_engine_cancel) cancel = nullptr;
++  decltype(&asteria_engine_set_idle_unload) set_idle_unload = nullptr;
 +};
 +
 +AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
@@ -40791,6 +40822,8 @@ index 000000000..a8edd5789
 +        ::GetProcAddress(module, "asteria_engine_set_think_preset"));
 +    api.cancel = reinterpret_cast<decltype(api.cancel)>(
 +        ::GetProcAddress(module, "asteria_engine_cancel"));
++    api.set_idle_unload = reinterpret_cast<decltype(api.set_idle_unload)>(
++        ::GetProcAddress(module, "asteria_engine_set_idle_unload"));
 +    if (!ok || api.abi_version() != ASTERIA_ENGINE_ABI_VERSION) {
 +      std::fprintf(stderr, "[asteria-engine] %s の関数か版が合わない\n", dll.c_str());
 +      return;
@@ -40799,6 +40832,7 @@ index 000000000..a8edd5789
 +        EnvOr("ASTERIA_ENGINE_DICT", FileUtil::JoinPath(server_dir, "asteria_system.dict"));
 +    const std::string runtime = EnvOr("ASTERIA_ENGINE_RUNTIME_DIR", runtime_dir);
 +    const std::string tier = EnvOr("ASTERIA_ENGINE_TIER", "standard");
++    if (api.set_idle_unload != nullptr) api.set_idle_unload(nullptr, g_idle_unload);
 +    AsteriaEngine* engine = api.open(dict.c_str(), model_dir.c_str(), runtime.c_str(),
 +                                     tier.c_str(), gpu, nullptr, 1);
 +    if (engine == nullptr) {
@@ -40834,6 +40868,17 @@ index 000000000..a8edd5789
 +    }
 +    delete client;
 +  }).detach();
++}
++
++void AsteriaEngineClient::SetIdleUnload(int seconds) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  if (g_idle_unload == seconds) return;
++  g_idle_unload = seconds;
++  // GPU のエンジンだけ(mitsume は GPU を使わない)。渡すだけで、読み込みも解放もエンジンのスレッドで行う。
++  const AsteriaEngineClient* client = g_clients[1];
++  if (client != nullptr && client->api_->set_idle_unload != nullptr) {
++    client->api_->set_idle_unload(static_cast<AsteriaEngine*>(client->engine_), seconds);
++  }
 +}
 +
 +bool AsteriaEngineClient::AnyReady() {
@@ -40924,10 +40969,10 @@ index 000000000..a8edd5789
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..84225f766
+index 000000000..298979a3c
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,96 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -40984,6 +41029,9 @@ index 000000000..84225f766
 +  // Get(gpu) で開いたエンジンを閉じる(GPU のメモリを空ける。Eco に切り替えたとき)。閉じた後は、それまでに
 +  // 受け取ったポインタを使わない。次の Get で開き直す。
 +  static void Close(int gpu);
++  // しばらく変換がないときに GPU のモデルを外すまでの秒数(0 = 外さない。docs/adr/0117)。開いているエンジンにはすぐ効き、
++  // 開く前に呼べば、次に開くエンジンは最初の変換までモデルを読まない。同じ値なら何もしない。古い DLL では何もしない。
++  static void SetIdleUnload(int seconds);
 +  // どれかのエンジンが、いま答えられるか(開いていなければ開かずに false)。
 +  static bool AnyReady();
 +
@@ -50979,10 +51027,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..455e169cd
+index 000000000..cbf15633a
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6594 @@
+@@ -0,0 +1,6623 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -51112,6 +51160,8 @@ index 000000000..455e169cd
 +// GPU のないとき、AI を使う読みの長さの上限(文字)。CPU の zenz-medium では、これより長い文の生成・採点が
 +// 時間の上限に収まらず、採点の 1 回の計算は途中で止められないため(docs/adr/0029)。
 +constexpr size_t kMaxCpuChars = 60;
++// Asteria: 設定で GPU のメモリを空けるとき、打たなくなってからモデルを外すまでの時間(ms。docs/adr/0117)。
++constexpr int kIdleUnloadMs = 60000;
 +// Asteria: GPU のない PC で、エンジン(mitsume)に使わせる時間の上限(ms)。固まらないための安全装置。
 +constexpr int kCpuEngineBudgetMs = 1500;
 +// Asteria: GPU のない PC で、手が止まってから先回りの変換を始めるまで(ms)。打鍵の間隔(速い人で 0.1 秒ほど)より
@@ -53177,6 +53227,7 @@ index 000000000..455e169cd
 +
 +void LmRewriter::Touch(const config::Config& config) const {
 +  last_activity_us_ = SteadyNowUs();
++  AsteriaEngineClient::SetIdleUnload(IdleUnloadMs(config) / 1000);
 +  if (config.kotori_lm_enabled() && sleeping_.exchange(false)) {
 +    RequestLoad(config);
 +  }
@@ -53211,12 +53262,22 @@ index 000000000..455e169cd
 +  kotori::g_live_next_ms = next;
 +}
 +
++int LmRewriter::IdleUnloadMs(const config::Config& config) const {
++  if (idle_unload_ms_ > 0) return idle_unload_ms_;
++  return config.asteria_release_idle_gpu() ? kIdleUnloadMs : 0;
++}
++
 +void LmRewriter::UnloadIfIdle(const config::Config& config) const {
-+  if (idle_unload_ms_ <= 0 || sync_load_ || sleeping_.load() || loading_.load()) {
++  const int idle_ms = IdleUnloadMs(config);
++  // Asteria: エンジンのモデルは、エンジンが自分で外す。下で外すのは、エンジンを使わない PC の C++ のモデル。
++  AsteriaEngineClient::SetIdleUnload(idle_ms / 1000);
++  if (idle_ms <= 0 || sync_load_ || sleeping_.load() || loading_.load()) {
 +    return;
 +  }
++  // Asteria: 設定の「GPU のメモリを空ける」は、GPU に載せていないモデルには効かない。
++  if (idle_unload_ms_ <= 0 && !HasGpu()) return;
 +  if (SteadyNowUs() - last_activity_us_.load() <
-+      static_cast<int64_t>(idle_unload_ms_) * 1000) {
++      static_cast<int64_t>(idle_ms) * 1000) {
 +    return;
 +  }
 +  // 要求の最中なら外さない(次の確かめで外す)。
@@ -55152,11 +55213,24 @@ index 000000000..455e169cd
 +  }
 +  if (!used_bridge) {
 +    choices = pending.get();
-+    // GPU が失敗して利用者が待っているなら、mitsume の答えを使う。
-+    if ((!choices || choices->empty()) && cpu.valid()) {
-+      choices = cpu.get();
++    // GPU が失敗したか、モデルを読み込めずに辞書の順のまま返した(GPU のメモリが足りないときなど。docs/adr/0117)のに
++    // 利用者が待っているなら、mitsume の答えを使う。
++    const bool answered = choices && !choices->empty();
++    const bool unscored = answered && EngineGpu() > 0 &&
++                          (ai == ASTERIA_ENGINE_AI_NO_SCORER || ai == ASTERIA_ENGINE_AI_FAILED);
++    std::optional<std::vector<AsteriaEngineClient::Choice>> light;
++    if ((!answered || unscored) && cpu.valid()) {
++      light = cpu.get();
++    } else if (unscored && !stopped && !has_ascii && user_waiting()) {
++      if (const AsteriaEngineClient* mitsume = BridgeEngine()) {
++        light = mitsume->Choose(typed_keys, reading, llm_context, following, extras,
++                                static_cast<uint32_t>(BudgetMs()), &bridge_ai);
++      }
++    }
++    if (light && !light->empty()) {
++      choices = std::move(light);
 +      ai = bridge_ai;
-+      used_bridge = choices && !choices->empty();
++      used_bridge = true;
 +    }
 +  }
 +  if (cpu.valid()) {
@@ -56554,7 +56628,8 @@ index 000000000..455e169cd
 +      while (!job_cv_.wait_for(lock, status_pending ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(30000), ready)) {
 +        if (!last_config) continue;
 +        lock.unlock();
-+        UnloadIfIdle(*last_config);
++        // Asteria: 今の設定で決める(設定画面でオンにした後、打たなくてもメモリが空くように)。
++        UnloadIfIdle(*config::ConfigHandler::GetSharedConfig());
 +        if (mutex_.TryLock()) {
 +          const std::string text = StatusText(*last_config, sleeping_.load() ? "sleep" : "ready");
 +          mutex_.Unlock();
@@ -56584,6 +56659,8 @@ index 000000000..455e169cd
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
 +            // 起動して最初の Space が読み込みの 4〜5 秒を待っていた。2026-12-02)。エンジンは開くとすぐに返り、
 +            // 辞書とモデルは自分のスレッドで読む。
++            // メモリを空ける設定なら、エンジンは最初の変換までモデルを読まない(docs/adr/0117)。
++            AsteriaEngineClient::SetIdleUnload(IdleUnloadMs(config) / 1000);
 +            if (EngineFits()) AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
 +            // GPU があるかを調べ終えたここで決める(起動の直後は、GPU のある PC でも「ない」に見える)。
 +            cpu_engine_ = !HasGpu() && EngineServes();
@@ -57579,10 +57656,10 @@ index 000000000..455e169cd
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..6cc1ce820
+index 000000000..1edb905ea
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,821 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -57928,6 +58005,8 @@ index 000000000..6cc1ce820
 +  void UpdateLiveTiming(const config::Config& config) const;
 +  // しばらく入力がなければモデルを外す(裏のスレッドから呼ぶ)。
 +  void UnloadIfIdle(const config::Config& config) const;
++  // Asteria: モデルを外すまでの、入力がない時間(ms、0 なら外さない)。設定か KOTORI_LM_IDLE_UNLOAD で決まる(docs/adr/0117)。
++  int IdleUnloadMs(const config::Config& config) const;
 +  // 要求の中で mutex_ を取る。モデルの読み込み中や、しばらく取れないときは false(AI なしにする)。
 +  bool TryLockForRequest(int wait_ms) const
 +      ABSL_EXCLUSIVE_TRYLOCK_FUNCTION(true, mutex_);
