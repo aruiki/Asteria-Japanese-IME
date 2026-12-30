@@ -863,7 +863,8 @@ def focus_area(a):
     from PIL import ImageGrab
     image = ImageGrab.grab(a.d.rect(a.hwnd)).convert("RGB")
     mask = image.convert("L")
-    mask.putdata([255 if max(abs(c - w) for c, w in zip(dot, FOCUS_BACK)) <= 6 else 0 for dot in image.getdata()])
+    # 同じ色だけを数える。Chrome のタブの色(211, 227, 253)が、とても近い。
+    mask.putdata([255 if dot == FOCUS_BACK else 0 for dot in image.getdata()])
     box = mask.getbbox()
     if not box or sum(mask.histogram()[1:]) < 100:
         return None
