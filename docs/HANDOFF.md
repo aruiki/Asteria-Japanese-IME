@@ -9,10 +9,12 @@
   Space の 1 番目の文は変えていない。まだ公開していない。次の版で出す。
 - **入力中の窓から続きの予測をなくし、Tab を押したときだけ、ほかの候補と続きの文を作るようにした**([485 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/485)、
   [ADR 0123](adr/0123-tab-makes-answers.md)、[記録](verification/tab-makes-answers-20270101.md))。作っている間は「生成中...」と出す。上の件と同じ PR 484。見た目を利用者に見せてから取り込む。
+  Space で出る文は、窓でもう見たなら一覧の 1 ページ目の最後、窓が出る前に Tab を押したなら先頭に置く。打ち間違いのある文・数字・英単語・カタカナ語の一覧も、崩れないようにした。
   README の設定画面の絵は、公開のときに新しい「打っている間」「Tab キー」に替える(利用者に見せてから)。
 - **ほかの案は、[486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)〜[491 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/491)に登録した**(GPU のない PC の精度、
   書き終えた文の校正、英単語の大文字、ホームの説明、速く打ったときの Enter、MultiType の弱い所)。
 - **次は、GPU のない PC の精度を上げる**(利用者の方針、12/31)。打ち間違いのある文が 70.8% で、公開ベンチの TEKITO は 75.7%。「明日の三時」が「朝の3時」になる、も直す。
+  `1ji` が「1次」、`2ji` が「2次」になるのもここで直す(v5.21.0 から。GPU でも起きる)。
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
 - **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
   始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
