@@ -1056,22 +1056,45 @@ def server_cpus(mask):
     need(r.returncode == 0 and not r.stderr.strip(), f"CPU を絞れない: {r.stderr.strip()[:200]}")
 
 
-def slow_pc(a):
-    """遅い PC(変換サーバーの CPU を 1 つに絞る)でも、Space の答えを待つ間は「思考中...」が出て、答えが出ると消える"""
+@contextlib.contextmanager
+def slow_server():
+    """遅い PC の代わり。変換サーバーの CPU を 1 つに絞り、返した関数を呼ぶと、その CPU をほかの 2 つの仕事と取り合わせる。
+    絞るだけでは、速い機械(EPYC 9V45 など)は「思考中...」が出る前に答えを出す。"""
     server_cpus(1)
+    busy = [subprocess.Popen([sys.executable, "-c", "import sys\nsys.stdin.readline()\nwhile True: pass"], stdin=subprocess.PIPE)
+            for _ in range(2)]
     try:
+        for p in busy:
+            need(ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), ctypes.c_size_t(1)), "CPU を絞れない")
+        time.sleep(0.5)
+
+        def start():
+            for p in busy:
+                p.stdin.write(b"\n")
+                p.stdin.flush()
+        yield start
+    finally:
+        for p in busy:
+            p.kill()
+            p.wait()
+        server_cpus(0)
+
+
+def slow_pc(a):
+    """遅い PC でも、Space の答えを待つ間は「思考中...」が出たまま残り(点滅しない)、答えが出ると消える"""
+    with slow_server() as slow:
         a.d.type("ashitanokaiginosiryouwogogosanjimadeniokuttekudasai", gap=0.03)
+        slow()
         a.d.press("space", gap=0)
         t0 = time.monotonic()
         need(wait(a.d.candidates, 6, 0.02), "待っている間に「思考中...」の窓が出ない")
         shown = time.monotonic()
         time.sleep(0.15)
         shot(a.out / f"{a.name}-slow-space.png")  # 見え方は画像で見る。
-        need(wait(lambda: not a.d.candidates(), 15, 0.02), "答えが出ても「思考中...」の窓が残っている")
+        need(wait(lambda: not a.d.candidates(), 40, 0.01), "答えが出ても「思考中...」の窓が残っている")
         print(f"    窓が出るまで {shown - t0:.2f} 秒、消えるまで {time.monotonic() - t0:.2f} 秒", flush=True)
+        need(not wait(a.d.candidates, 0.6, 0.01), "待っている間に「思考中...」の窓が消えたり出たりする")
         a.d.press("enter", gap=0.5)
-    finally:
-        server_cpus(0)
     a.flush()
     t = a.settled()
     need("会議" in t and "資料" in t and t.count("会議") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
