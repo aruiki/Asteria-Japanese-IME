@@ -981,17 +981,54 @@ def katakana_key(a):
 
 
 def tab_prediction(a):
-    """入力中の候補を Tab で選び、見えていた文字がそのまま入る(#309)"""
+    """Tab を押してから「生成中...」を経てできた一覧の、見えていた文字がそのまま入る(#309、#485)"""
     a.d.type("arigatougo")
     need(wait(a.d.candidates, 5), "入力中の候補の窓が出ない")
     time.sleep(0.5)
-    a.d.press("tab", gap=0.6)
+    a.d.press("tab", gap=0.1)
+    shot(a.out / f"{a.name}-tab-0.png")  # 見え方は画像で見る。作っている間と、できた一覧。
+    need(a.d.candidates(), "作っている間に窓が消えた")
+    time.sleep(4.0)
+    shot(a.out / f"{a.name}-tab-1.png")
+    need(a.d.candidates(), "一覧の窓が出ない")
     seen = a.text()  # ブラウザーでは、確定前の文字も読める
     a.d.press("enter")
     got = a.settled()
     need(got.startswith(("ありがとう", "有難う", "有り難う")) and got.count("ご") <= 1 and len(got) <= 16, f"候補が 1 つだけ入るはず: {got!r}")
     need(not isinstance(a, Web) or got == seen, f"見えていた {seen!r} と違うものが入った: {got!r}")
     return got
+
+
+def tab_escape(a):
+    """「生成中...」の間の Esc は、作るのだけをやめ、打った文字を残す(#485)"""
+    a.d.type("asuhaamegahurisoudesu")
+    need(wait(a.d.candidates, 5), "入力中の候補の窓が出ない")
+    a.d.press("tab", gap=0.05)
+    a.d.press("esc", gap=1.0)
+    a.d.press("space", gap=2.0)
+    a.d.press("enter", gap=0.5)
+    a.flush()
+    t = a.settled()
+    # 速い PC では、Esc の前に一覧ができていることもある。そのときも、打った文字に戻るだけ。
+    need("雨が降りそう" in t and t.count("雨") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
+
+
+def window_while_waiting(a):
+    """打った直後から候補の窓が出て(答えが決まるまでは「思考中...」、#481)、そのまま Space で変換できる"""
+    a.d.type("asuhaamegahurisoudesu")
+    need(wait(a.d.candidates, 5), "打った直後に候補の窓が出ない")
+    for i in range(3):  # 見え方は画像で見る。答えが出る前・途中・出た後。
+        shot(a.out / f"{a.name}-waiting-{i}.png")
+        time.sleep(0.2 if i == 0 else 4.0)
+    need(a.d.candidates(), "答えが出た後に候補の窓がない")
+    a.d.press("space", gap=2.0)
+    a.d.press("enter", gap=0.5)
+    need(wait(lambda: not a.d.candidates(), 5), "確定しても候補の窓が残っている")
+    a.flush()
+    t = a.settled()
+    need("雨が降りそう" in t and t.count("雨") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
 
 
 def red_line(a):
@@ -1577,7 +1614,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
          window_below_lines,
-         katakana_key, tab_prediction, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
+         katakana_key, tab_prediction, tab_escape, window_while_waiting, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
