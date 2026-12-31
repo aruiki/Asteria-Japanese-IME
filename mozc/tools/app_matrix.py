@@ -1463,6 +1463,16 @@ def caps_then_type(a):
     return off_and_on(a, lambda: a.d.press("caps", gap=0.08), lambda: a.d.press("caps", gap=0.08))
 
 
+def caps_by_hand(a):
+    """手で押すように、少しの間だけ CapsLock を押す"""
+    def tap():
+        a.d.send(a.d.key(VK["caps"], False))
+        time.sleep(0.09)
+        a.d.send(a.d.key(VK["caps"], True))
+        time.sleep(0.15)
+    return off_and_on(a, tap, tap)
+
+
 def caps_held(a):
     """CapsLock を押し続けても、切り替わるのは 1 回だけ"""
     def hold():
@@ -1493,7 +1503,7 @@ def removed_key(a):
     return "かな"
 
 
-KEYS = [caps_toggles, caps_then_type, caps_held, eisu_toggles, fixed_keys, removed_key]
+KEYS = [caps_toggles, caps_then_type, caps_by_hand, caps_held, eisu_toggles, fixed_keys, removed_key]
 
 
 def with_config(desk, out, name, data, apps, run):
@@ -1553,7 +1563,7 @@ def lf_short_word(a):
 def letters_first(desk, out):
     """MultiType を、打ち始めが「ローマ字」(はじめの設定)で使う。"""
     def run(app):
-        return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("nihongo", "にほんご"))
+        return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("kyouhaiitenkidesune", "きょうはいいてんきですね"))
     return with_config(desk, out, "letters_first", MULTITYPE_ON + b"\xa0\x0f\x00", ("edit", "edge"), run)
 
 
