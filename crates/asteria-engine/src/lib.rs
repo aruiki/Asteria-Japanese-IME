@@ -22,6 +22,7 @@ mod rank;
 mod repeat;
 pub(crate) mod review;
 mod rewrite;
+mod same_run;
 mod scorer;
 mod short;
 mod typo;
