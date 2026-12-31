@@ -1506,6 +1506,8 @@ def with_config(desk, out, name, data, apps, run):
         for app in apps:
             print(f" {name}: {app}", flush=True)
             got = run(app)
+            if got.get("error") == "窓が出ない":  # 試験の PC が混んでいて、開くのが遅れた
+                got = run(app)
             if got.get("error"):
                 result["error"] = f"{app}: {got['error']}"
             result["cases"] += [dict(c, case=f"{app}_{c['case']}") for c in got["cases"]]
@@ -1549,10 +1551,10 @@ def lf_short_word(a):
 
 
 def letters_first(desk, out):
-    """MultiType を、はじめの設定のままで使う。"""
+    """MultiType を、打ち始めが「ローマ字」(はじめの設定)で使う。"""
     def run(app):
         return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("nihongo", "にほんご"))
-    return with_config(desk, out, "letters_first", MULTITYPE_ON, ("edit", "edge"), run)
+    return with_config(desk, out, "letters_first", MULTITYPE_ON + b"\xa0\x0f\x00", ("edit", "edge"), run)
 
 
 MULTITYPE = [mt_english, mt_backspace, mt_mixed, mt_convert, mt_capital, mt_japanese_then_english, mt_stays_off]
