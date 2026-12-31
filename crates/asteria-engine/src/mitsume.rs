@@ -43,15 +43,29 @@ pub trait Converter: Send {
     /// 読み(ひらがな)と左の文脈から、良い順の文と点数(自然対数)を返す。失敗したら空。
     fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)>;
 
+    /// 文を `n` 個まで返す。数を選べないものは [`Converter::convert`] と同じ。
+    fn convert_many(&mut self, left: &str, reading_hira: &str, _n: u32) -> Vec<(String, f32)> {
+        self.convert(left, reading_hira)
+    }
+
     /// 文の終わりの「。」を外して変換し、答えに付け直す。「。」を打っても打たなくても、同じ文なら同じ答えになる
-    /// ([`crate::closing`] の、GPU のない PC での形)。
-    fn convert_sentence(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
+    /// ([`crate::closing`] の、GPU のない PC での形)。`n` があれば、その数まで返す。
+    fn convert_sentence(
+        &mut self,
+        left: &str,
+        reading_hira: &str,
+        n: Option<u32>,
+    ) -> Vec<(String, f32)> {
+        let mut convert = |reading: &str| match n {
+            Some(n) => self.convert_many(left, reading, n),
+            None => self.convert(left, reading),
+        };
         let body = reading_hira.trim_end_matches('。');
         if body.is_empty() {
-            return self.convert(left_context, reading_hira);
+            return convert(reading_hira);
         }
         let mark = &reading_hira[body.len()..];
-        let mut made = self.convert(left_context, body);
+        let mut made = convert(body);
         for (text, _) in &mut made {
             text.push_str(mark);
         }
@@ -161,6 +175,11 @@ impl Mitsume {
 
     /// 読み(ひらがな)と左の文脈から、良い順の文と点数を返す。失敗したら空。
     pub fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
+        self.convert_n(left_context, reading_hira, self.n)
+    }
+
+    /// 同じく、`n` 個まで返す。
+    fn convert_n(&mut self, left_context: &str, reading_hira: &str, n: u32) -> Vec<(String, f32)> {
         let (Ok(ctx), Ok(reading)) = (CString::new(left_context), CString::new(reading_hira))
         else {
             return Vec::new();
@@ -170,8 +189,7 @@ impl Mitsume {
             count: 0,
         };
         // SAFETY: rt は open が返した生きたもの。文字列は呼び出しの間生きている。
-        let rc =
-            unsafe { (self.convert)(self.rt, ctx.as_ptr(), reading.as_ptr(), self.n, &mut list) };
+        let rc = unsafe { (self.convert)(self.rt, ctx.as_ptr(), reading.as_ptr(), n, &mut list) };
         if rc != 0 {
             return Vec::new();
         }
@@ -193,6 +211,10 @@ impl Mitsume {
 impl Converter for Mitsume {
     fn convert(&mut self, left_context: &str, reading_hira: &str) -> Vec<(String, f32)> {
         Mitsume::convert(self, left_context, reading_hira)
+    }
+
+    fn convert_many(&mut self, left: &str, reading_hira: &str, n: u32) -> Vec<(String, f32)> {
+        self.convert_n(left, reading_hira, n)
     }
 }
 

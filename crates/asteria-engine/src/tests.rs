@@ -1666,3 +1666,123 @@ fn closing_marks_do_not_count_as_length() {
     assert_eq!(closing::sentence_len("ハシデタベタ。"), 6);
     assert_eq!(closing::sentence_len("ハシデタベタ！？"), 6);
 }
+
+/// 「きしゃ」と「きそ」の辞書(コストは製品の辞書と同じ順)。
+fn kisha_dict() -> Dictionary {
+    dict_of(&[
+        ("キシャ", "記者", 1851, 4306),
+        ("キシャ", "貴社", 1851, 4996),
+        ("キシャ", "汽車", 1851, 5609),
+        ("キシャ", "帰社", 1841, 6256),
+        ("キシャ", "喜捨", 1841, 6913),
+        ("キシャ", "期しゃ", 834, 5932),
+        ("キソ", "基礎", 1851, 4000),
+        ("キソ", "起訴", 1841, 4500),
+        ("ノ", "の", 300, 100),
+        ("ガ", "が", 300, 100),
+        ("デ", "で", 300, 100),
+        ("ニ", "に", 300, 100),
+        ("ハ", "は", 300, 100),
+        ("イイ", "いい", 300, 100),
+        ("ノッテ", "乗って", 700, 3000),
+        ("シタ", "した", 400, 200),
+        ("スル", "する", 400, 200),
+    ])
+}
+
+/// 同じ読みの名詞が続く文では、どの名詞も違う文だけを並べる。
+#[test]
+fn run_of_same_reading_nouns_is_made_of_different_words() {
+    let d = kisha_dict();
+    let find = |r: &str, s: &str| crate::same_run::find(&d, r, s, "");
+    let run = "キシャノキシャガキシャデキシャシタ";
+    for now in [
+        "記者の記者が記者で記者した",
+        "記者の記者が記者で帰社した",
+        "貴社の記者が記者で帰社した",
+    ] {
+        let fix = find(run, now).expect(now);
+        assert!(fix.run);
+        assert!(fix.texts.contains(&"貴社の記者が汽車で帰社した".to_owned()));
+        // 「する」の付かない名詞には、「した」を付けない。同じ語も 2 回使わない。
+        assert!(fix
+            .texts
+            .iter()
+            .all(|t| t.ends_with("帰社した") || t.ends_with("喜捨した")));
+        assert!(fix.texts.iter().all(|t| t.matches("記者").count() <= 1));
+    }
+    // もう違う語になっている文、2 つだけの文、強めるために重ねる言い方は、そのまま。
+    assert!(find(run, "貴社の記者が汽車で帰社した").is_none());
+    assert!(find("キシャノキシャガ", "記者の記者が").is_none());
+    assert!(find("キソノキソノキソ", "基礎の基礎の基礎").is_none());
+    // 間に別の語があれば、続いているとは見ない。
+    let apart = find("キシャガキシャニノッテキシャガ", "記者が汽車に乗って記者が");
+    assert!(apart.is_none());
+}
+
+/// 5 つ以上続くときは、離れた所の 1 組だけは同じ語でもよい。
+#[test]
+fn long_run_may_use_one_word_twice() {
+    let d = kisha_dict();
+    let reading = "キシャノキシャガキシャデキシャニキシャシタ";
+    let right = "貴社の記者が汽車で貴社に帰社した";
+    let fix = crate::same_run::find(&d, reading, "記者の記者が記者で記者に帰社した", "");
+    assert!(fix.expect("a run").texts.contains(&right.to_owned()));
+    assert!(crate::same_run::find(&d, reading, right, "").is_none());
+}
+
+/// 「する」の付かない名詞に「する」が付いていたら、「する」の付く名詞にする。
+#[test]
+fn noun_before_suru_takes_suru() {
+    let d = kisha_dict();
+    let find = |r: &str, s: &str, left: &str| crate::same_run::find(&d, r, s, left);
+    let fix = find("キシャガキシャシタ", "記者が記者した", "").expect("not a verb");
+    assert!(!fix.run);
+    assert_eq!(fix.texts, ["記者が帰社した", "記者が喜捨した"]);
+    assert!(find("キシャガキシャシタ", "記者が帰社した", "").is_none());
+    // 「いい記者してる」のように、前の語が名詞にかかるときは、「を」を省いた言い方なので直さない。
+    assert!(find("イイキシャシタ", "いい記者した", "").is_none());
+    assert!(find("キシャシタ", "記者した", "いい").is_none());
+    assert!(find("キシャシタ", "記者した", "社長が").is_some());
+}
+
+/// GPU のない PC では、mitsume の文のうち、形に合うものの中でいちばん良いものを選ぶ。
+#[test]
+fn same_run_is_fixed_without_gpu() {
+    let rows = &[
+        (
+            "きしゃのきしゃがきしゃできしゃした",
+            "記者の記者が記者で記者した",
+            -78.9,
+        ),
+        (
+            "きしゃのきしゃがきしゃできしゃした",
+            "記者の記者が記者で帰社した",
+            -82.3,
+        ),
+        (
+            "きしゃのきしゃがきしゃできしゃした",
+            "貴社の記者が汽車で帰社した",
+            -91.4,
+        ),
+        ("きしゃがきしゃした", "記者が記者した", -44.7),
+        ("きしゃがきしゃした", "記者が喜捨した", -52.0),
+    ];
+    let choose = |reading: &str, cancel: &CancelToken| {
+        let mut e = Engine::new(
+            Arc::new(kisha_dict()),
+            None,
+            ScoreWeights::default(),
+            DEFAULT_K,
+        );
+        e.mitsume = Some(Box::new(FixedConverter {
+            rows,
+            asked: Arc::default(),
+        }));
+        e.choose(&req(reading), cancel).choices[0].surface()
+    };
+    let run = "きしゃのきしゃがきしゃできしゃした";
+    assert_eq!(choose(run, &no_cancel()), "貴社の記者が汽車で帰社した");
+    // 「する」だけの直しは、AI がはっきり反対するならしない。
+    assert_eq!(choose("きしゃがきしゃした", &no_cancel()), "記者が記者した");
+}

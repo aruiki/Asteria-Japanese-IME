@@ -3,7 +3,7 @@
 //! 1. 集める([`Pool`]): 辞書のラティス・外の文(Mozc)・mitsume から文を集める。
 //! 2. 並べる: AI で採点して並べ、[`crate::rank`] の規則で直す。その間に、打ち間違いの直しの候補を作っておく。
 //! 3. 打ったキーから直す: 混ぜて打った英単語と、打ち間違い。GPU のない PC では、mitsume で確かめる。
-//! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・カタカナ)。
+//! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・同じ読みの名詞の並び・カタカナ)。
 //!
 //! 3 と 4 は、どれも「今の 1 番目より、はっきり良い文があれば 1 番目に置く」([`Choices::promote`])。
 //! 足すときは、段を 1 つ書いて `choose` に並べる。
@@ -13,14 +13,17 @@ use std::time::{Duration, Instant};
 use asteria_common::kana::kata_to_hira;
 use asteria_dict::Dictionary;
 use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
-use asteria_lm::rerank::CancelToken;
+use asteria_lm::rerank::{CancelToken, RerankRequest};
 
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
-    closing, hira_to_kata, knobs, repeat, review, short, AiOutcome, Choice, ChooseRequest,
-    ChooseResult, Engine, Source, TOP,
+    closing, hira_to_kata, knobs, repeat, review, same_run, short, AiOutcome, Choice,
+    ChooseRequest, ChooseResult, Engine, Source, TOP,
 };
+
+/// GPU のない PC で、同じ読みの名詞の並びを直すときに mitsume に頼む文の数。
+const SAME_RUN_TEXTS: u32 = 24;
 
 /// 短い読みで、辞書のコストを引くために集める文の数。
 const SHORT_COSTS: usize = 100;
@@ -226,7 +229,7 @@ impl Engine {
                     self.fix_typed_by_mitsume(&input, typed, &mut choices, cancel);
                 }
             }
-            self.review(&input, &mut choices, cancel);
+            self.review(&input, &mut choices, clock.gathered, cancel);
         }
         ChooseResult {
             choices: choices.0,
@@ -258,7 +261,10 @@ impl Engine {
             let job = mitsume.as_mut().map(|m| {
                 scope.spawn(|| {
                     let start = Instant::now();
-                    (m.convert_sentence(input.left(), &hiragana), start.elapsed())
+                    (
+                        m.convert_sentence(input.left(), &hiragana, None),
+                        start.elapsed(),
+                    )
                 })
             });
             let planning = fixer.map(|f| scope.spawn(|| input.plan(f, dict, cancel)));
@@ -431,7 +437,7 @@ impl Engine {
                 return None;
             }
             let hiragana = kata_to_hira(reading);
-            let made = mitsume.convert_sentence(input.left(), &hiragana);
+            let made = mitsume.convert_sentence(input.left(), &hiragana, None);
             let (text, score) = made.first()?;
             let surface = match kind {
                 Kind::Typo => lead_of(dict, reading, &hiragana, &made)?,
@@ -455,7 +461,68 @@ impl Engine {
     }
 
     /// 段 4: 1 番目の文を見直す。前の見直しで 1 番目が変わったら、次はその文を見直す。
-    fn review(&mut self, input: &Input, choices: &mut Choices, cancel: &CancelToken) {
+    /// `gathered` は、段 1 にかかった時間。
+    fn review(
+        &mut self,
+        input: &Input,
+        choices: &mut Choices,
+        gathered: Duration,
+        cancel: &CancelToken,
+    ) {
+        self.review_with_scorer(input, choices, cancel);
+        // 「記者の記者が記者で記者した」のような、人がまず書かない形を直す。GPU のない PC でもする。
+        // そこでは文を作り直すので、段 1 と同じくらいかかる。間に合わないなら始めない(途中で止められない)。
+        let in_time = self.scorer.is_some() || cancel.has_time_for(gathered);
+        if same_run::enabled() && in_time && !cancel.is_cancelled() {
+            if let Some(text) = timed("same-run", || self.fix_same_run(input, choices, cancel)) {
+                choices.promote_rewrite(input.len, text);
+            }
+        }
+    }
+
+    /// 同じ読みの名詞の並びを直した文([`same_run`])。形に合う文のうち、AI がいちばん高く見るもの。
+    fn fix_same_run(
+        &mut self,
+        input: &Input,
+        choices: &Choices,
+        cancel: &CancelToken,
+    ) -> Option<String> {
+        let first = choices.0.first()?;
+        let surface = first.surface();
+        let mut fix = same_run::find(&self.dict, &first.reading, &surface, input.left())?;
+        let (best, score, now) = if let Some(scorer) = self.scorer.as_mut() {
+            fix.texts.push(surface);
+            let request = RerankRequest {
+                left_context: input.left().to_owned(),
+                reading: first.reading.clone(),
+                candidates: fix.texts.clone(),
+            };
+            let mut scores = scorer.score(&request, cancel)?;
+            let now = scores.pop()?;
+            fix.texts.pop();
+            let (best, score) = scores
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))?;
+            (fix.texts.swap_remove(best), *score, Some(now))
+        } else {
+            let hiragana = kata_to_hira(&first.reading);
+            let made = self.mitsume.as_mut()?.convert_sentence(
+                input.left(),
+                &hiragana,
+                Some(SAME_RUN_TEXTS),
+            );
+            let now = made.iter().find(|(s, _)| *s == surface).map(|(_, p)| *p);
+            let (best, score) = made.into_iter().find(|(s, _)| fix.texts.contains(s))?;
+            (best, score, now)
+        };
+        // 「する」だけの直しは、AI がはっきり反対するならしない(「教授する」は、辞書に「する」の付く語として載っていない)。
+        let against = now.map_or(0.0, |now| f64::from(now) - f64::from(score));
+        (fix.run || against <= same_run::suru_margin()).then_some(best)
+    }
+
+    /// 文を見比べる AI(GPU)での見直し。
+    fn review_with_scorer(&mut self, input: &Input, choices: &mut Choices, cancel: &CancelToken) {
         let Some(scorer) = self.scorer.as_mut() else {
             return;
         };
