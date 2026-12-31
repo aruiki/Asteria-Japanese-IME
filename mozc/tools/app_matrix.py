@@ -191,7 +191,7 @@ class App:
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
         self.marker = f"asteria-{name}-{int(time.time() * 1000) % 10**8}"
-        self.proc = self.hwnd = None
+        self.proc = self.hwnd = self.reopened = None
 
     def launch(self):
         raise NotImplementedError
@@ -432,8 +432,10 @@ class Web(App):
         except Failed as e:
             if self.hwnd:
                 raise
-            # GitHub の Windows では、Edge がページを開かないまま止まることが、まれにある(入力の前)。1 回だけ開き直す。
-            print(f"    {self.name}: {e}。ページを取りに来た回数 {self.asked}。開き直す", flush=True)
+            # 2026-12-31 20:30〜21:30(UTC)に、Edge がページを開かないまま止まることが 3 回あった(まだ打つ前)。原因は分かっていない。
+            # 後で前の版・Asteria なしと並べて数えたときは、どれも 0 回だった。1 回だけ開き直し、そのことを表の下に書く。
+            self.reopened = f"{e}。ページを取りに来た回数 {self.asked}"
+            print(f"    {self.name}: {self.reopened}。開き直す", flush=True)
             shot(self.out / f"{self.name}-start-0.png")
             self.close()
             super().start()
@@ -1817,6 +1819,8 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
         a.other.start()
         ime_ready(a.other, *warm)
         a.start()
+        if a.reopened:
+            result["reopened"] = a.reopened
         if multitype:
             result["cases"].append(opens_ready(a, out))
         if a.first == "かな" or not a.only:
@@ -2043,6 +2047,8 @@ def report(results):
             lines.append(f"- {r['app']}: 続けられない — {r['error']}")
         if r.get("restarted"):
             lines.append(f"- {r['app']}: 途中で入れ替わったプロセス {r['restarted']}(落ちた記録: {'、'.join(r['crashes']) or 'なし'})")
+        if r.get("reopened"):
+            lines.append(f"- {r['app']}: はじめは開かず、開き直した — {r['reopened']}")
         if r.get("tip_loaded") is False:
             lines.append(f"- {r['app']}: Asteria の部品が読み込まれていない")
         lines += [f"- {r['app']} {c['case']}: {t['error']}" for c in r["cases"] for t in c["attempts"] if not t["ok"]]
