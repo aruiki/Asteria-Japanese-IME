@@ -1599,6 +1599,18 @@ index 7893248f4..8959625e4 100644
  }
  
  TEST_F(ComposerTest, PreeditFormAfterCharacterTransform) {
+diff --git a/src/composer/key_parser.cc b/src/composer/key_parser.cc
+index f4af974e2..266556f79 100644
+--- a/src/composer/key_parser.cc
++++ b/src/composer/key_parser.cc
+@@ -101,6 +101,7 @@ constexpr auto kSpecialKeyMap =
+         {"hiragana", KeyEvent::KANA},
+         {"katakana", KeyEvent::KATAKANA},
+         {"eisu", KeyEvent::EISU},
++        {"capslock", KeyEvent::CAPS_LOCK},
+         {"home", KeyEvent::HOME},
+         {"end", KeyEvent::END},
+         {"space", KeyEvent::SPACE},
 diff --git a/src/config/BUILD.bazel b/src/config/BUILD.bazel
 index 2b4c3beba..9aec5d2fa 100644
 --- a/src/config/BUILD.bazel
@@ -24494,10 +24506,10 @@ index 000000000..40d593b85
 +}  // namespace mozc
 diff --git a/src/engine/asteria_switchless.cc b/src/engine/asteria_switchless.cc
 new file mode 100644
-index 000000000..1b62265c4
+index 000000000..344dc770f
 --- /dev/null
 +++ b/src/engine/asteria_switchless.cc
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,126 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "engine/asteria_switchless.h"
@@ -24553,6 +24565,8 @@ index 000000000..1b62265c4
 +    library.space_ends_word_ =
 +        reinterpret_cast<decltype(&asteria_switchless_space_ends_word)>(
 +            ::GetProcAddress(module, "asteria_switchless_space_ends_word"));
++    library.is_japanese_ = reinterpret_cast<decltype(&asteria_switchless_is_japanese)>(
++        ::GetProcAddress(module, "asteria_switchless_is_japanese"));
 +    library.is_code_ = reinterpret_cast<decltype(&asteria_switchless_is_code)>(
 +        ::GetProcAddress(module, "asteria_switchless_is_code"));
 +    if (open == nullptr || library.split_ == nullptr || library.space_ends_word_ == nullptr ||
@@ -24578,6 +24592,10 @@ index 000000000..1b62265c4
 +    return pieces;
 +  }
 +
++  bool IsJapanese(const std::string& keys, const std::string& left) const override {
++    return is_japanese_ == nullptr || is_japanese_(self_, keys.c_str(), left.c_str()) != 0;
++  }
++
 +  bool SpaceEndsWord(const std::string& keys, const std::string& left) const override {
 +    return space_ends_word_(self_, keys.c_str(), left.c_str()) != 0;
 +  }
@@ -24589,6 +24607,7 @@ index 000000000..1b62265c4
 +
 + private:
 +  decltype(&asteria_switchless_split) split_ = nullptr;
++  decltype(&asteria_switchless_is_japanese) is_japanese_ = nullptr;
 +  decltype(&asteria_switchless_space_ends_word) space_ends_word_ = nullptr;
 +  decltype(&asteria_switchless_is_code) is_code_ = nullptr;
 +  ::AsteriaSwitchless* self_ = nullptr;
@@ -24619,10 +24638,10 @@ index 000000000..1b62265c4
 +}  // namespace mozc
 diff --git a/src/engine/asteria_switchless.h b/src/engine/asteria_switchless.h
 new file mode 100644
-index 000000000..4e67cdf1a
+index 000000000..3e109fdc2
 --- /dev/null
 +++ b/src/engine/asteria_switchless.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,44 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Asteria: 切り替えなし入力(docs/adr/0115)。打ったキーが日本語か英語かを、Rust の部品(asteria_engine.dll の
@@ -24649,6 +24668,8 @@ index 000000000..4e67cdf1a
 +
 +  // keys(打ったキー)を分ける。left はカーソルの前の文字。英語の所がなければ空。
 +  virtual std::vector<Piece> Split(const std::string& keys, const std::string& left) const = 0;
++  // 英語の所がない keys を、もう日本語と決めてよいか(英字のまま打ち始める設定。docs/adr/0120)。古い DLL では、いつも決める。
++  virtual bool IsJapanese(const std::string& keys, const std::string& left) const { return true; }
 +  // Space を、変換ではなく英単語の区切りとみなすか。
 +  virtual bool SpaceEndsWord(const std::string& keys, const std::string& left) const = 0;
 +
@@ -24687,7 +24708,7 @@ index 70719c951..984125680 100644
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..c5e971860 100644
+index fd03a6c0c..1b6490ba2 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -42,10 +42,15 @@
@@ -25632,7 +25653,7 @@ index fd03a6c0c..c5e971860 100644
  
    std::vector<size_t> candidate_ids;
    for (size_t i = 0; i < segments_to_commit; ++i) {
-@@ -915,18 +1572,34 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -915,18 +1572,37 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                         ? segment_index_ - segments_to_commit
                         : 0;
    UpdateCandidateList();
@@ -25651,12 +25672,16 @@ index fd03a6c0c..c5e971860 100644
  
  void EngineConverter::CommitPreedit(const composer::Composer& composer,
                                      const commands::Context& context) {
+-  const std::string key = composer.GetQueryForConversion();
+-  const std::string preedit = composer.GetStringForSubmission();
 +  // Asteria: ライブ変換の表示があれば、表示どおりに確定する(docs/adr/0077)。
 +  const std::string live = KotoriLiveText(composer);
 +  KotoriInvalidateInput();
-   const std::string key = composer.GetQueryForConversion();
--  const std::string preedit = composer.GetStringForSubmission();
-+  const std::string reading = composer.GetStringForSubmission();
++  // 日本語と決める前に英字のまま入れた語は、英字の読みで覚える(「momo」を「もも」の候補にしない。docs/adr/0120)。
++  const bool letters = !live.empty() && live == AsteriaSwitchlessKeys(composer) && !asteria_kana_ &&
++                       config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS;
++  const std::string key = letters ? live : composer.GetQueryForConversion();
++  const std::string reading = letters ? live : composer.GetStringForSubmission();
 +  const std::string preedit = live.empty() ? reading : live;
    std::string normalized_preedit = TextNormalizer::NormalizeText(preedit);
    output::FillPreeditResult(preedit, &result_);
@@ -25669,7 +25694,7 @@ index fd03a6c0c..c5e971860 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +1629,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +1632,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -25677,7 +25702,7 @@ index fd03a6c0c..c5e971860 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -971,6 +1645,12 @@ void EngineConverter::CommitHead(size_t count,
+@@ -971,6 +1648,12 @@ void EngineConverter::CommitHead(size_t count,
  void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
  
  bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
@@ -25690,7 +25715,7 @@ index fd03a6c0c..c5e971860 100644
    if (id == std::nullopt) {
      if (!candidate_list_.focused()) {
        return false;
-@@ -998,6 +1678,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
+@@ -998,6 +1681,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
      return;  // Do nothing.
    }
    ResetResult();
@@ -25698,7 +25723,7 @@ index fd03a6c0c..c5e971860 100644
  
    if (segment_index_ == index) {
      return;
-@@ -1054,6 +1735,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1054,6 +1738,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;  // Do nothing.
    }
    ResetResult();
@@ -25706,7 +25731,7 @@ index fd03a6c0c..c5e971860 100644
  
    DCHECK(request_);
    DCHECK(config_);
-@@ -1095,6 +1777,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1780,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -25715,7 +25740,7 @@ index fd03a6c0c..c5e971860 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +1796,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +1799,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -25845,7 +25870,7 @@ index fd03a6c0c..c5e971860 100644
    SegmentFocus();
  }
  
-@@ -1127,7 +1926,19 @@ void EngineConverter::CandidateNextPage() {
+@@ -1127,7 +1929,19 @@ void EngineConverter::CandidateNextPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25865,7 +25890,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1137,7 +1948,19 @@ void EngineConverter::CandidatePrev() {
+@@ -1137,7 +1951,19 @@ void EngineConverter::CandidatePrev() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25885,7 +25910,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1147,7 +1970,19 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1147,7 +1973,19 @@ void EngineConverter::CandidatePrevPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25905,7 +25930,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1167,6 +2002,13 @@ void EngineConverter::CandidateMoveToId(const int id,
+@@ -1167,6 +2005,13 @@ void EngineConverter::CandidateMoveToId(const int id,
    }
    DCHECK(CheckState(PREDICTION | CONVERSION));
  
@@ -25919,7 +25944,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_.MoveToId(id);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1177,6 +2019,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
+@@ -1177,6 +2022,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25932,7 +25957,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_.MoveToPageIndex(index);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1206,6 +2054,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1206,6 +2057,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
      return false;
    }
  
@@ -25946,7 +25971,7 @@ index fd03a6c0c..c5e971860 100644
    if (!candidate_list_.MoveToPageIndex(index)) {
      MOZC_VLOG(1) << "shortcut is out of the range.";
      return false;
-@@ -1218,10 +2073,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1218,10 +2076,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
  
  void EngineConverter::SetCandidateListVisible(bool visible) {
    candidate_list_visible_ = visible;
@@ -25959,7 +25984,7 @@ index fd03a6c0c..c5e971860 100644
    FillOutput(composer, output);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    ResetResult();
-@@ -1258,7 +2115,198 @@ void MaybeFillConfig(converter::Candidate::Command command,
+@@ -1258,7 +2118,210 @@ void MaybeFillConfig(converter::Candidate::Command command,
  
  void EngineConverter::FillPreedit(const composer::Composer& composer,
                                    commands::Preedit* preedit) const {
@@ -26048,8 +26073,16 @@ index fd03a6c0c..c5e971860 100644
 +  if (asteria_mixed_text_.first == asked) return asteria_mixed_text_.second;
 +  std::string text;
 +  size_t begin = 0;
-+  for (const AsteriaSwitchless::Piece& piece :
-+       switchless->Split(keys, asteria_text_before_)) {
++  const std::vector<AsteriaSwitchless::Piece> pieces =
++      switchless->Split(keys, asteria_text_before_);
++  if (config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS &&
++      !asteria_kana_) {
++    asteria_kana_ = pieces.empty() ? switchless->IsJapanese(keys, asteria_text_before_)
++                                   : std::any_of(pieces.begin(), pieces.end(),
++                                                 [](const auto& piece) { return !piece.english; });
++    if (pieces.empty() && !asteria_kana_) text = keys;
++  }
++  for (const AsteriaSwitchless::Piece& piece : pieces) {
 +    const std::string typed = keys.substr(begin, piece.end - begin);
 +    begin = piece.end;
 +    if (piece.english) {
@@ -26103,6 +26136,8 @@ index fd03a6c0c..c5e971860 100644
 +}
 +
 +void EngineConverter::AsteriaSetTextBefore(const commands::Context& context) {
++  asteria_kana_ = false;
++  asteria_mixed_text_ = {};
 +  asteria_text_before_ = context.preceding_text();
 +  if (context.has_preceding_text()) return;
 +  for (const Segment& segment : segments_.history_segments()) {
@@ -26112,6 +26147,8 @@ index fd03a6c0c..c5e971860 100644
 +}
 +
 +void EngineConverter::AsteriaAddTextBefore(absl::string_view committed) {
++  asteria_kana_ = false;
++  asteria_mixed_text_ = {};
 +  absl::StrAppend(&asteria_text_before_, committed);
 +}
 +
@@ -26159,7 +26196,7 @@ index fd03a6c0c..c5e971860 100644
  }
  
  void EngineConverter::FillOutput(const composer::Composer& composer,
-@@ -1272,7 +2320,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +2335,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -26168,7 +26205,7 @@ index fd03a6c0c..c5e971860 100644
      }
    }
  
-@@ -1287,18 +2335,31 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,18 +2350,31 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -26202,7 +26239,7 @@ index fd03a6c0c..c5e971860 100644
    // All candidate words
    if (CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      FillAllCandidateWords(output->mutable_all_candidate_words());
-@@ -1315,10 +2376,69 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +2391,71 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -26215,6 +26252,8 @@ index fd03a6c0c..c5e971860 100644
 +bool EngineConverter::KotoriIsVisibleSuggestion(const converter::Candidate& candidate,
 +                                                absl::string_view key) const {
 +  if (config_->presentation_mode()) return false;
++  // Asteria: 「入力中の予測を出す」がオフ(docs/adr/0119)。候補は今までどおり作る(Space の結果を変えないため)。
++  if (!config_->asteria_show_predictions()) return false;
 +  const size_t key_chars = Util::CharsLen(key);
 +  if (key_chars < config_->kotori_suggest_min_chars()) return false;
 +  if (candidate.attributes & (converter::Attribute::REALTIME_CONVERSION |
@@ -26272,7 +26311,7 @@ index fd03a6c0c..c5e971860 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,9 +2453,24 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +2470,24 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
@@ -26297,7 +26336,7 @@ index fd03a6c0c..c5e971860 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1542,6 +2677,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
+@@ -1542,6 +2694,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
  }
  }  // namespace
  
@@ -26316,7 +26355,7 @@ index fd03a6c0c..c5e971860 100644
  void EngineConverter::AppendCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
  
-@@ -1562,15 +2709,56 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,15 +2726,56 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -26375,7 +26414,7 @@ index fd03a6c0c..c5e971860 100644
        candidate_list_visible_ = true;
      }
    }
-@@ -1621,6 +2809,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +2826,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -26391,7 +26430,7 @@ index fd03a6c0c..c5e971860 100644
    AppendCandidateList();
  }
  
-@@ -1630,6 +2827,16 @@ int EngineConverter::GetCandidateIndexForConverter(
+@@ -1630,6 +2844,16 @@ int EngineConverter::GetCandidateIndexForConverter(
    // If segment_index does not point to the focused segment, the value
    // should be always zero.
    if (segment_index != segment_index_) {
@@ -26408,7 +26447,7 @@ index fd03a6c0c..c5e971860 100644
      return 0;
    }
    return candidate_list_.focused_id();
-@@ -1675,8 +2882,14 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
+@@ -1675,8 +2899,14 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
  
  void EngineConverter::FillConversion(commands::Preedit* preedit) const {
    DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -26424,7 +26463,7 @@ index fd03a6c0c..c5e971860 100644
  }
  
  void EngineConverter::FillResult(commands::Result* result) const {
-@@ -1708,10 +2921,51 @@ void EngineConverter::FillCandidateWindow(
+@@ -1708,10 +2938,51 @@ void EngineConverter::FillCandidateWindow(
      return;
    }
  
@@ -26479,7 +26518,7 @@ index fd03a6c0c..c5e971860 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1800,6 +3054,16 @@ void EngineConverter::FillAllCandidateWords(
+@@ -1800,6 +3071,16 @@ void EngineConverter::FillAllCandidateWords(
                   << ", segments_size: " << segments_.conversion_segments_size();
      return;
    }
@@ -26496,7 +26535,7 @@ index fd03a6c0c..c5e971860 100644
    const Segment& segment = segments_.conversion_segment(segment_index_);
    output::FillAllCandidateWords(segment, candidate_list_, category, candidates);
  }
-@@ -1820,15 +3084,525 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,15 +3101,525 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -27022,7 +27061,7 @@ index fd03a6c0c..c5e971860 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +3610,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +3627,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -27031,7 +27070,7 @@ index fd03a6c0c..c5e971860 100644
    if (context.has_revision()) {
      revision_changed = (context.revision() != client_revision_);
 diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
-index 6d061cfca..ac04f81a8 100644
+index 6d061cfca..1c287ce8d 100644
 --- a/src/engine/engine_converter.h
 +++ b/src/engine/engine_converter.h
 @@ -32,18 +32,22 @@
@@ -27234,7 +27273,7 @@ index 6d061cfca..ac04f81a8 100644
    // Handles selected_indices for usage stats.
    void InitializeSelectedCandidateIndices();
    void UpdateSelectedCandidateIndex();
-@@ -424,6 +549,53 @@ class EngineConverter : public EngineConverterInterface {
+@@ -424,6 +549,55 @@ class EngineConverter : public EngineConverterInterface {
    int32_t client_revision_;
  
    bool candidate_list_visible_;
@@ -27267,6 +27306,8 @@ index 6d061cfca..ac04f81a8 100644
 +  std::string asteria_text_before_;  // 打ち始める前に書いてあった文(切り替えなし入力)
 +  // 切り替えなし入力で、最後に見分けた「前の文・打ったキー」と、その文。
 +  mutable std::pair<std::string, std::string> asteria_mixed_text_;
++  // 英字のまま打ち始める設定(docs/adr/0120)で、打っている文をもう日本語と決めたか。決めた後は、消しても英字に戻さない。
++  mutable bool asteria_kana_ = false;
 +  // 切り替えなし入力で、入力中の候補を作ったときに英語とみなした所(小文字)と、打ったキー。
 +  std::vector<std::string> asteria_english_;
 +  std::string asteria_english_keys_;
@@ -27401,7 +27442,7 @@ index f8e3b43ec..968dc9185 100644
        config::Config::SelectionShortcut selection_shortcut) = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..4b14d71aa 100644
+index 808058c64..03a8a6d9c 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -43,12 +43,17 @@
@@ -27511,7 +27552,7 @@ index 808058c64..4b14d71aa 100644
  TEST_F(EngineConverterTest, AppendCandidateListForRequestTypes) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3970,6 +4027,600 @@ TEST_F(EngineConverterTest, PredictWithContext) {
+@@ -3970,6 +4027,614 @@ TEST_F(EngineConverterTest, PredictWithContext) {
    EXPECT_TRUE(converter.Predict(*composer_, context));
  }
  
@@ -27697,6 +27738,20 @@ index 808058c64..4b14d71aa 100644
 +  converter.Suggest(*composer_, commands::Context());
 +  EXPECT_TRUE(shown().empty());
 +  config_->set_kotori_suggest_min_chars(4);
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_EQ(shown().size(), 2);
++  // 「入力中の予測を出す」がオフなら、窓を出さない。Space の結果は変わらない。
++  config_->set_asteria_show_predictions(false);
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_TRUE(shown().empty());
++  EXPECT_FALSE(converter.KotoriSuggestionVisible());
++  EXPECT_TRUE(converter.Convert(*composer_, commands::Context()));
++  commands::Output without_predictions;
++  converter.FillOutput(*composer_, &without_predictions);
++  ASSERT_EQ(without_predictions.preedit().segment_size(), 1);
++  EXPECT_EQ(without_predictions.preedit().segment(0).value(), "今日は");
++  converter.Cancel();
++  config_->set_asteria_show_predictions(true);
 +  converter.Suggest(*composer_, commands::Context());
 +  EXPECT_EQ(shown().size(), 2);
 +  // 窓を出さない欄。
@@ -28112,7 +28167,7 @@ index 808058c64..4b14d71aa 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5473,1593 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5487,1593 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -30402,7 +30457,7 @@ index ec0faf7e7..a75b28272 100644
  
    std::unique_ptr<config::Config> default_config;
 diff --git a/src/gui/config_dialog/config_dialog.cc b/src/gui/config_dialog/config_dialog.cc
-index abbf55d68..64a41fac2 100644
+index abbf55d68..059e04c5a 100644
 --- a/src/gui/config_dialog/config_dialog.cc
 +++ b/src/gui/config_dialog/config_dialog.cc
 @@ -30,12 +30,63 @@
@@ -30576,7 +30631,7 @@ index abbf55d68..64a41fac2 100644
  
    punctuationsSettingComboBox->addItem(QString::fromUtf8("、。"));
    punctuationsSettingComboBox->addItem(QString::fromUtf8("，．"));
-@@ -152,6 +273,478 @@ ConfigDialog::ConfigDialog()
+@@ -152,6 +273,479 @@ ConfigDialog::ConfigDialog()
    symbolsSettingComboBox->addItem(QString::fromUtf8("「」／"));
    symbolsSettingComboBox->addItem(QString::fromUtf8("[]・"));
  
@@ -30711,15 +30766,16 @@ index abbf55d68..64a41fac2 100644
 +      english_note->setWordWrap(true);
 +      english_note->setProperty("kotoriNote", true);
 +      l->addWidget(english_note);
-+      // Asteria: 内蔵 GPU(docs/adr/0078)。既定はオン。
-+      kotoriIntegratedGpuCheckBox_ = new QCheckBox(QString::fromUtf8("内蔵 GPU で AI を動かす"), page);
-+      kotoriIntegratedGpuCheckBox_->setObjectName("kotoriIntegratedGpu");
-+      kotoriIntegratedGpuCheckBox_->setStyleSheet("font-weight: 600;");
-+      l->addWidget(kotoriIntegratedGpuCheckBox_);
-+      auto *igpu_note = new QLabel(QString::fromUtf8("専用の GPU がない PC で、CPU の代わりに内蔵 GPU を使い、専用の GPU と同じ品質で動かします。専用の GPU がある PC では変わりません。反映には PC の再起動が必要です。"), page);
-+      igpu_note->setWordWrap(true);
-+      igpu_note->setProperty("kotoriNote", true);
-+      l->addWidget(igpu_note);
++      // Asteria: AI モデル(docs/adr/0119)。並びは config::Config::AsteriaAiModel と同じ。
++      auto *model_row = new QHBoxLayout();
++      model_row->addLayout(heading("AI モデル", "軽量は GPU を使いません。選ぶとすぐに替わります。"));
++      model_row->addStretch();
++      asteriaAiModelComboBox_ = new QComboBox(page);
++      asteriaAiModelComboBox_->setObjectName("asteriaAiModel");
++      asteriaAiModelComboBox_->addItem(QString::fromUtf8("高精度(GPU)"));
++      asteriaAiModelComboBox_->addItem(QString::fromUtf8("軽量(CPU)"));
++      model_row->addWidget(asteriaAiModelComboBox_);
++      l->addLayout(model_row);
 +    }
 +
 +    // 3. 診断情報(作業カード 42、SPEC 13.3)。入力した文字は含めない。送信もしない。
@@ -30825,7 +30881,7 @@ index abbf55d68..64a41fac2 100644
 +                     SLOT(EnableApplyButton()));
 +    QObject::connect(kotoriLiveConversionCheckBox_, SIGNAL(stateChanged(int)), this,
 +                     SLOT(EnableApplyButton()));
-+    QObject::connect(kotoriIntegratedGpuCheckBox_, SIGNAL(stateChanged(int)), this,
++    QObject::connect(asteriaAiModelComboBox_, SIGNAL(currentIndexChanged(int)), this,
 +                     SLOT(EnableApplyButton()));
 +    QObject::connect(kotoriHomophoneHintsCheckBox_, SIGNAL(stateChanged(int)), this,
 +                     SLOT(EnableApplyButton()));
@@ -31055,7 +31111,7 @@ index abbf55d68..64a41fac2 100644
    keymapSettingComboBox->addItem(tr("Custom keymap"));
    keymapSettingComboBox->addItem(tr("ATOK"));
    keymapSettingComboBox->addItem(tr("MS-IME"));
-@@ -217,6 +810,14 @@ ConfigDialog::ConfigDialog()
+@@ -217,6 +811,14 @@ ConfigDialog::ConfigDialog()
        ->setText(tr("Cancel"));
    configDialogButtonBox->button(QDialogButtonBox::Apply)->setText(tr("Apply"));
  
@@ -31070,7 +31126,7 @@ index abbf55d68..64a41fac2 100644
    // signal/slot
    QObject::connect(configDialogButtonBox, SIGNAL(clicked(QAbstractButton *)),
                     this, SLOT(clicked(QAbstractButton *)));
-@@ -250,8 +851,12 @@ ConfigDialog::ConfigDialog()
+@@ -250,8 +852,12 @@ ConfigDialog::ConfigDialog()
                     SIGNAL(clicked()), this, SLOT(LaunchAdministrationDialog()));
  
    // Event handlers to enable 'Apply' button.
@@ -31085,7 +31141,7 @@ index abbf55d68..64a41fac2 100644
    Connect(findChildren<QCheckBox *>(), SIGNAL(clicked()), this,
            SLOT(EnableApplyButton()));
    Connect(findChildren<QComboBox *>(), SIGNAL(activated(int)), this,
-@@ -299,6 +904,49 @@ ConfigDialog::ConfigDialog()
+@@ -299,6 +905,49 @@ ConfigDialog::ConfigDialog()
    dictionaryPreloadingAndUACLabel->setVisible(false);
  #endif  // _WIN32
  
@@ -31135,7 +31191,7 @@ index abbf55d68..64a41fac2 100644
  #ifdef __linux__
    // On Linux, disable all fields for UsageStats
    usageStatsLabel->setEnabled(false);
-@@ -312,6 +960,7 @@ ConfigDialog::ConfigDialog()
+@@ -312,6 +961,7 @@ ConfigDialog::ConfigDialog()
  #endif  // __linux__
  
    GuiUtil::ReplaceWidgetLabels(this);
@@ -31143,7 +31199,7 @@ index abbf55d68..64a41fac2 100644
  
    Reload();
  
-@@ -324,6 +973,275 @@ ConfigDialog::ConfigDialog()
+@@ -324,6 +974,275 @@ ConfigDialog::ConfigDialog()
  #ifdef CHANNEL_DEV
    usageStatsCheckBox->setEnabled(false);
  #endif  // CHANNEL_DEV
@@ -31419,7 +31475,7 @@ index abbf55d68..64a41fac2 100644
  }
  
  bool ConfigDialog::SetConfig(const config::Config &config) {
-@@ -383,6 +1301,27 @@ bool ConfigDialog::Update() {
+@@ -383,6 +1302,29 @@ bool ConfigDialog::Update() {
      return false;
    }
  
@@ -31437,6 +31493,8 @@ index abbf55d68..64a41fac2 100644
 +    QMessageBox::critical(this, windowTitle(), tr("Failed to update config"));
 +    return false;
 +  }
++  // Asteria: AI モデルは、次に打つのを待たずに切り替えてもらう(LmRewriter::Reload)。
++  if (config.asteria_ai_model() != base_config_.asteria_ai_model()) client_->Reload();
 +  base_config_ = config;
 +  if (kotoriSupportReminderCheckBox_ != nullptr) {
 +    QSettings reminder(KotoriSupportReminderPath(), QSettings::IniFormat);
@@ -31447,7 +31505,7 @@ index abbf55d68..64a41fac2 100644
  #if defined(_WIN32)
    if ((initial_preedit_method_ != static_cast<int>(config.preedit_method())) ||
        (initial_use_keyboard_to_change_preedit_method_ !=
-@@ -405,16 +1344,16 @@ bool ConfigDialog::Update() {
+@@ -405,16 +1347,16 @@ bool ConfigDialog::Update() {
    }
  #endif  // _WIN32
  
@@ -31472,7 +31530,7 @@ index abbf55d68..64a41fac2 100644
    }
  #endif  // _WIN32
  
-@@ -430,6 +1369,9 @@ bool ConfigDialog::Update() {
+@@ -430,6 +1372,9 @@ bool ConfigDialog::Update() {
    }
  #endif  // __APPLE__
  
@@ -31482,7 +31540,7 @@ index abbf55d68..64a41fac2 100644
    return true;
  }
  
-@@ -524,6 +1466,20 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
+@@ -524,6 +1469,22 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
    custom_keymap_table_ = config.custom_keymap_table();
    custom_roman_table_ = config.custom_roman_table();
  
@@ -31495,7 +31553,9 @@ index abbf55d68..64a41fac2 100644
 +  kotoriLmPredictCheckBox_->setChecked(config.kotori_lm_predict());
 +  kotoriShareInputModeCheckBox_->setChecked(config.asteria_share_input_mode());
 +  kotoriLiveConversionCheckBox_->setChecked(config.kotori_live_conversion());
-+  kotoriIntegratedGpuCheckBox_->setChecked(config.asteria_use_integrated_gpu());
++  config::Config ai_config = config;
++  AsteriaAdoptAiModel(KotoriGpuVramGb(), &ai_config);
++  asteriaAiModelComboBox_->setCurrentIndex(static_cast<int>(ai_config.asteria_ai_model()));
 +  kotoriHomophoneHintsCheckBox_->setChecked(config.kotori_homophone_hints());
 +  kotoriRomajiEnglishCheckBox_->setChecked(config.kotori_romaji_english());
 +  kotoriLmQualityComboBox_->setEnabled(config.kotori_lm_enabled());
@@ -31503,7 +31563,7 @@ index abbf55d68..64a41fac2 100644
    // tab2
    SET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
                 history_learning_level);
-@@ -571,6 +1527,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
+@@ -571,6 +1532,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
  
    suggestionsSizeSpinBox->setValue(
        std::clamp<int>(config.suggestions_size(), 1, 9));
@@ -31512,7 +31572,7 @@ index abbf55d68..64a41fac2 100644
  
    // tab5
    SetSendStatsCheckBox();
-@@ -612,6 +1570,18 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
+@@ -612,6 +1575,20 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
      config->set_custom_roman_table(custom_roman_table_);
    }
  
@@ -31524,14 +31584,16 @@ index abbf55d68..64a41fac2 100644
 +  config->set_asteria_share_input_mode(
 +      kotoriShareInputModeCheckBox_->isChecked());
 +  config->set_kotori_live_conversion(kotoriLiveConversionCheckBox_->isChecked());
-+  config->set_asteria_use_integrated_gpu(kotoriIntegratedGpuCheckBox_->isChecked());
++  config->set_asteria_ai_model(static_cast<config::Config::AsteriaAiModel>(
++      asteriaAiModelComboBox_->currentIndex()));
++  config->clear_asteria_use_integrated_gpu();
 +  config->set_kotori_homophone_hints(kotoriHomophoneHintsCheckBox_->isChecked());
 +  config->set_kotori_romaji_english(kotoriRomajiEnglishCheckBox_->isChecked());
 +
    // tab2
    GET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
                 history_learning_level);
-@@ -664,6 +1634,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
+@@ -664,6 +1641,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
  
    config->set_suggestions_size(
        static_cast<uint32_t>(suggestionsSizeSpinBox->value()));
@@ -31540,7 +31602,7 @@ index abbf55d68..64a41fac2 100644
  
    // tab5
    GetSendStatsCheckBox();
-@@ -846,6 +1818,11 @@ void ConfigDialog::LaunchAdministrationDialog() {
+@@ -846,6 +1825,11 @@ void ConfigDialog::LaunchAdministrationDialog() {
  
  void ConfigDialog::EnableApplyButton() {
    configDialogButtonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
@@ -31553,7 +31615,7 @@ index abbf55d68..64a41fac2 100644
  
  // Catch MouseButtonRelease event to toggle the CheckBoxes
 diff --git a/src/gui/config_dialog/config_dialog.h b/src/gui/config_dialog/config_dialog.h
-index 85e1c0075..c71943de4 100644
+index 85e1c0075..9d7c479f7 100644
 --- a/src/gui/config_dialog/config_dialog.h
 +++ b/src/gui/config_dialog/config_dialog.h
 @@ -33,6 +33,12 @@
@@ -31583,7 +31645,7 @@ index 85e1c0075..c71943de4 100644
 +  QCheckBox *kotoriSupportReminderCheckBox_ = nullptr;
 +  // Asteria: ライブ変換と内蔵 GPU(docs/adr/0077、0078)。
 +  QCheckBox *kotoriLiveConversionCheckBox_ = nullptr;
-+  QCheckBox *kotoriIntegratedGpuCheckBox_ = nullptr;
++  QComboBox *asteriaAiModelComboBox_ = nullptr;
 +  QCheckBox *kotoriHomophoneHintsCheckBox_ = nullptr;
 +  QCheckBox *kotoriRomajiEnglishCheckBox_ = nullptr;
 +  // Asteria: 予測を出し始める文字数(docs/adr/0081)。
@@ -32111,10 +32173,10 @@ index 000000000..814eb1e30
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..1499eee2d
+index 000000000..ed038ec21
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,785 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -32129,19 +32191,27 @@ index 000000000..1499eee2d
 +#include <QSysInfo>
 +#include <QDateTime>
 +#include <QDir>
++#include <algorithm>
 +#include <cmath>
++#include <map>
 +#include <memory>
++#include <sstream>
 +#include <string>
 +#include <utility>
++#include <vector>
 +
 +#include "absl/log/log.h"
++#include "absl/strings/str_split.h"
 +#include "base/file_util.h"
 +#include "base/kotori_diagnostics.h"
 +#include "base/system_util.h"
 +#include "base/version.h"
++#include "composer/key_parser.h"
 +#include "config/config_handler.h"
 +#include "rewriter/kotori_model_catalog.h"
 +#include "gui/config_dialog/kotori_settings_data.h"
++#include "protocol/commands.pb.h"
++#include "session/keymap.h"
 +#include "google/protobuf/descriptor.h"
 +#include "google/protobuf/message.h"
 +
@@ -32189,6 +32259,7 @@ index 000000000..1499eee2d
 +    {"use_mode_indicator", 0, 0},
 +    {"asteria_share_input_mode", 0, 0},
 +    // 予測
++    {"asteria_show_predictions", 0, 0},
 +    {"use_history_suggest", 0, 0},
 +    {"use_dictionary_suggest", 0, 0},
 +    {"use_realtime_conversion", 0, 0},
@@ -32204,19 +32275,21 @@ index 000000000..1499eee2d
 +    {"kotori_live_conversion", 0, 0},
 +    {"kotori_homophone_hints", 0, 0},
 +    {"kotori_romaji_english", 0, 0},
-+    {"asteria_use_integrated_gpu", 0, 0},
++    {"asteria_ai_model", 0, 1},
 +    {"asteria_release_idle_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
 +    {"asteria_settings_theme", 0, 2},
 +    {"asteria_space_skips_reading_top", 0, 0},
 +    {"asteria_doubtful_words_first", 0, 0},
 +    {"asteria_switchless", 0, 0},
++    {"asteria_multi_type_start", 0, 1},
 +    {"asteria_mistake_action", 0, 2},
 +    {"kotori_recent_conversions", 0, 0},
 +};
 +
 +constexpr char kLocalUsageDictionary[] = "use_local_usage_dictionary";
 +constexpr char kCharacterFormRules[] = "character_form_rules";
++constexpr char kKeyBindings[] = "asteria_key_bindings";
 +// 全角・半角の表の文字の種類。カタカナの「打っている間」は全角のまま(Mozc と同じ)。
 +constexpr char kKatakanaGroup[] = "ア";
 +
@@ -32247,6 +32320,84 @@ index 000000000..1499eee2d
 +}
 +
 +QJsonObject Ok() { return QJsonObject{{"ok", true}}; }
++
++// 選んだキーだけを持つ設定(比べるため)。
++config::Config WithOnlyKeyBindings(const config::Config &config) {
++  config::Config only;
++  *only.mutable_asteria_key_bindings() = config.asteria_key_bindings();
++  return only;
++}
++
++// Asteria: 働きを選べるキーか(docs/adr/0121)。文字を打つキーと、Enter・矢印などをそのまま割り当てると、打てなくなる。
++bool AssignableKey(const std::string &name) {
++  commands::KeyEvent key;
++  if (name.empty() || name.size() > 40 || !KeyParser::ParseKey(name, &key)) return false;
++  const auto &modifiers = key.modifier_keys();
++  const auto has = [&modifiers](commands::KeyEvent::ModifierKey modifier) {
++    return std::find(modifiers.begin(), modifiers.end(), modifier) != modifiers.end();
++  };
++  for (const int modifier : modifiers) {
++    if (modifier != commands::KeyEvent::CTRL && modifier != commands::KeyEvent::SHIFT) return false;
++  }
++  if (key.has_key_code()) return has(commands::KeyEvent::CTRL);
++  if (!key.has_special_key()) return false;
++  switch (key.special_key()) {
++    case commands::KeyEvent::SPACE:
++      return !modifiers.empty();
++    case commands::KeyEvent::HANKAKU:
++    case commands::KeyEvent::KANA:
++    case commands::KeyEvent::KATAKANA:
++    case commands::KeyEvent::CAPS_LOCK:
++      return modifiers.empty();
++    case commands::KeyEvent::HENKAN:
++    case commands::KeyEvent::MUHENKAN:
++      return true;
++    default:
++      return key.special_key() >= commands::KeyEvent::F1 &&
++             key.special_key() <= commands::KeyEvent::F24;
++  }
++}
++
++// Asteria: 割り当ての表 `table` で、オンとオフと変換し直しに使っているキー([キー, 働き] の並び)。
++QJsonArray KeysInKeymap(const std::string &table) {
++  struct Commands {
++    std::string direct, empty;
++  };
++  std::map<std::string, Commands> keys;
++  std::istringstream lines(table);
++  for (std::string line; std::getline(lines, line);) {
++    while (!line.empty() && line.back() == '\r') line.pop_back();
++    const std::vector<std::string> cells = absl::StrSplit(line, '\t', absl::SkipEmpty());
++    if (cells.size() != 3) continue;
++    if (cells[0] == "DirectInput" || cells[0] == "Direct") keys[cells[1]].direct = cells[2];
++    if (cells[0] == "Precomposition") keys[cells[1]].empty = cells[2];
++  }
++  // ふつうのキーボードにないキー(ON・OFF・F13)と、別のキーと組み合わせて届くキー(漢字・カタカナ)は、画面に出さない。
++  for (const char *hidden : {"ON", "OFF", "F13", "Kanji", "Katakana"}) keys.erase(hidden);
++  QJsonArray found;
++  for (const auto &[key, commands] : keys) {
++    const bool on = commands.direct == "IMEOn" || commands.direct == "CompositionModeHiragana" ||
++                    commands.direct == "InputModeHiragana";
++    const bool off = commands.empty == "IMEOff" || commands.empty == "CancelAndIMEOff";
++    // オンのときに押すと別の働きをするキー(MS-IME の割り当ての英数)は、「オンにする」キーとは言えない。
++    const bool stays_on = commands.empty.empty() || commands.empty == "IMEOn" ||
++                          commands.empty == "CompositionModeHiragana" ||
++                          commands.empty == "InputModeHiragana";
++    if (on && !off && !stays_on) continue;
++    int action = 0;
++    if (on || off) {
++      action = on && off ? config::Config::KEY_TOGGLES
++               : on      ? config::Config::KEY_TURNS_ON
++                         : config::Config::KEY_TURNS_OFF;
++    } else if (commands.direct == "Reconvert" || commands.empty == "Reconvert") {
++      action = config::Config::KEY_RECONVERTS;
++    } else {
++      continue;
++    }
++    found.append(QJsonArray{QString::fromStdString(key == "Eisu" ? "CapsLock" : key), action});
++  }
++  return found;
++}
 +
 +}  // namespace
 +
@@ -32296,6 +32447,12 @@ index 000000000..1499eee2d
 +        {"conversion", static_cast<int>(rule.conversion_character_form())}});
 +  }
 +  json[kCharacterFormRules] = rules;
++  QJsonArray bindings;
++  for (const auto &binding : config.asteria_key_bindings()) {
++    bindings.append(QJsonObject{{"key", QString::fromStdString(binding.key())},
++                                {"action", static_cast<int>(binding.action())}});
++  }
++  json[kKeyBindings] = bindings;
 +  return json;
 +}
 +
@@ -32362,6 +32519,27 @@ index 000000000..1499eee2d
 +      }
 +      if (before != after) {
 +        *config.mutable_character_form_rules() = rules.character_form_rules();
++      }
++      continue;
++    }
++    if (name == QLatin1String(kKeyBindings)) {
++      if (!value.isArray() || value.toArray().size() > 32) return false;
++      config::Config chosen;
++      for (const QJsonValue &item : value.toArray()) {
++        const std::string key = item.toObject().value("key").toString().toStdString();
++        int action = 0;
++        if (!AssignableKey(key) ||
++            !IntegerIn(item.toObject().value("action"), 0, config::Config::KEY_DOES_NOTHING,
++                       &action)) {
++          return false;
++        }
++        auto *added = chosen.add_asteria_key_bindings();
++        added->set_key(key);
++        added->set_action(static_cast<config::Config::AsteriaKeyAction>(action));
++      }
++      if (!keymap::KeyMapManager::IsSameKeyMapManagerApplicable(
++              WithOnlyKeyBindings(config), chosen)) {
++        *config.mutable_asteria_key_bindings() = chosen.asteria_key_bindings();
 +      }
 +      continue;
 +    }
@@ -32433,6 +32611,19 @@ index 000000000..1499eee2d
 +  return QFileInfo(support_reminder_path_).absoluteDir().filePath("update.ini");
 +}
 +
++QJsonObject KotoriSettingsBridge::KeymapKeys() {
++  QJsonObject keys;
++  for (const auto keymap : {config::Config::NONE, config::Config::CUSTOM, config::Config::ATOK,
++                            config::Config::MSIME, config::Config::KOTOERI}) {
++    const bool custom = keymap == config::Config::CUSTOM && !base_.custom_keymap_table().empty();
++    keys[QString::number(static_cast<int>(keymap))] = KeysInKeymap(
++        custom ? base_.custom_keymap_table()
++               : host_->PresetKeymap(keymap == config::Config::CUSTOM ? config::Config::NONE
++                                                                      : keymap));
++  }
++  return keys;
++}
++
 +QJsonObject KotoriSettingsBridge::Environment() {
 +  QSettings reminder(support_reminder_path_, QSettings::IniFormat);
 +  return QJsonObject{
@@ -32445,6 +32636,7 @@ index 000000000..1499eee2d
 +                         .toBool()},
 +      {"keymapCustomized", !base_.custom_keymap_table().empty()},
 +      {"romanTableCustomized", !base_.custom_roman_table().empty()},
++      {"keymapKeys", KeymapKeys()},
 +      {"highContrast", KotoriHighContrast()},
 +  };
 +}
@@ -32455,6 +32647,7 @@ index 000000000..1499eee2d
 +    return Fail(QString::fromUtf8(
 +        "今の設定を読み込めませんでした。変換エンジンを起動し直してから、もう一度開いてください。"));
 +  }
++  AsteriaAdoptAiModel(host_->GpuVramGb(), &config);
 +  base_ = config;
 +  QJsonObject result = Ok();
 +  result["config"] = ConfigToJson(base_);
@@ -32495,14 +32688,18 @@ index 000000000..1499eee2d
 +  if (config.use_mode_indicator() != base_.use_mode_indicator()) {
 +    notices.append(QString::fromUtf8("入力モードの表示は、新しく開いたアプリから有効になります。"));
 +  }
-+  if (config.asteria_use_integrated_gpu() != base_.asteria_use_integrated_gpu()) {
-+    notices.append(QString::fromUtf8("内蔵 GPU の設定は、PC を再起動すると有効になります。"));
++  if (!keymap::KeyMapManager::IsSameKeyMapManagerApplicable(WithOnlyKeyBindings(config),
++                                                            WithOnlyKeyBindings(base_))) {
++    notices.append(QString::fromUtf8("キーの設定は、新しく開いたアプリから有効になります。"));
 +  }
++  const bool ai_model_changed = config.asteria_ai_model() != base_.asteria_ai_model();
 +  QString message;
 +  if (config.SerializeAsString() != base_.SerializeAsString() &&
 +      !StoreConfig(config, &message)) {
 +    return Fail(message);
 +  }
++  // Asteria: AI モデルは、次に打つのを待たずに切り替えてもらう(LmRewriter::Reload)。頼めなくても、次の変換で替わる。
++  if (ai_model_changed) client_->Reload();
 +  // Windows の設定と応援のお願いは、変わったときだけ書く(部分的な失敗を成功と見せない)。
 +  const QJsonObject env = request.value("env").toObject();
 +  if (env.contains("imeHotKeyDisabled")) {
@@ -32547,6 +32744,8 @@ index 000000000..1499eee2d
 +  result["state"] = sample_->ai_state;
 +  result["ai"] = sample_->ai;
 +  result["models"] = sample_->models;
++  result["device"] = sample_->device;
++  if (sample_->gpu_usable) result["gpuUsable"] = *sample_->gpu_usable;
 +  if (sample_->server_ram_mib) {
 +    result["memoryGb"] = *sample_->server_ram_mib / 1024.0;
 +  }
@@ -32765,10 +32964,10 @@ index 000000000..1499eee2d
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..5e832a108
+index 000000000..7eeb9eb25
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,94 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -32847,6 +33046,8 @@ index 000000000..5e832a108
 +  QJsonObject DeleteModel(const QString &id);
 +  bool StoreConfig(const config::Config &config, QString *message);
 +  QJsonObject Environment();
++  // Asteria: それぞれのキーの割り当てで、オンとオフと変換し直しに使っているキー(docs/adr/0121)。
++  QJsonObject KeymapKeys();
 +  // 新しい版を知らせる設定(update.ini)。応援のお願いの設定と同じフォルダー。asteria_updater.exe も読む。
 +  QString UpdateSettingsPath() const;
 +
@@ -32863,10 +33064,10 @@ index 000000000..5e832a108
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..c5d6e4ddb
+index 000000000..8db583dea
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,679 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -33146,7 +33347,7 @@ index 000000000..c5d6e4ddb
 +  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
 +  QJsonObject config = Load(bridge).value("config").toObject();
 +  config["preedit_method"] = 1;
-+  config["asteria_use_integrated_gpu"] = false;  // 既定はオン
++  config["use_mode_indicator"] = false;  // 既定はオン
 +  EXPECT_CALL(client_, SetConfig(_)).WillOnce(Return(true));
 +  const QJsonArray notices =
 +      bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
@@ -33201,6 +33402,127 @@ index 000000000..c5d6e4ddb
 +  EXPECT_TRUE(result.value("ok").toBool());
 +  EXPECT_TRUE(result.value("notices").toArray().isEmpty());
 +  EXPECT_TRUE(saved.asteria_release_idle_gpu());
++}
++
++// Asteria: AI モデル(docs/adr/0119)。はじめは高精度。替えたら、打つのを待たずに切り替えてもらう。
++TEST_F(KotoriSettingsBridgeTest, AiModelSwitchesWithoutRestart) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_EQ(config.value("asteria_ai_model").toInt(-1), config::Config::ASTERIA_AI_ACCURATE);
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_))
++      .WillRepeatedly(DoAll(SaveArg<0>(&saved), Return(true)));
++  EXPECT_CALL(client_, Reload()).Times(1).WillOnce(Return(true));
++  config["asteria_ai_model"] = config::Config::ASTERIA_AI_LIGHT;
++  QJsonObject result = bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}});
++  EXPECT_TRUE(result.value("ok").toBool());
++  EXPECT_TRUE(result.value("notices").toArray().isEmpty());
++  EXPECT_EQ(saved.asteria_ai_model(), config::Config::ASTERIA_AI_LIGHT);
++  // ほかの項目だけの保存では頼まない。
++  config["incognito_mode"] = true;
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++}
++
++// Asteria: 前の版で「内蔵 GPU で AI を動かす」をオフにした人には、軽量を選んだ形で見せる。高精度に替えれば内蔵 GPU も使う。
++TEST_F(KotoriSettingsBridgeTest, OldIntegratedGpuSwitchBecomesLightModel) {
++  config_.set_asteria_use_integrated_gpu(false);
++  host_.vram = 0.5;
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_EQ(config.value("asteria_ai_model").toInt(-1), config::Config::ASTERIA_AI_LIGHT);
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
++  config["asteria_ai_model"] = config::Config::ASTERIA_AI_ACCURATE;
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_TRUE(saved.has_asteria_ai_model());
++  EXPECT_EQ(saved.asteria_ai_model(), config::Config::ASTERIA_AI_ACCURATE);
++  EXPECT_TRUE(saved.asteria_use_integrated_gpu());
++}
++
++// 専用の GPU がある PC では、前のスイッチは効いていなかったので、高精度のまま。
++TEST_F(KotoriSettingsBridgeTest, OldIntegratedGpuSwitchIsIgnoredWithDedicatedGpu) {
++  config_.set_asteria_use_integrated_gpu(false);
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  const QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_EQ(config.value("asteria_ai_model").toInt(-1), config::Config::ASTERIA_AI_ACCURATE);
++}
++
++// Asteria: 好きなキーの割り当て(docs/adr/0121)と、MultiType の打ち始め(docs/adr/0120)。
++TEST_F(KotoriSettingsBridgeTest, KeyBindingsAndMultiTypeStart) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_TRUE(config.value("asteria_key_bindings").isArray());
++  EXPECT_TRUE(config.value("asteria_key_bindings").toArray().isEmpty());
++  EXPECT_EQ(config.value("asteria_multi_type_start").toInt(-1),
++            config::Config::MULTI_TYPE_START_LETTERS);
++  config["asteria_key_bindings"] =
++      QJsonArray{QJsonObject{{"key", "CapsLock"}, {"action", config::Config::KEY_TOGGLES}},
++                 QJsonObject{{"key", "Ctrl Space"}, {"action", config::Config::KEY_TURNS_OFF}}};
++  config["asteria_multi_type_start"] = config::Config::MULTI_TYPE_START_KANA;
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
++  const QJsonObject result = bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}});
++  EXPECT_TRUE(result.value("ok").toBool());
++  EXPECT_EQ(result.value("notices").toArray().size(), 1);  // 開いているアプリには、変換キーが届かない。
++  ASSERT_EQ(saved.asteria_key_bindings_size(), 2);
++  EXPECT_EQ(saved.asteria_key_bindings(0).key(), "CapsLock");
++  EXPECT_EQ(saved.asteria_key_bindings(0).action(), config::Config::KEY_TOGGLES);
++  EXPECT_EQ(saved.asteria_key_bindings(1).key(), "Ctrl Space");
++  EXPECT_EQ(saved.asteria_key_bindings(1).action(), config::Config::KEY_TURNS_OFF);
++  EXPECT_EQ(saved.asteria_multi_type_start(), config::Config::MULTI_TYPE_START_KANA);
++}
++
++// 文字を打つキーなどを割り当てると打てなくなるので、断る。
++TEST_F(KotoriSettingsBridgeTest, KeysForTypingAreNotAssignable) {
++  config::Config base;
++  QString error;
++  for (const char* key : {"a", "Shift a", "Space", "Enter", "Tab", "Left", "Backspace", "Alt F1", "", "Nani"}) {
++    EXPECT_FALSE(KotoriSettingsBridge::JsonToConfig(
++        QJsonObject{{"asteria_key_bindings", QJsonArray{QJsonObject{{"key", key}, {"action", 0}}}}},
++        &base, &error))
++        << key;
++  }
++  EXPECT_EQ(base.asteria_key_bindings_size(), 0);
++  for (const char* key : {"CapsLock", "Hankaku/Zenkaku", "Henkan", "Shift Henkan", "Ctrl Space", "Ctrl j", "F13"}) {
++    EXPECT_TRUE(KotoriSettingsBridge::JsonToConfig(
++        QJsonObject{{"asteria_key_bindings", QJsonArray{QJsonObject{{"key", key}, {"action", 4}}}}},
++        &base, &error))
++        << key;
++  }
++}
++
++// 画面に並べる、もとの割り当てのキー。
++TEST_F(KotoriSettingsBridgeTest, ShowsKeysOfTheKeymap) {
++  config_.set_session_keymap(config::Config::CUSTOM);
++  config_.set_custom_keymap_table(
++      "status\tkey\tcommand\nDirectInput\tHankaku/Zenkaku\tIMEOn\nPrecomposition\tHankaku/Zenkaku\tIMEOff\n"
++      "DirectInput\tEisu\tIMEOn\nPrecomposition\tEisu\tToggleAlphanumericMode\n"
++      "DirectInput\tHiragana\tIMEOn\nPrecomposition\tCtrl m\tIMEOff\nPrecomposition\tHenkan\tReconvert\n"
++      "DirectInput\tON\tIMEOn\nPrecomposition\tLeft\tCommit\n");
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  const QJsonArray keys =
++      Load(bridge).value("env").toObject().value("keymapKeys").toObject().value("0").toArray();
++  EXPECT_EQ(keys, (QJsonArray{QJsonArray{"Ctrl m", config::Config::KEY_TURNS_OFF},
++                              QJsonArray{"Hankaku/Zenkaku", config::Config::KEY_TOGGLES},
++                              QJsonArray{"Henkan", config::Config::KEY_RECONVERTS},
++                              QJsonArray{"Hiragana", config::Config::KEY_TURNS_ON}}));
++}
++
++TEST_F(KotoriSettingsBridgeTest, PredictionsAreShownByDefault) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_TRUE(config.value("asteria_show_predictions").toBool());
++  config["asteria_show_predictions"] = false;
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_FALSE(saved.asteria_show_predictions());
 +}
 +
 +// Asteria: 言葉の間違いを見つけたときの動き(#394、docs/adr/0103)。はじめは「知らせる」。
@@ -33427,10 +33749,10 @@ index 000000000..c5d6e4ddb
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..4d032941f
+index 000000000..5e097f486
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,442 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -33534,15 +33856,14 @@ index 000000000..4d032941f
 +      const QString name = QString::fromWCharArray(best_name.c_str());
 +      QString text;
 +      // AI を載せるのは専用 GPU で VRAM が 3 GB 以上のときだけ(rewriter/llama_runtime.h)。
-+      // 内蔵 GPU(専用の VRAM が少ない)は、設定「内蔵 GPU で AI を動かす」(既定オン)で使う(docs/adr/0078)。
++      // 内蔵 GPU(専用の VRAM が少ない)は、PC のメモリに余裕があれば使う(docs/adr/0078)。
 +      if (gb >= 3.0) {
 +        text = QString::fromUtf8("このPCのGPU: %1（VRAM %2 GB）。AI はこの GPU で動きます。")
 +                   .arg(name)
 +                   .arg(gb, 0, 'f', 0);
 +      } else {
 +        text = QString::fromUtf8(
-+                   "このPCのGPU: %1（VRAM %2 GB）。内蔵 GPU なら、「内蔵 GPU で AI を動かす」がオンのとき"
-+                   "専用の GPU と同じ品質で動きます。")
++                   "このPCのGPU: %1（VRAM %2 GB）。PC のメモリに余裕があれば、AI はこの GPU で動きます。")
 +                   .arg(name)
 +                   .arg(gb, 0, 'f', 1);
 +      }
@@ -33623,6 +33944,8 @@ index 000000000..4d032941f
 +  ai_seconds.reset();
 +  ai_calls.reset();
 +  ai_state = "unknown";
++  device.clear();
++  gpu_usable.reset();
 +  const KotoriStatus status = ReadKotoriStatus();
 +  const auto value = [&](const char *key) {
 +    const auto found = status.find(key);
@@ -33688,6 +34011,8 @@ index 000000000..4d032941f
 +  if (active) {
 +    ai = QString::fromUtf8(FormatKotoriAiStatus(status).c_str());
 +    ai_state = value("state");
++    device = value("device");
++    if (!value("gpu_usable").isEmpty()) gpu_usable = value("gpu_usable") == QLatin1String("1");
 +    if ((ai_state == "llm" || ai_state == "zenz") && !value("missing").isEmpty()) {
 +      ai_state = "degraded";
 +    }
@@ -33762,6 +34087,15 @@ index 000000000..4d032941f
 +#else
 +  ai = QString::fromUtf8(FormatKotoriAiStatus(status).c_str());
 +#endif
++}
++
++void AsteriaAdoptAiModel(double vram_gb, config::Config *config) {
++  if (config->has_asteria_ai_model() || config->asteria_use_integrated_gpu() ||
++      vram_gb >= 3.0) {
++    return;
++  }
++  config->set_asteria_ai_model(config::Config::ASTERIA_AI_LIGHT);
++  config->clear_asteria_use_integrated_gpu();
 +}
 +
 +QString KotoriDuration(qint64 ms) {
@@ -33863,10 +34197,10 @@ index 000000000..4d032941f
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.h b/src/gui/config_dialog/kotori_settings_data.h
 new file mode 100644
-index 000000000..0c3b332bb
+index 000000000..d928cd3d1
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,99 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -33880,6 +34214,8 @@ index 000000000..0c3b332bb
 +#include <map>
 +#include <optional>
 +#include <string>
++
++#include "protocol/config.pb.h"
 +
 +#ifdef _WIN32
 +#include <windows.h>
@@ -33917,6 +34253,9 @@ index 000000000..0c3b332bb
 + public:
 +  QString ai, models, inference, server_memory, server_cpu, pc_memory, pc_cpu;
 +  QString ai_state;
++  // Asteria: AI を動かしている機器("CPU" か GPU の名前)と、AI を載せられる GPU があるか。まだ分からなければ空。
++  QString device;
++  std::optional<bool> gpu_usable;
 +  std::optional<double> pc_cpu_load, pc_memory_load, server_cpu_load,
 +      server_ram_mib, ai_seconds;
 +  std::optional<quint64> ai_calls;
@@ -33941,6 +34280,9 @@ index 000000000..0c3b332bb
 +  QString title, value, total;
 +};
 +QString KotoriDuration(qint64 ms);
++// Asteria: 前の版の「内蔵 GPU で AI を動かす」をオフにしていた人の設定を、今の「AI モデル: 軽量」に読み替える
++// (docs/adr/0119)。vram_gb は GPU の専用メモリ。専用の GPU がある PC では、前のスイッチは効いていなかったので変えない。
++void AsteriaAdoptAiModel(double vram_gb, config::Config *config);
 +std::array<KotoriUsageTile, 4> KotoriUsageTiles(const QByteArray &file,
 +                                                const QString &today);
 +std::array<KotoriUsageTile, 4> ReadKotoriUsageTiles();
@@ -34643,10 +34985,10 @@ index 000000000..df333ac86
 +</RCC>
 diff --git a/src/gui/config_dialog/web/index.html b/src/gui/config_dialog/web/index.html
 new file mode 100644
-index 000000000..a39b0a50c
+index 000000000..c25690e6c
 --- /dev/null
 +++ b/src/gui/config_dialog/web/index.html
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,62 @@
 +<!doctype html>
 +<html lang="ja">
 +<head>
@@ -34689,6 +35031,15 @@ index 000000000..a39b0a50c
 +    </div>
 +  </dialog>
 +
++  <dialog id="keypick" aria-labelledby="keypick-title" aria-describedby="keypick-text">
++    <h2 class="dialog-title" id="keypick-title"></h2>
++    <p class="dialog-text" id="keypick-text" role="status"></p>
++    <div class="keypick-common" id="keypick-common"></div>
++    <div class="dialog-actions">
++      <button class="btn" id="keypick-cancel" type="button">やめる</button>
++    </div>
++  </dialog>
++
 +  <dialog id="diagnostics" class="wide" aria-labelledby="diag-title">
 +    <h2 class="dialog-title" id="diag-title">診断情報</h2>
 +    <p class="dialog-text">不具合の報告に添えてください。入力した文字は含みません。自動では送りません。</p>
@@ -34702,10 +35053,10 @@ index 000000000..a39b0a50c
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..5b727a332
+index 000000000..dc1aeb3b0
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,590 @@
 +/* Asteria の設定画面(docs/adr/0084、0116)。
 +   1 枚の面に、左の一覧と、まとまりごとの行を置く。虹色は、いま見ているページ・オンのスイッチ・思考時間・いちばん押してほしい
 +   ボタン・「Asteria」の三日月にだけ使い、ほかの印は 1 色(--accent)にする。動きは、触ったところが応えるときだけに使う。明るい・暗いは Windows か「配色」の設定に従い、
@@ -34995,6 +35346,15 @@ index 000000000..5b727a332
 +  box-shadow: 0 1px 3px rgba(0, 0, 0, .16);
 +  transition: left .2s var(--ease), width .2s var(--ease);
 +}
++/* 選んでいる札の下に、虹色の細い線を引く(小さな札が並ぶ全角・半角の表には引かない) */
++.row .segmented .thumb::after {
++  content: '';
++  position: absolute;
++  inset: auto 12px 2px;
++  height: 2px;
++  border-radius: 1px;
++  background: linear-gradient(90deg, var(--rainbow-light));
++}
 +
 +.stepper { display: flex; align-items: center; gap: 10px; }
 +.stepper output { font-variant-numeric: tabular-nums; }
@@ -35008,9 +35368,17 @@ index 000000000..5b727a332
 +.stepper button:disabled svg { opacity: .3; }
 +.stepper button:focus-visible { outline-offset: -2px; }
 +
-+.think { display: grid; grid-template-columns: auto 176px auto; align-items: center; column-gap: 10px; }
-+.think-ends { font-size: 12px; color: var(--text-2); }
-+.think-name { grid-column: 2; text-align: center; font-size: 12px; line-height: 16px; }
++.think { width: 260px; }
++.think-ends { display: flex; justify-content: space-between; font-size: 12px; line-height: 16px; color: var(--text-2); }
++.think-name {
++  display: block;
++  width: max-content;
++  margin-left: auto;
++  line-height: 20px;
++  background: linear-gradient(90deg, var(--rainbow));
++  background-clip: text;
++  color: transparent;
++}
 +.think-range { --glow: #8e7bff; transition: --fill-to .22s var(--ease); -webkit-appearance: none; appearance: none; width: 100%; height: 22px; margin: 0; background: transparent; }
 +.think-range::-webkit-slider-runnable-track {
 +  height: 4px;
@@ -35080,6 +35448,25 @@ index 000000000..5b727a332
 +}
 +.btn.primary:hover { background-position: 80% 0; }
 +.btn.primary:active { background-position: 100% 0; }
++
++/* キーの割り当て: キーは盤のキーの形で並べる */
++.keys { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
++.key {
++  display: inline-flex;
++  align-items: center;
++  height: 28px;
++  padding-left: 10px;
++  border-radius: var(--radius-s);
++  background: var(--fill);
++  box-shadow: inset 0 -1px 0 var(--line);
++  white-space: nowrap;
++  animation: page-in .2s var(--ease);
++}
++.key button, .key-add { width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--text-2); }
++.key button:hover { color: var(--text); }
++.key-add { background: var(--fill); }
++.key-add:hover { background: var(--fill-hover); color: var(--text); }
++.keypick-common { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 +
 +/* ---------- 開いて見せる行 ---------- */
 +.fold { display: block; padding: 0; }
@@ -35222,7 +35609,7 @@ index 000000000..5b727a332
 +  .page { padding-left: 24px; padding-right: 20px; }
 +  .stats { grid-template-columns: 1fr 1fr; row-gap: 16px; }
 +  .stat:nth-child(odd) { border-left: 0; }
-+  .think { grid-template-columns: auto 128px auto; }
++  .think { width: 200px; }
 +  .select select { max-width: 232px; }
 +  .forms .segmented { width: 132px; }
 +  .forms td:not(:first-child) { width: 144px; }
@@ -35255,16 +35642,17 @@ index 000000000..5b727a332
 +  .check input:checked::after { border-color: HighlightText; }
 +  .segmented .thumb { forced-color-adjust: none; background: Highlight; }
 +  .segmented button[aria-checked="true"] { forced-color-adjust: none; color: HighlightText; }
++  .think-name { background: none; color: CanvasText; }
 +  .think-range::-webkit-slider-runnable-track { background: ButtonText; }
 +  .think-range::-webkit-slider-thumb { background: Highlight; }
 +  .dot { forced-color-adjust: none; border: 1px solid CanvasText; }
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..b9c82d453
+index 000000000..94bb5aa39
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1393 @@
+@@ -0,0 +1,1532 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -35377,6 +35765,53 @@ index 000000000..b9c82d453
 +    return [3, 6, 7][cfg().asteria_think_level] || 6;
 +  };
 +
++  // AI を載せられる GPU がないと分かっている(まだ分からない間は、あるとみなす)。
++  const noUsableGpu = () => !!state.status && state.status.gpuUsable === false;
++  // 軽量の AI で動く。
++  const lightAi = () => cfg().asteria_ai_model === 1 || noUsableGpu();
++
++  // ---------------------------------------------------------------- キーの割り当て(docs/adr/0121)
++  const KEY_WORDS = 'キー 割り当て キーボード CapsLock 半角 全角 変換 無変換 かな 英数 Mac IME 有効 無効 オン オフ ショートカット';
++  const KEY_LABELS = {
++    'hankaku/zenkaku': '半角/全角', henkan: '変換', muhenkan: '無変換', hiragana: 'カタカナひらがな', capslock: 'CapsLock', space: 'Space',
++  };
++  const keyLabel = (key) => key.split(' ').map((part) => KEY_LABELS[part.toLowerCase()] || (part.length === 1 ? part.toUpperCase() : part)).join('+');
++  // よく使うキー。押しても画面に届かないキーボードでも、ここから選べる。
++  const COMMON_KEYS = ['Hankaku/Zenkaku', 'CapsLock', 'Henkan', 'Muhenkan', 'Hiragana', 'Ctrl Space', 'Shift Space'];
++  const sameKey = (a, b) => a.toLowerCase() === b.toLowerCase();
++  const NOTHING = 4;
++  // 選んだ割り当て(MS-IME など)が、もとから持っているキー。
++  const presetKeys = () => (state.env.keymapKeys || {})[String(cfg().session_keymap)] || [];
++  const bindings = () => cfg().asteria_key_bindings || [];
++
++  // 働き `action` のキー。もとの割り当てのキーから、利用者が動かしたキーを引き、選んだキーを足す。
++  function keysOf(action) {
++    const kept = presetKeys().filter(([key, a]) => a === action && !bindings().some((b) => sameKey(b.key, key))).map(([key]) => key);
++    return kept.concat(bindings().filter((b) => b.action === action).map((b) => b.key));
++  }
++
++  function bindKey(key, action) {
++    const preset = presetKeys().find(([k]) => sameKey(k, key));
++    const rest = bindings().filter((b) => !sameKey(b.key, key));
++    // もとの割り当てと同じなら、何も持たない。
++    const asPreset = preset ? preset[1] === action : action === NOTHING;
++    cfg().asteria_key_bindings = asPreset ? rest : [...rest, { key, action }];
++  }
++
++  // 画面で押したキーの名前。割り当てられないキーなら空。
++  function keyNameOf(e) {
++    if (e.altKey || e.metaKey) return '';
++    const special = { Convert: 'Henkan', NonConvert: 'Muhenkan', KanaMode: 'Hiragana', CapsLock: 'CapsLock', Space: 'Space' }[e.code];
++    const name = /^(Zenkaku|Hankaku|ZenkakuHankaku|KanjiMode)$/.test(e.key) ? 'Hankaku/Zenkaku'
++      : special || (/^F([1-9]|1\d|2[0-4])$/.test(e.code) ? e.code : '');
++    // この 3 つは、ほかのキーと組み合わせても、同じキーとして届く。
++    if (['Hankaku/Zenkaku', 'Hiragana', 'CapsLock'].includes(name)) return name;
++    const letter = !name && e.ctrlKey && /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : '';
++    const held = `${e.ctrlKey ? 'Ctrl ' : ''}${e.shiftKey ? 'Shift ' : ''}`;
++    if (name === 'Space' && !held) return '';
++    return name || letter ? held + (name || letter) : '';
++  }
++
 +  const PAGES = [
 +    {
 +      id: 'home', title: 'ホーム', icon: 'home', render: renderHome,
@@ -35387,23 +35822,54 @@ index 000000000..b9c82d453
 +      groups: [
 +        {
 +          title: 'AI', items: [
-+            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換を使う', search: 'Mozc' },
++            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換を使う', desc: 'オフでは Mozc と同じ変換になります。' },
 +            {
++              // docs/adr/0119。使える GPU がない PC では、軽量で動いていることをそのまま見せる。
++              type: 'segmented', key: 'asteria_ai_model', label: 'AI モデル',
++              options: [[0, '高精度(GPU)'], [1, '軽量(CPU)']],
++              value: () => (lightAi() ? 1 : 0),
++              desc: () => (noUsableGpu() ? 'この PC の GPU では、高精度を動かせません。' : '軽量は GPU を使いません。選ぶとすぐに替わります。'),
++              search: '内蔵 専用 VRAM メモリ 節約 ゲーム 軽い 速い Eco 変換の品質',
++              disabledWhen: () => !cfg().kotori_lm_enabled || noUsableGpu(),
++            },
++            {
++              // 軽量の AI は、考える量を変えられない。
 +              type: 'think', key: 'asteria_think_preset', label: '思考時間',
-+              disabledWhen: () => !cfg().kotori_lm_enabled,
++              disabledWhen: () => !cfg().kotori_lm_enabled || lightAi(),
++            },
++          ],
++        },
++        {
++          title: '予測', items: [
++            {
++              type: 'switch', key: 'asteria_show_predictions', label: '入力中の予測を出す',
++              desc: 'オフにすると、打っている途中に候補の窓が出ず、Tab も効きません。Space の変換は同じです。', search: 'サジェスト 消す 非表示',
++            },
++            { type: 'switch', key: 'use_history_suggest', label: '入力履歴から予測する', disabledWhen: () => !cfg().asteria_show_predictions },
++            { type: 'switch', key: 'use_dictionary_suggest', label: '辞書から予測する', disabledWhen: () => !cfg().asteria_show_predictions },
++            {
++              type: 'switch', key: 'use_realtime_conversion', label: '1 番目に変換結果を出す',
++              example: 'きょうはいいてんき → 今日はいい天気', disabledWhen: () => !cfg().asteria_show_predictions,
++            },
++            { type: 'stepper', key: 'suggestions_size', label: '予測の候補数', min: 1, max: 9, unit: '件', disabledWhen: () => !cfg().asteria_show_predictions },
++            {
++              type: 'stepper', key: 'kotori_suggest_min_chars', label: '予測を出し始める文字数', min: 1, max: 5, unit: '文字', disabledWhen: () => !cfg().asteria_show_predictions,
++            },
++          ],
++        },
++        {
++          title: 'MultiType', items: [
++            {
++              type: 'switch', key: 'asteria_switchless', label: '切り替えずに日本語と英語を打つ',
++              example: 'kyouhagoogledekensaku → きょうはgoogleでけんさく',
++              disabledWhen: () => cfg().preedit_method !== 0, search: 'MultiType マルチタイプ 半角 全角 英数 自動 切り替えなし入力',
 +            },
 +            {
-+              // 専用の GPU(VRAM 3 GB 以上)がある PC では何も変わらないので出さない。
-+              type: 'switch', key: 'asteria_use_integrated_gpu', label: '内蔵 GPU で AI を動かす',
-+              desc: '再起動すると変わります。', search: 'CPU',
-+              when: () => state.gpuVramGb < 3,
-+              disabledWhen: () => !cfg().kotori_lm_enabled,
-+            },
-+            {
-+              type: 'switch', key: 'asteria_release_idle_gpu', label: '打たない間、GPU のメモリを空ける',
-+              desc: '1 分打たないと空けます。次の最初の変換は、少し遅くなることがあります。', search: 'VRAM ゲーム 解放 節約',
-+              when: () => state.gpuVramGb >= 3,
-+              disabledWhen: () => !cfg().kotori_lm_enabled,
++              // docs/adr/0120
++              type: 'segmented', key: 'asteria_multi_type_start', label: '打ち始め',
++              options: [[0, 'ローマ字'], [1, 'ひらがな']],
++              desc: 'ローマ字では、日本語と分かるまで、打った英字のまま出します。', search: 'MultiType マルチタイプ 英字 初め 既定',
++              disabledWhen: () => cfg().preedit_method !== 0 || !cfg().asteria_switchless,
 +            },
 +          ],
 +        },
@@ -35466,20 +35932,6 @@ index 000000000..b9c82d453
 +            },
 +          ],
 +        },
-+        {
-+          title: '予測', items: [
-+            { type: 'switch', key: 'use_history_suggest', label: '入力履歴から予測する' },
-+            { type: 'switch', key: 'use_dictionary_suggest', label: '辞書から予測する' },
-+            {
-+              type: 'switch', key: 'use_realtime_conversion', label: '1 番目に変換結果を出す',
-+              example: 'きょうはいいてんき → 今日はいい天気',
-+            },
-+            { type: 'stepper', key: 'suggestions_size', label: '予測の候補数', min: 1, max: 9, unit: '件' },
-+            {
-+              type: 'stepper', key: 'kotori_suggest_min_chars', label: '予測を出し始める文字数', min: 1, max: 5, unit: '文字',
-+            },
-+          ],
-+        },
 +      ],
 +    },
 +    {
@@ -35496,11 +35948,6 @@ index 000000000..b9c82d453
 +                cfg().use_keyboard_to_change_preedit_method = v >= 2;
 +              },
 +              search: 'ローマ字入力 かな入力',
-+            },
-+            {
-+              type: 'switch', key: 'asteria_switchless', label: 'MultiType(切り替えずに日本語と英語を打つ)',
-+              example: 'kyouhagoogledekensaku → きょうはgoogleでけんさく',
-+              disabledWhen: () => cfg().preedit_method !== 0, search: 'マルチタイプ 半角 全角 英数 自動 切り替えなし入力',
 +            },
 +            {
 +              type: 'select', key: 'punctuation_method', label: '句読点',
@@ -35529,8 +35976,14 @@ index 000000000..b9c82d453
 +              options: [[-1, '既定(MS-IME と同じ)'], [2, 'MS-IME'], [1, 'ATOK'], [3, 'ことえり'], [0, '自分で変えた割り当て']],
 +              filter: ([v]) => v !== 0 || state.env.keymapCustomized || cfg().session_keymap === 0,
 +            },
++            // docs/adr/0121
++            { type: 'keys', action: 0, label: 'オンとオフを切り替える', search: KEY_WORDS,
++              desc: () => (keysOf(0).length || keysOf(1).length ? '' : 'オンにするキーがありません。タスクバーの「A」を押すとオンになります。') },
++            { type: 'keys', action: 1, label: 'オンにする', desc: '何度押しても、ひらがなのままです。', search: KEY_WORDS },
++            { type: 'keys', action: 2, label: 'オフにする', desc: '何度押しても、オフのままです。', search: KEY_WORDS },
++            { type: 'keys', action: 3, label: '書いた文字を変換し直す', desc: '文字を選んでから押します。', search: KEY_WORDS },
 +            {
-+              type: 'button', label: 'キーを 1 つずつ変える', button: '変える…', action: () => openNative('keymap'),
++              type: 'button', label: 'ほかのキーを 1 つずつ変える', button: '変える…', action: () => openNative('keymap'),
 +            },
 +            {
 +              type: 'button', label: 'ローマ字の表', button: '変える…', action: () => openNative('romanTable'),
@@ -35628,6 +36081,16 @@ index 000000000..b9c82d453
 +            {
 +              type: 'env', key: 'supportReminder', label: '使い方のふりかえりを出す',
 +              desc: 'ときどき画面の右下に、使った回数と応援のお願いを出します。',
++            },
++          ],
++        },
++        {
++          title: 'メモリ', when: () => state.gpuVramGb >= 3, items: [
++            {
++              type: 'switch', key: 'asteria_release_idle_gpu', label: '打たない間、GPU のメモリを空ける',
++              desc: '1 分打たないと空けます。次の最初の変換は、少し遅くなることがあります。', search: 'VRAM ゲーム 解放 節約',
++              when: () => state.gpuVramGb >= 3,
++              disabledWhen: () => !cfg().kotori_lm_enabled || lightAi(),
 +            },
 +          ],
 +        },
@@ -35901,6 +36364,7 @@ index 000000000..b9c82d453
 +    });
 +    const row = rowShell(item, group);
 +    group.setAttribute('aria-labelledby', row.labelId);
++    const shown = () => (item.value ? item.value() : cfg()[item.key]);
 +    const place = () => {
 +      const current = buttons.find((b) => b.getAttribute('aria-checked') === 'true');
 +      if (!current) return;
@@ -35927,24 +36391,23 @@ index 000000000..b9c82d453
 +      if (!(e.key in keys)) return;
 +      e.preventDefault();
 +      const values = options.map(([v]) => v);
-+      const index = values.indexOf(cfg()[item.key]);
++      const index = values.indexOf(shown());
 +      choose(values[(index + keys[e.key] + values.length) % values.length], true);
 +    });
 +    new ResizeObserver(place).observe(group);
 +    row.refresh = () => {
-+      const v = cfg()[item.key];
++      const v = shown();
 +      choose(options.some(([o]) => o === v) ? v : (item.fallback ?? v), false);
 +    };
 +    return row;
 +  }
 +
-+  // 思考時間のつまみ(1〜8)。目盛りの名前と説明を下に出す。前の 3 段の項目も合わせて書く(古い版に戻しても近い動き)。
++  // 思考時間のつまみ(1〜8)。目盛りの番号と名前を右上に出す。前の 3 段の項目も合わせて書く(古い版に戻しても近い動き)。
 +  function buildThink(item) {
 +    const input = h('input', { type: 'range', min: 1, max: 8, step: 1, class: 'think-range' });
 +    const name = h('output', { class: 'think-name', 'aria-hidden': 'true' });
-+    const box = h('div', { class: 'think' },
-+      h('span', { class: 'think-ends', 'aria-hidden': 'true', text: '速い' }), input,
-+      h('span', { class: 'think-ends', 'aria-hidden': 'true', text: '正確' }), name);
++    const box = h('div', { class: 'think' }, name, input,
++      h('div', { class: 'think-ends', 'aria-hidden': 'true' }, h('span', { text: '速い' }), h('span', { text: '正確' })));
 +    const row = rowShell(item, box);
 +    input.setAttribute('aria-labelledby', row.labelId);
 +    // 帯の虹色と同じ並びの、目盛りごとの色。
@@ -35952,13 +36415,14 @@ index 000000000..b9c82d453
 +    let lit = 0;
 +    const show = (p, touched) => {
 +      const preset = THINK_PRESETS[p];
-+      if (touched && name.textContent !== preset.name) {
++      const words = `${p} ${preset.name}`;
++      if (touched && name.textContent !== words) {
 +        input.classList.add('lit');
 +        clearTimeout(lit);
 +        lit = setTimeout(() => input.classList.remove('lit'), 500);
 +        if (!calm.matches) name.animate([{ opacity: 0, transform: 'translateY(5px)' }, {}], { duration: 220, easing: 'ease-out' });
 +      }
-+      name.textContent = preset.name;
++      name.textContent = words;
 +      input.style.setProperty('--glow', glow[p - 1]);
 +      input.setAttribute('aria-valuetext', preset.name);
 +      input.style.setProperty('--fill-to', `${((p - 1) / 7) * 100}%`);
@@ -36064,6 +36528,64 @@ index 000000000..b9c82d453
 +      for (const [key, input] of boxes) input.checked = !!cfg()[key];
 +    });
 +    return row;
++  }
++
++  // 働き 1 つと、そのキーの並び。× で外し、＋ で足す。
++  function buildKeys(item) {
++    const list = h('div', { class: 'keys' });
++    const row = rowShell(item, list);
++    list.setAttribute('role', 'group');
++    list.setAttribute('aria-labelledby', row.labelId);
++    const change = (key, action) => {
++      const reconvert = keysOf(3).length;
++      bindKey(key, action);
++      // 変換キーを別の働きに使うと、変換し直すキーがなくなるので、Shift+変換に置く。
++      if (reconvert && !keysOf(3).length && action !== NOTHING) bindKey('Shift Henkan', 3);
++      scheduleSave();
++      refreshRows();
++    };
++    row.refresh = () => {
++      list.replaceChildren(...keysOf(item.action).map((key) => h('span', { class: 'key' }, keyLabel(key),
++        h('button', { type: 'button', 'aria-label': `${keyLabel(key)} を外す`, text: '×', onclick: () => change(key, NOTHING) }))),
++      h('button', { class: 'key-add', type: 'button', 'aria-label': `「${item.label}」にキーを足す`, text: '＋', onclick: async () => {
++        const key = await pickKey(item.label);
++        if (key) change(key, item.action);
++        list.querySelector('.key-add').focus();
++      } }));
++    };
++    return row;
++  }
++
++  // キーを押してもらう窓。押したキーの名前を返す(やめたら空)。
++  function pickKey(label) {
++    const dialog = $('#keypick');
++    const message = $('#keypick-text');
++    $('#keypick-title').textContent = label;
++    message.textContent = '使うキーを押してください。';
++    return new Promise((resolve) => {
++      const done = (key) => {
++        dialog.removeEventListener('keydown', onKey, true);
++        dialog.close();
++        resolve(key);
++      };
++      const onKey = (e) => {
++        if (e.key === 'Escape' || e.key === 'Tab') return;
++        if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.shiftKey && e.target.closest('button')) return;
++        e.preventDefault();
++        e.stopPropagation();
++        if (e.repeat || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
++        const key = keyNameOf(e);
++        if (/^Ctrl [acvxyz]$/.test(key)) message.textContent = `${keyLabel(key)} は、コピーなどに使うキーです。別のキーを押してください。`;
++        else if (key) done(key);
++        else message.textContent = 'このキーは使えません。文字を打つキーは、Ctrl と一緒に押してください。';
++      };
++      $('#keypick-common').replaceChildren(...COMMON_KEYS.map((key) => h('button', { class: 'btn', type: 'button', text: keyLabel(key), onclick: () => done(key) })));
++      $('#keypick-cancel').onclick = () => done('');
++      dialog.oncancel = (e) => { e.preventDefault(); done(''); };
++      dialog.addEventListener('keydown', onKey, true);
++      dialog.showModal();
++      $('#keypick-cancel').focus();
++    });
 +  }
 +
 +  function buildButton(item) {
@@ -36263,6 +36785,7 @@ index 000000000..b9c82d453
 +      case 'checks': row = buildChecks(item); break;
 +      case 'toggles': row = buildToggles(item); break;
 +      case 'button': row = buildButton(item); break;
++      case 'keys': row = buildKeys(item); break;
 +      case 'about': row = buildAbout(item); break;
 +      case 'forms': row = buildForms(item); break;
 +      case 'models': row = buildModels(item); break;
@@ -36406,7 +36929,8 @@ index 000000000..b9c82d453
 +      $('#main').scrollTop = 0;
 +      $('#main').firstChild.classList.add('enter');
 +    }
-+    if (id === 'home') refreshStatus();
++    // 「変換」は、AI を載せられる GPU があるかを 1 度だけ見る。
++    if (id === 'home' || id === 'convert') refreshStatus();
 +  }
 +
 +  // ---------------------------------------------------------------- ホーム
@@ -36480,7 +37004,7 @@ index 000000000..b9c82d453
 +    homeEls.dot.className = `dot ${kind}${s && s.state === 'loading' ? ' busy' : ''}`;
 +    // 動いていない・縮小動作中のときは理由を、ふだんは動いている場所を出す。
 +    const trouble = s && (s.state === 'error' || s.state === 'degraded');
-+    homeEls.ai.textContent = !s ? '' : trouble ? s.ai : s.state === 'off' ? '' : `${gpuName()} で動きます`;
++    homeEls.ai.textContent = !s ? '' : trouble ? s.ai : s.state === 'off' ? '' : `${s.device === 'CPU' ? 'CPU' : gpuName()} で動きます`;
 +    homeEls.ai.hidden = !homeEls.ai.textContent;
 +    homeEls.memory.textContent = s && s.memoryGb ? `メモリ ${s.memoryGb.toFixed(1)} GB` : '';
 +    const usage = (s && s.usage) || [];
@@ -36510,8 +37034,10 @@ index 000000000..b9c82d453
 +    clearTimeout(statusTimer);
 +    const result = await call('status');
 +    if (result.ok) {
++      const usable = noUsableGpu();
 +      state.status = result;
 +      updateHome();
++      if (usable !== noUsableGpu()) refreshRows();
 +    }
 +    if (!state.query && state.page === 'home' && !document.hidden) {
 +      statusTimer = setTimeout(refreshStatus, 2000);
@@ -36593,7 +37119,7 @@ index 000000000..b9c82d453
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_use_integrated_gpu: true, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_multi_type_start: 0, asteria_key_bindings: [], asteria_ai_model: 0, asteria_show_predictions: true, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
 +      use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -36602,7 +37128,8 @@ index 000000000..b9c82d453
 +    },
 +    env: {
 +      version: '5.19.6712.100(見本)', gpu: 'このPCのGPU: NVIDIA GeForce RTX 3060(VRAM 12 GB)。AI はこの GPU で動きます。',
-+      imeHotKeyDisabled: false, supportReminder: true, autoUpdate: true, keymapCustomized: false, romanTableCustomized: false,
++      imeHotKeyDisabled: false, supportReminder: true, autoUpdate: true, keymapCustomized: false,
++      keymapKeys: { '-1': [['Hankaku/Zenkaku', 0], ['Henkan', 3], ['Hiragana', 1]], 2: [['Hankaku/Zenkaku', 0], ['Henkan', 3], ['Hiragana', 1]], 1: [['Hankaku/Zenkaku', 0], ['Henkan', 0], ['Muhenkan', 0], ['Shift Henkan', 3]], 3: [['Ctrl Shift r', 3], ['Hankaku/Zenkaku', 0]] }, romanTableCustomized: false,
 +    },
 +    conversions: 1234,
 +    recent: [
@@ -36629,7 +37156,7 @@ index 000000000..b9c82d453
 +        this.conversions += Math.floor(Math.random() * 3);
 +        return {
 +          ok: true, state: 'llm', ai: 'AI の状態: 動いています(変換用の AI と日本語 LLM、GPU: NVIDIA GeForce RTX 3060)。',
-+          memoryGb: 2.4, usage: [
++          device: this.config.asteria_ai_model === 1 ? 'CPU' : 'NVIDIA GeForce RTX 3060', gpuUsable: true, memoryGb: 2.4, usage: [
 +            { title: '変換した回数', value: `${this.conversions.toLocaleString('ja-JP')}回`, total: '累計 48,210回' },
 +            { title: '考える時間(Spaceから候補まで)', value: '42 ms', total: '累計の平均 47 ms' },
 +            { title: '正答率(1番目の候補で確定)', value: '94%', total: '累計 93%' },
@@ -38123,7 +38650,7 @@ index b0c1e6cf6..9fe46a067 100644
  
  message Command {
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..5313988c3 100644
+index 7d735374e..f3a4c6c8c 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -38135,7 +38662,7 @@ index 7d735374e..5313988c3 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,106 @@ message Config {
+@@ -360,6 +360,137 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -38199,7 +38726,9 @@ index 7d735374e..5313988c3 100644
 +  // 「思考時間と本数のどちらも変えたおすすめを 8 段階」)。0 = 未設定(asteria_think_level から 速い 3・標準 6・
 +  // じっくり 7 に読み替える)。
 +  optional uint32 asteria_think_preset = 220 [default = 0];
-+  // Asteria: 専用 GPU がない PC で、内蔵 GPU に AI を載せ、専用 GPU と同じ品質で動かす(docs/adr/0078)。
++  // Asteria: 使わない(内蔵 GPU で AI を動かすスイッチだったころの設定)。asteria_ai_model に置き換えた(docs/adr/0119)。
++  // まだ asteria_ai_model を選んでいない人のオフだけは、今も守る。
++  // 専用 GPU がない PC で、内蔵 GPU に AI を載せ、専用 GPU と同じ品質で動かす(docs/adr/0078)。
 +  // 既定はオン(2026-12-14 の利用者の指示「最初からオンに。Low は精度が低すぎる」)。前の 209 は保存済みの
 +  // オフが残るので、新しい番号にした。
 +  optional bool asteria_use_integrated_gpu = 218 [default = true];
@@ -38238,6 +38767,35 @@ index 7d735374e..5313988c3 100644
 +  // Asteria: しばらく打たないときに、AI のモデルを GPU から外してメモリを空ける(#463、docs/adr/0117)。次に打ち始めると
 +  // 読み込み直す。既定はオフで、読み込んだまま待つ。
 +  optional bool asteria_release_idle_gpu = 241 [default = false];
++  // Asteria: AI モデル(docs/adr/0119)。高精度は GPU(専用か内蔵)で動き、使える GPU がない PC では軽量と同じになる。
++  // 軽量は GPU があっても使わず、CPU の軽い AI(mitsume)で動く。替えると、起動し直さずに切り替わる。
++  enum AsteriaAiModel {
++    ASTERIA_AI_ACCURATE = 0;
++    ASTERIA_AI_LIGHT = 1;
++  }
++  optional AsteriaAiModel asteria_ai_model = 242 [default = ASTERIA_AI_ACCURATE];
++  // Asteria: 打っている途中に、予測の窓を出す(docs/adr/0119)。オフなら窓を出さず、Tab も予測を選ばない。
++  optional bool asteria_show_predictions = 243 [default = true];
++  // Asteria: MultiType の打ち始めの見せ方(docs/adr/0120)。LETTERS は、日本語と分かるまで打った英字のまま見せる。
++  enum AsteriaMultiTypeStart {
++    MULTI_TYPE_START_LETTERS = 0;
++    MULTI_TYPE_START_KANA = 1;
++  }
++  optional AsteriaMultiTypeStart asteria_multi_type_start = 244 [default = MULTI_TYPE_START_LETTERS];
++  // Asteria: 利用者が選んだキーの働き(docs/adr/0121)。どのキーの割り当てを選んでいても、ここにあるキーだけを替える。
++  enum AsteriaKeyAction {
++    KEY_TOGGLES = 0;      // 押すたびに、オンとオフを切り替える。
++    KEY_TURNS_ON = 1;     // 何度押しても、ひらがなの日本語入力。
++    KEY_TURNS_OFF = 2;    // 何度押しても、オフ。
++    KEY_RECONVERTS = 3;   // 書いてある文字を変換し直す。
++    KEY_DOES_NOTHING = 4;  // 割り当てから外す(アプリに渡す)。
++  }
++  message AsteriaKeyBinding {
++    // 割り当ての表と同じ書き方("Hankaku/Zenkaku"、"Ctrl Space")。
++    optional string key = 1;
++    optional AsteriaKeyAction action = 2;
++  }
++  repeated AsteriaKeyBinding asteria_key_bindings = 245;
 +
    //////////////////////////////////////////////////////////////
    //
@@ -40540,10 +41098,10 @@ index 4bbcddeca..cb4a15af6 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..7d7dbc837
+index 000000000..0a226f8c4
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,149 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -40674,6 +41232,10 @@ index 000000000..7d7dbc837
 + * 終わり(キーの数)、english[i] に英語なら 1 を入れて、所の数を返す。英語の所がないか、capacity より多ければ 0。 */
 +size_t asteria_switchless_split(const AsteriaSwitchless* self, const char* keys, const char* left,
 +                                int finished, uint32_t* ends, uint8_t* english, size_t capacity);
++/* 英語の所がない keys を、もう日本語と決めてよいなら 1(英字のまま打ち始める設定。docs/adr/0120)。
++ * 後から足した関数なので、呼ぶ側は無くても動くようにする。 */
++int asteria_switchless_is_japanese(const AsteriaSwitchless* self, const char* keys,
++                                   const char* left);
 +/* Space を、変換ではなく英単語の区切りとみなすなら 1。 */
 +int asteria_switchless_space_ends_word(const AsteriaSwitchless* self, const char* keys,
 +                                       const char* left);
@@ -50195,10 +50757,10 @@ index 000000000..a2f153529
 +}  // namespace mozc
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..a56dcc2d8
+index 000000000..239d1beaa
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,484 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
@@ -50227,7 +50789,7 @@ index 000000000..a56dcc2d8
 +// 専用 GPU と同じ 3 GiB 以上にする(docs/adr/0078)。
 +constexpr size_t kMinIntegratedMemory = size_t{3} << 30;  // 3 GiB
 +
-+// 内蔵 GPU を使ってよいか(設定の kotori_use_integrated_gpu。docs/adr/0078)。
++// 内蔵 GPU を使ってよいか(LlamaAllowIntegratedGpu。docs/adr/0078)。
 +std::atomic<bool> g_allow_integrated{false};
 +// Asteria: GPU があっても使わない(LlamaForceCpu)。
 +std::atomic<bool> g_force_cpu{false};
@@ -50268,6 +50830,25 @@ index 000000000..a56dcc2d8
 +  return best;
 +}
 +
++// Asteria: 機器の一覧は初めに 1 度だけ調べて覚える(専用 GPU と内蔵 GPU を別々に)。
++template <typename Count, typename Get, typename Type, typename Memory,
++          typename Name>
++ggml_backend_dev_t DiscreteGpu(Count count, Get get, Type type, Memory memory,
++                               Name name) {
++  static ggml_backend_dev_t gpu =
++      SelectGpu(count, get, type, memory, name, false);
++  return gpu;
++}
++
++template <typename Count, typename Get, typename Type, typename Memory,
++          typename Name>
++ggml_backend_dev_t IntegratedGpu(Count count, Get get, Type type, Memory memory,
++                                 Name name) {
++  static ggml_backend_dev_t gpu =
++      SelectGpu(count, get, type, memory, name, true);
++  return gpu;
++}
++
 +// 専用 GPU があればそれを、なければ(許されていれば)内蔵 GPU を返す。
 +template <typename Count, typename Get, typename Type, typename Memory,
 +          typename Name>
@@ -50275,12 +50856,9 @@ index 000000000..a56dcc2d8
 +                           Name name, bool* integrated) {
 +  *integrated = false;
 +  if (g_force_cpu.load()) return nullptr;
-+  static ggml_backend_dev_t discrete =
-+      SelectGpu(count, get, type, memory, name, false);
-+  *integrated = false;
++  ggml_backend_dev_t discrete = DiscreteGpu(count, get, type, memory, name);
 +  if (discrete != nullptr || !g_allow_integrated.load()) return discrete;
-+  static ggml_backend_dev_t igpu =
-+      SelectGpu(count, get, type, memory, name, true);
++  ggml_backend_dev_t igpu = IntegratedGpu(count, get, type, memory, name);
 +  *integrated = igpu != nullptr;
 +  return igpu;
 +}
@@ -50313,6 +50891,15 @@ index 000000000..a56dcc2d8
 +  PickGpu(ggml_backend_dev_count, ggml_backend_dev_get, ggml_backend_dev_type,
 +          ggml_backend_dev_memory, ggml_backend_dev_name, &integrated);
 +  return integrated;
++}
++
++bool LlamaGpuUsable() {
++  return DiscreteGpu(ggml_backend_dev_count, ggml_backend_dev_get,
++                     ggml_backend_dev_type, ggml_backend_dev_memory,
++                     ggml_backend_dev_name) != nullptr ||
++         IntegratedGpu(ggml_backend_dev_count, ggml_backend_dev_get,
++                       ggml_backend_dev_type, ggml_backend_dev_memory,
++                       ggml_backend_dev_name) != nullptr;
 +}
 +
 +bool LlamaHasGpu() { return LlamaGpuDevice() != nullptr; }
@@ -50523,6 +51110,14 @@ index 000000000..a56dcc2d8
 +  return integrated;
 +}
 +
++bool LlamaGpuUsable() {
++  if (!g_loaded) return false;
++  return DiscreteGpu(g_api.dev_count, g_api.dev_get, g_api.dev_type,
++                     g_api.dev_memory, g_api.dev_name) != nullptr ||
++         IntegratedGpu(g_api.dev_count, g_api.dev_get, g_api.dev_type,
++                       g_api.dev_memory, g_api.dev_name) != nullptr;
++}
++
 +bool LlamaHasGpu() { return LlamaGpuDevice() != nullptr; }
 +
 +bool LlamaGpuIsCuda() {
@@ -50652,10 +51247,10 @@ index 000000000..a56dcc2d8
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..c5f2d238b
+index 000000000..44ff0ef69
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,56 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -50691,12 +51286,14 @@ index 000000000..c5f2d238b
 +// Asteria: 内蔵 GPU でも、品質・時間の上限などは専用 GPU と同じにする(2026-12-14)。
 +bool LlamaGpuIsIntegrated();
 +
-+// 専用 GPU がないとき内蔵 GPU を使ってよいか。LlamaGpuDevice() を初めて呼ぶ前に決める
-+// (選んだ機器は変えない。設定の変更は再起動で反映する)。
++// 専用 GPU がないとき内蔵 GPU を使ってよいか。次の読み込みから効く(読み込み済みのモデルはそのまま)。
 +void LlamaAllowIntegratedGpu(bool allow);
-+// Asteria: GPU があっても使わない(設定の Eco で mitsume の形にするとき。docs/adr/0096)。
++// Asteria: GPU があっても使わない(設定の AI モデルが「軽量」のとき。docs/adr/0119)。
 +// 次の読み込みから効く(読み込み済みのモデルはそのまま)。
 +void LlamaForceCpu(bool force);
++// Asteria: この PC に、AI を載せられる GPU(専用か内蔵)があるか。上の 2 つの指定には左右されない
++// (設定画面で「高精度」を選べるかを見せるため)。EnsureLlamaRuntime の後に呼ぶ。
++bool LlamaGpuUsable();
 +
 +// LlamaGpuDevice() が CUDA の機器か(追加パッケージを入れた NVIDIA の GPU。docs/adr/0088)。
 +// 同じ GPU が CUDA と Vulkan の両方に出るときは CUDA を選ぶ。
@@ -51027,10 +51624,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..cbf15633a
+index 000000000..b4341ecef
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,6623 @@
+@@ -0,0 +1,6637 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -53179,6 +53776,8 @@ index 000000000..cbf15633a
 +    }
 +  }
 +  line("device", gpu.empty() ? "CPU" : gpu);
++  // Asteria: AI を載せられる GPU があるか(軽量を選んでいても)。設定画面が「高精度」を選べるかを見せるのに使う。
++  if (runtime) line("gpu_usable", LlamaGpuUsable() ? "1" : "0");
 +  if (scorer_ != nullptr) line("zenz", base(loaded_path_));
 +  if (llm_ != nullptr) line("llm", base(llm_path_));
 +  // Asteria: High・Unreal の判定役(カード 90)。報告の「AI の状態」で、判定役が動いているかを見分ける。
@@ -53349,25 +53948,39 @@ index 000000000..cbf15633a
 +  return !EngineReadsKeys(request, reading);
 +}
 +
-+bool LmRewriter::EcoMitsume(const config::Config& /*config*/) const {
-+  // Asteria: 変換の品質(Eco・Standard・High・Unreal)の設定はなくした(2026-12-21 の利用者の指示)。
-+  // 形は PC で決まる: GPU のない PC は mitsume、使える内蔵 GPU か専用 GPU があれば LLM(Standard の中身)。
-+  // GPU のある PC で GPU を使わない Eco はもうない。前の版で Eco を選んでいた設定も GPU で動く。
-+  return false;
++LmRewriter::DeviceMode LmRewriter::WantedDeviceMode(const config::Config& config) {
++  // Asteria: 設定の AI モデル(docs/adr/0119)。軽量は、GPU のない PC と同じ mitsume の形で動かす。
++  if (config.asteria_ai_model() == config::Config::ASTERIA_AI_LIGHT) return DeviceMode::kCpu;
++  // 前の版の「内蔵 GPU で AI を動かす」をオフにして、まだ AI モデルを選んでいない人。
++  if (!config.has_asteria_ai_model() && !config.asteria_use_integrated_gpu()) {
++    return DeviceMode::kDiscreteOnly;
++  }
++  return DeviceMode::kBest;
 +}
 +
-+void LmRewriter::ApplyDeviceMode(const config::Config& config) const {
-+  // Asteria: Eco は GPU を使わず、GPU のない PC と同じ mitsume の形で動かす(2026-12-18 の利用者の方針
-+  // 「軽量に動く限界を突き詰める」。docs/verification/light-limits-20261218.md)。GPU のメモリを使わず、
-+  // Space の待ちも GPU の形より短い(中央値 125 → 62 ms)。切り替えたら、GPU に載せたモデルを外して読み直させる。
-+  const bool eco = EcoMitsume(config);
-+  LlamaForceCpu(eco);
-+  if (eco_cpu_.exchange(eco) == eco) return;
++bool LmRewriter::ApplyDeviceMode(const config::Config& config) const {
++  const DeviceMode mode = WantedDeviceMode(config);
++  LlamaAllowIntegratedGpu(mode == DeviceMode::kBest);
++  LlamaForceCpu(mode == DeviceMode::kCpu);
++  if (device_mode_.exchange(mode) == mode) return false;
 +  ResetModels();
 +  // エンジンも GPU の方を閉じる(GPU のメモリの大半はエンジンのモデル)。
-+  if (eco) AsteriaEngineClient::Close(1);
-+  // GPU があるかの判定もすぐ直す(裏の読み込みを待つと、その間の変換が GPU 向けの品質でモデルを選ぶ)。
-+  gpu_available_.store(!eco && EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu());
++  if (mode == DeviceMode::kCpu) AsteriaEngineClient::Close(1);
++  // GPU があるかの判定もすぐ直す(裏の読み込みを待つと、その間の変換が前の機器向けの形でモデルを選ぶ)。
++  gpu_available_.store(mode != DeviceMode::kCpu && EnsureLlamaRuntime(runtime_dir_) &&
++                       LlamaHasGpu());
++  return true;
++}
++
++bool LmRewriter::Reload() {
++  // Asteria: 設定画面は、AI モデルを保存した後に Reload を頼む。打つのを待たずに切り替える(軽量にした人は、GPU の
++  // メモリをすぐ空けたい)。ユーザー辞書の保存でも呼ばれるので、変わったときだけ動く。
++  const config::Config config = config::ConfigHandler::GetCopiedConfig();
++  if (!sync_load_ && config.kotori_lm_enabled() &&
++      WantedDeviceMode(config) != device_mode_.load()) {
++    RequestLoad(config);
++  }
++  return true;
 +}
 +
 +bool LmRewriter::TryLockForRequest(int wait_ms) const {
@@ -53440,12 +54053,11 @@ index 000000000..cbf15633a
 +  *llm = nullptr;
 +  missing_models_.clear();
 +  if (!config.kotori_lm_enabled()) return nullptr;
-+  LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
-+  ApplyDeviceMode(config);
++  if (ApplyDeviceMode(config) && !sync_load_) RequestLoad(config);
 +  // GPU のない PC(内蔵 GPU も使えない PC)では、品質の設定に関係なく Low にする。LLM は
 +  // CPU では遅すぎ、Standard 以上の中身では変換が固まるため(docs/adr/0024)。
 +  const bool gpu = HasGpu();
-+  // 品質の設定はなくした(EcoMitsume)。GPU があれば Standard の中身で動かす。
++  // 品質の設定はなくした(docs/adr/0097)。GPU があれば Standard の中身で動かす。
 +  const Quality quality =
 +      gpu ? QualityOf(config::Config::KOTORI_LM_STANDARD) : CpuQuality();
 +  *k = k_override_.value_or(quality.k);
@@ -53809,7 +54421,8 @@ index 000000000..cbf15633a
 +                      static_cast<int>(config.kotori_lm_model()), ",",
 +                      config.kotori_lm_model_path(), ",",
 +                      config.kotori_ai_typo_correction(),
-+                      ",", ThinkPreset(config), "\x1f", context);
++                      ",", ThinkPreset(config), ",", static_cast<int>(config.asteria_ai_model()),
++                      "\x1f", context);
 +}
 +
 +void LmRewriter::ClearPredictions() const {
@@ -56653,7 +57266,6 @@ index 000000000..cbf15633a
 +          // Kotori: PrepareForが品質/モデルを選ぶ前に非同期側でGPUを判定する。
 +          // 判定中の入力は未準備の結果を使い、モデルロードやDLL初期化を待たない。
 +          if (config.kotori_lm_enabled()) {
-+            LlamaAllowIntegratedGpu(config.asteria_use_integrated_gpu());
 +            ApplyDeviceMode(config);
 +            gpu_available_.store(EnsureLlamaRuntime(runtime_dir_) && LlamaHasGpu());
 +            // Asteria: AI で文を選び直すエンジンも、ここで裏で読み込み始める(最初の変換の要求で読み始めていたので、
@@ -56975,8 +57587,7 @@ index 000000000..cbf15633a
 +  const bool engine = sentence_ && EngineServes();
 +  if (engine) {
 +    // GPU の設定の変更は、今までどおり変換のたびに見る(PrepareFor がしていた)。
-+    LlamaAllowIntegratedGpu(request.config().asteria_use_integrated_gpu());
-+    ApplyDeviceMode(request.config());
++    if (ApplyDeviceMode(request.config()) && !sync_load_) RequestLoad(request.config());
 +    matched = ApplyBest(request, segments, HistoryContext(request, *segments), &changed);
 +    if (matched && !post_segment_) return changed;
 +    if (!matched && !segments->resized()) return changed;
@@ -57656,10 +58267,10 @@ index 000000000..cbf15633a
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..1edb905ea
+index 000000000..a87b7d8ca
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,821 @@
+@@ -0,0 +1,829 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -57880,6 +58491,9 @@ index 000000000..1edb905ea
 +
 +  // Asteria: 打ったキー(英語の名前・打ち間違い)を、エンジンが調べて AI で確かめられる変換か。
 +  bool EngineReadsKeys(const ConversionRequest& request, const std::string& reading) const;
++
++  // Asteria: 設定の AI モデルが変わっていたら、裏で切り替える(docs/adr/0119)。
++  bool Reload() override;
 +
 +  bool Rewrite(const ConversionRequest& request,
 +               Segments* segments) const override;
@@ -58118,8 +58732,6 @@ index 000000000..1edb905ea
 +  bool EngineFits() const;
 +  // Asteria: mitsume(GPU のない PC の変換。docs/adr/0096)が同梱されているか。
 +  bool MitsumeBundled() const;
-+  // Asteria: 設定の Eco で、同梱の mitsume があれば GPU を使わずに mitsume の形で動かす(docs/adr/0096)。
-+  bool EcoMitsume(const config::Config& config) const;
 +  // Asteria: エンジンが変換を受け持っている(C++ の LLM と先回りの生成を使わない)。
 +  bool EngineServes() const;
 +  // Asteria: Mozc の打ち間違いの補正(「こんあ」→「こんな」)が 1 位の文を、そのまま残すか。エンジンが打ったキーから直して
@@ -58127,8 +58739,9 @@ index 000000000..1edb905ea
 +  bool KeepsTypingCorrection(const ConversionRequest& request, const std::string& reading) const;
 +  // Asteria: Space で GPU が間に合わないときに答える mitsume(CPU)のエンジン。使えなければ nullptr。
 +  AsteriaEngineClient* BridgeEngine() const;
-+  // Eco の切り替えを当てる。GPU を使うかどうかが変わったら、読み込んだモデルを外して読み直させる。
-+  void ApplyDeviceMode(const config::Config& config) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
++  // Asteria: 設定の AI モデル(高精度・軽量。docs/adr/0119)を当てる。どの機器を使うかが変わったら、読み込んだ
++  // モデルを外して true を返す(呼んだ側が読み直しを頼む)。
++  bool ApplyDeviceMode(const config::Config& config) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 +  // 読み込んだモデルを全部外す(UnloadIfIdle と ApplyDeviceMode)。外したら true。
 +  bool ResetModels() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 +  // この設定で LLM を使うか(GPU があり、AI モデルが zenz のみでない)。
@@ -58321,8 +58934,14 @@ index 000000000..1edb905ea
 +  mutable std::atomic<bool> gpu_available_{false};
 +  // Asteria: GPU がなく、エンジン(mitsume)が変換を受け持つ PC か。裏のスレッドが GPU を調べた後に決める。
 +  mutable std::atomic<bool> cpu_engine_{false};
-+  // Asteria: Eco で GPU を使っていない(ApplyDeviceMode)。
-+  mutable std::atomic<bool> eco_cpu_{false};
++  // Asteria: AI を動かす機器の選び方(ApplyDeviceMode)。
++  enum class DeviceMode {
++    kBest,          // 専用 GPU、なければ内蔵 GPU、どちらもなければ CPU(高精度)
++    kDiscreteOnly,  // 内蔵 GPU は使わない(前の版のスイッチをオフにした人)
++    kCpu,           // GPU を使わない(軽量)
++  };
++  static DeviceMode WantedDeviceMode(const config::Config& config);
++  mutable std::atomic<DeviceMode> device_mode_{DeviceMode::kBest};
 +  bool identify_correction_models_ = false;
 +  // 変換で AI に使う時間の上限(ms、KOTORI_LM_BUDGET。0 なら上限なし、負なら GPU の有無で決める)。
 +  int budget_ms_ = -1;
@@ -58483,10 +59102,10 @@ index 000000000..1edb905ea
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..f3b1bca3e
+index 000000000..baea9a152
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1604 @@
+@@ -0,0 +1,1646 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -59243,7 +59862,7 @@ index 000000000..f3b1bca3e
 +    return best;
 +  }
 +  ConversionRequest Request(Snapshot input, bool changed_config = false) const {
-+    config::Config config = config_;
++    config::Config config = test_config();
 +    if (changed_config) config.set_kotori_lm_model_path("different-model.gguf");
 +    return ConversionRequestBuilder().SetConfig(config)
 +        .SetKotoriInputGeneration(std::move(input)).Build();
@@ -59451,6 +60070,17 @@ index 000000000..f3b1bca3e
 +    EXPECT_TRUE(rewriter_->ScoredPredictions(preds, "べつのよみ").empty());
 +  }
 +  void ClearPredictionCache() { rewriter_->ClearPredictions(); }
++  const config::Config& test_config() const { return config_; }
++  // 設定を当てて、動かす機器の選び方が変わったかを返す。
++  bool ApplyDeviceMode(const config::Config& config) {
++    absl::MutexLock lock(rewriter_->mutex_);
++    return rewriter_->ApplyDeviceMode(config);
++  }
++  bool UsesGpu() const { return rewriter_->HasGpu(); }
++  void PretendGpu() { rewriter_->gpu_available_.store(true); }
++  std::string MemoKey(const config::Config& config) const {
++    return rewriter_->MemoKey(config, "きょうは", "");
++  }
 +  void ReloadModel() { ++rewriter_->model_epoch_; }
 +  void ReplaceModelHashes() {
 +    std::lock_guard<std::mutex> lock(rewriter_->job_mu_);
@@ -59672,6 +60302,37 @@ index 000000000..f3b1bca3e
 +  EXPECT_FALSE(Recall(Request({owner, 1})));
 +  EXPECT_FALSE(Apply(best, Request({owner, 1})));
 +  EXPECT_FALSE(Save(best));
++}
++
++// Asteria: AI モデルの切り替え(docs/adr/0119)。
++TEST_F(LmRewriterGenerationTest, LightModelStopsUsingGpuAtOnce) {
++  config::Config config = test_config();
++  EXPECT_FALSE(ApplyDeviceMode(config));  // 既定(高精度)
++  config.set_asteria_ai_model(config::Config::ASTERIA_AI_ACCURATE);
++  EXPECT_FALSE(ApplyDeviceMode(config));  // 既定と同じものを選び直しても、読み直さない
++  PretendGpu();
++  config.set_asteria_ai_model(config::Config::ASTERIA_AI_LIGHT);
++  EXPECT_TRUE(ApplyDeviceMode(config));
++  EXPECT_FALSE(UsesGpu());
++  EXPECT_FALSE(ApplyDeviceMode(config));
++  config.set_asteria_ai_model(config::Config::ASTERIA_AI_ACCURATE);
++  EXPECT_TRUE(ApplyDeviceMode(config));
++}
++
++TEST_F(LmRewriterGenerationTest, OldIntegratedGpuSwitchCountsUntilModelIsChosen) {
++  config::Config config = test_config();
++  config.set_asteria_use_integrated_gpu(false);
++  EXPECT_TRUE(ApplyDeviceMode(config));  // 内蔵 GPU を使わない
++  config.set_asteria_ai_model(config::Config::ASTERIA_AI_ACCURATE);
++  EXPECT_TRUE(ApplyDeviceMode(config));  // 高精度を選んだら、前のスイッチは見ない
++  config.set_asteria_use_integrated_gpu(true);
++  EXPECT_FALSE(ApplyDeviceMode(config));
++}
++
++TEST_F(LmRewriterGenerationTest, LightModelDoesNotReuseAccurateResults) {
++  config::Config light = test_config();
++  light.set_asteria_ai_model(config::Config::ASTERIA_AI_LIGHT);
++  EXPECT_NE(MemoKey(test_config()), MemoKey(light));
 +}
 +
 +TEST_F(LmRewriterGenerationTest, CancellationDoesNotPublishOrReplaceResult) {
@@ -62261,6 +62922,313 @@ index 2da5b8d46..2cfeed215 100644
 +        "@com_google_absl//absl/time",
 +    ],
 +)
+diff --git a/src/session/key_info_util.cc b/src/session/key_info_util.cc
+index ce7b9aa19..9569f63bf 100644
+--- a/src/session/key_info_util.cc
++++ b/src/session/key_info_util.cc
+@@ -102,9 +102,7 @@ std::vector<KeyInformation> ExtractSortedDirectModeKeysFromFile(
+   return ExtractSortedDirectModeKeysFromStream(ifs.get());
+ }
+ 
+-}  // namespace
+-
+-std::vector<KeyInformation> KeyInfoUtil::ExtractSortedDirectModeKeys(
++std::vector<KeyInformation> ExtractPrimaryDirectModeKeys(
+     const config::Config& config) {
+   const config::Config::SessionKeymap& keymap = config.session_keymap();
+   if (keymap == Config::CUSTOM) {
+@@ -122,6 +120,24 @@ std::vector<KeyInformation> KeyInfoUtil::ExtractSortedDirectModeKeys(
+   return ExtractSortedDirectModeKeysFromFile(keymap_file);
+ }
+ 
++}  // namespace
++
++std::vector<KeyInformation> KeyInfoUtil::ExtractSortedDirectModeKeys(
++    const config::Config& config) {
++  std::vector<KeyInformation> keys = ExtractPrimaryDirectModeKeys(config);
++  // Asteria: 利用者が働きを選んだキーは、どの割り当てでも、オフの間も受け取る。外したキーは受け取らない(docs/adr/0121)。
++  for (const Config::AsteriaKeyBinding& binding : config.asteria_key_bindings()) {
++    for (const commands::KeyEvent& key : keymap::KeyMapManager::AsteriaKeysOf(binding)) {
++      KeyInformation info;
++      if (!KeyEventUtil::GetKeyInformation(key, &info)) continue;
++      keys.erase(std::remove(keys.begin(), keys.end(), info), keys.end());
++      if (binding.action() != Config::KEY_DOES_NOTHING) keys.push_back(info);
++    }
++  }
++  std::sort(keys.begin(), keys.end());
++  return keys;
++}
++
+ bool KeyInfoUtil::ContainsKey(absl::Span<const KeyInformation> sorted_keys,
+                               const commands::KeyEvent& key_event) {
+   KeyInformation key_info;
+diff --git a/src/session/key_info_util_test.cc b/src/session/key_info_util_test.cc
+index 480a73f24..642b0cbca 100644
+--- a/src/session/key_info_util_test.cc
++++ b/src/session/key_info_util_test.cc
+@@ -88,6 +88,33 @@ TEST(KeyInfoUtilTest, ExtractSortedDirectModeKeys) {
+   }
+ }
+ 
++// Asteria: 働きを選んだキーは、割り当てになくても、オフの間に受け取る。外したキーは受け取らない(docs/adr/0121)。
++TEST(KeyInfoUtilTest, ChosenKeysAreTakenWithAnyKeymap) {
++  Config config;
++  ConfigHandler::GetDefaultConfig(&config);
++  config.set_session_keymap(Config::CUSTOM);
++  config.set_custom_keymap_table("status\tkey\tcommand\nDirectInput\tCtrl j\tIMEOn\nDirectInput\tHenkan\tIMEOn\n");
++  const auto takes = [&config](const char* name) {
++    KeyEvent key;
++    KeyParser::ParseKey(name, &key);
++    return KeyInfoUtil::ContainsKey(KeyInfoUtil::ExtractSortedDirectModeKeys(config), key);
++  };
++  EXPECT_FALSE(takes("CapsLock"));
++  EXPECT_TRUE(takes("Henkan"));
++  auto* binding = config.add_asteria_key_bindings();
++  binding->set_key("CapsLock");
++  for (const auto action : {Config::KEY_TOGGLES, Config::KEY_TURNS_ON, Config::KEY_TURNS_OFF}) {
++    binding->set_action(action);
++    EXPECT_TRUE(takes("CapsLock"));
++    EXPECT_TRUE(takes("Eisu"));
++    EXPECT_TRUE(takes("Ctrl j"));
++  }
++  binding = config.add_asteria_key_bindings();
++  binding->set_key("Henkan");
++  binding->set_action(Config::KEY_DOES_NOTHING);
++  EXPECT_FALSE(takes("Henkan"));
++}
++
+ TEST(KeyInfoUtilTest, ContainsKey) {
+   std::vector<KeyInformation> direct_mode_keys;
+   PushKey("HENKAN", &direct_mode_keys);
+diff --git a/src/session/keymap.cc b/src/session/keymap.cc
+index 3639176e6..f378b50e4 100644
+--- a/src/session/keymap.cc
++++ b/src/session/keymap.cc
+@@ -134,6 +134,15 @@ bool KeyMapManager::IsSameKeyMapManagerApplicable(
+                   new_config.overlay_keymaps().end())) {
+     return false;
+   }
++  if (!std::equal(old_config.asteria_key_bindings().begin(),
++                  old_config.asteria_key_bindings().end(),
++                  new_config.asteria_key_bindings().begin(),
++                  new_config.asteria_key_bindings().end(),
++                  [](const auto& a, const auto& b) {
++                    return a.key() == b.key() && a.action() == b.action();
++                  })) {
++    return false;
++  }
+   if (old_config.session_keymap() == config::Config::CUSTOM &&
+       old_config.custom_keymap_table() != new_config.custom_keymap_table()) {
+     return false;
+@@ -152,6 +161,81 @@ KeyMapManager::KeyMapManager(const config::Config& config) {
+   ApplyPrimarySessionKeymap(config.session_keymap(),
+                             config.custom_keymap_table());
+   ApplyOverlaySessionKeymap(config.overlay_keymaps());
++  ApplyAsteriaKeyBindings(config);
++}
++
++// static
++std::vector<commands::KeyEvent> KeyMapManager::AsteriaKeysOf(
++    const config::Config::AsteriaKeyBinding& binding) {
++  std::vector<commands::KeyEvent> keys;
++  commands::KeyEvent key;
++  if (!KeyParser::ParseKey(binding.key(), &key)) return keys;
++  keys.push_back(key);
++  if (key.special_key() == commands::KeyEvent::CAPS_LOCK && key.modifier_keys().empty()) {
++    key.set_special_key(commands::KeyEvent::EISU);
++    keys.push_back(key);
++  }
++  return keys;
++}
++
++bool KeyMapManager::GetAsteriaAction(const commands::KeyEvent& key_event,
++                                     config::Config::AsteriaKeyAction* action) const {
++  return asteria_keys_.GetCommand(key_event, action);
++}
++
++void KeyMapManager::ApplyAsteriaKeyBindings(const config::Config& config) {
++  using config::Config;
++  for (const Config::AsteriaKeyBinding& binding : config.asteria_key_bindings()) {
++    const Config::AsteriaKeyAction action = binding.action();
++    DirectInputState::Commands direct = DirectInputState::NONE;
++    PrecompositionState::Commands empty = PrecompositionState::NONE;
++    switch (action) {
++      case Config::KEY_TOGGLES:
++        direct = DirectInputState::IME_ON;
++        empty = PrecompositionState::IME_OFF;
++        break;
++      case Config::KEY_TURNS_ON:
++        direct = DirectInputState::COMPOSITION_MODE_HIRAGANA;
++        empty = PrecompositionState::COMPOSITION_MODE_HIRAGANA;
++        break;
++      case Config::KEY_TURNS_OFF:
++        empty = PrecompositionState::IME_OFF;
++        break;
++      case Config::KEY_RECONVERTS:
++        direct = DirectInputState::RECONVERT;
++        empty = PrecompositionState::RECONVERT;
++        break;
++      case Config::KEY_DOES_NOTHING:
++        break;
++    }
++    const bool turns_off = action == Config::KEY_TOGGLES || action == Config::KEY_TURNS_OFF;
++    for (const commands::KeyEvent& key : AsteriaKeysOf(binding)) {
++      asteria_keys_.AddRule(key, action);
++      keymap_direct_.AddRule(key, direct);
++      keymap_precomposition_.AddRule(key, empty);
++      // 打っている途中の働き(変換など)は残す。オフにする働きと、オンにするキーの英数への切り替えだけを外す。
++      CompositionState::Commands typing;
++      if (turns_off) {
++        keymap_composition_.AddRule(key, CompositionState::IME_OFF);
++      } else if (keymap_composition_.GetCommand(key, &typing) &&
++                 (typing == CompositionState::IME_OFF ||
++                  typing == CompositionState::CANCEL_AND_IME_OFF ||
++                  (action == Config::KEY_TURNS_ON &&
++                   typing == CompositionState::TOGGLE_ALPHANUMERIC_MODE))) {
++        keymap_composition_.AddRule(key, CompositionState::NONE);
++      }
++      ConversionState::Commands converting;
++      if (turns_off) {
++        keymap_conversion_.AddRule(key, ConversionState::IME_OFF);
++      } else if (keymap_conversion_.GetCommand(key, &converting) &&
++                 (converting == ConversionState::IME_OFF ||
++                  converting == ConversionState::CANCEL_AND_IME_OFF ||
++                  (action == Config::KEY_TURNS_ON &&
++                   converting == ConversionState::TOGGLE_ALPHANUMERIC_MODE))) {
++        keymap_conversion_.AddRule(key, ConversionState::NONE);
++      }
++    }
++  }
+ }
+ 
+ void KeyMapManager::Reset() {
+diff --git a/src/session/keymap.h b/src/session/keymap.h
+index b7b99f85a..1bd45425b 100644
+--- a/src/session/keymap.h
++++ b/src/session/keymap.h
+@@ -278,6 +278,14 @@ class KeyMapManager {
+   // Return the file name bound with the keymap enum.
+   static const char* GetKeyMapFileName(config::Config::SessionKeymap keymap);
+ 
++  // Asteria: 設定で選んだキー(docs/adr/0121)。日本語配列の CapsLock は、Windows から英数キーとして届くので、両方を返す。
++  static std::vector<commands::KeyEvent> AsteriaKeysOf(
++      const config::Config::AsteriaKeyBinding& binding);
++
++  // Asteria: 利用者がこのキーに選んだ働き。選んでいなければ false。
++  bool GetAsteriaAction(const commands::KeyEvent& key_event,
++                        config::Config::AsteriaKeyAction* action) const;
++
+   // Returns true if both `new_config` and `old_config`
+   // can use the same KeyMapManager.
+   static bool IsSameKeyMapManagerApplicable(const config::Config& old_config,
+@@ -302,6 +310,9 @@ class KeyMapManager {
+   void ApplyOverlaySessionKeymap(
+       const ::mozc::protobuf::RepeatedField<int>& overlay_keymaps);
+ 
++  // Asteria: 利用者が選んだキーの働きを重ねる(docs/adr/0121)。
++  void ApplyAsteriaKeyBindings(const config::Config& config);
++
+   // Add a command bound with state and key_event.
+   bool AddCommand(const std::string& state_name,
+                   const std::string& key_event_name,
+@@ -349,6 +360,10 @@ class KeyMapManager {
+       reverse_command_conversion_map_;
+ 
+   // Status should be out of keymap.
++  struct AsteriaAssigned {
++    using Commands = config::Config::AsteriaKeyAction;
++  };
++  KeyMap<AsteriaAssigned> asteria_keys_;
+   KeyMap<DirectInputState> keymap_direct_;
+   KeyMap<PrecompositionState> keymap_precomposition_;
+   KeyMap<CompositionState> keymap_composition_;
+diff --git a/src/session/keymap_test.cc b/src/session/keymap_test.cc
+index 14806d6f3..ceaa64fc3 100644
+--- a/src/session/keymap_test.cc
++++ b/src/session/keymap_test.cc
+@@ -290,6 +290,82 @@ TEST_F(KeyMapTest, GetCommand_overlay) {
+   }
+ }
+ 
++// Asteria: 好きなキーに働きを割り当てる設定(docs/adr/0121)。どの割り当てでも同じ。
++TEST_F(KeyMapTest, AsteriaKeyBindings) {
++  using config::Config;
++  const auto special = [](commands::KeyEvent::SpecialKey special_key) {
++    commands::KeyEvent key;
++    key.set_special_key(special_key);
++    return key;
++  };
++  const commands::KeyEvent henkan = special(commands::KeyEvent::HENKAN);
++  const commands::KeyEvent muhenkan = special(commands::KeyEvent::MUHENKAN);
++  const commands::KeyEvent hankaku = special(commands::KeyEvent::HANKAKU);
++  const auto bind = [](Config* config, const char* key, Config::AsteriaKeyAction action) {
++    auto* binding = config->add_asteria_key_bindings();
++    binding->set_key(key);
++    binding->set_action(action);
++  };
++  for (const auto keymap : {Config::MSIME, Config::ATOK, Config::KOTOERI}) {
++    Config plain;
++    plain.set_session_keymap(keymap);
++    Config config = plain;
++    bind(&config, "Henkan", Config::KEY_TURNS_ON);
++    bind(&config, "Muhenkan", Config::KEY_TURNS_OFF);
++    bind(&config, "CapsLock", Config::KEY_TOGGLES);
++    bind(&config, "Hankaku/Zenkaku", Config::KEY_DOES_NOTHING);
++    EXPECT_FALSE(KeyMapManager::IsSameKeyMapManagerApplicable(plain, config));
++    EXPECT_TRUE(KeyMapManager::IsSameKeyMapManagerApplicable(config, Config(config)));
++    const KeyMapManager before(plain);
++    const KeyMapManager manager(config);
++    DirectInputState::Commands direct;
++    PrecompositionState::Commands empty;
++    CompositionState::Commands typing;
++    ConversionState::Commands converting;
++
++    EXPECT_TRUE(manager.GetCommandDirect(henkan, &direct));
++    EXPECT_EQ(direct, DirectInputState::COMPOSITION_MODE_HIRAGANA);
++    EXPECT_TRUE(manager.GetCommandPrecomposition(henkan, &empty));
++    EXPECT_EQ(empty, PrecompositionState::COMPOSITION_MODE_HIRAGANA);
++    // 打っている途中の変換キーは、割り当てのまま。
++    CompositionState::Commands as_mapped;
++    const bool mapped = before.GetCommandComposition(henkan, &as_mapped);
++    EXPECT_EQ(manager.GetCommandComposition(henkan, &typing), mapped);
++    if (mapped) EXPECT_EQ(typing, as_mapped);
++
++    // ATOK の割り当てでは、オフのときの無変換はオンにする働きを持つ。オフにするキーに選んだら、オンにしない。
++    EXPECT_TRUE(manager.GetCommandDirect(muhenkan, &direct));
++    EXPECT_EQ(direct, DirectInputState::NONE);
++    EXPECT_TRUE(manager.GetCommandPrecomposition(muhenkan, &empty));
++    EXPECT_EQ(empty, PrecompositionState::IME_OFF);
++    EXPECT_TRUE(manager.GetCommandComposition(muhenkan, &typing));
++    EXPECT_EQ(typing, CompositionState::IME_OFF);
++    EXPECT_TRUE(manager.GetCommandConversion(muhenkan, &converting));
++    EXPECT_EQ(converting, ConversionState::IME_OFF);
++
++    // 日本語配列の CapsLock は、英数キーとして届く。
++    for (const auto key : {commands::KeyEvent::CAPS_LOCK, commands::KeyEvent::EISU}) {
++      EXPECT_TRUE(manager.GetCommandDirect(special(key), &direct));
++      EXPECT_EQ(direct, DirectInputState::IME_ON);
++      EXPECT_TRUE(manager.GetCommandPrecomposition(special(key), &empty));
++      EXPECT_EQ(empty, PrecompositionState::IME_OFF);
++      Config::AsteriaKeyAction action;
++      EXPECT_TRUE(manager.GetAsteriaAction(special(key), &action));
++      EXPECT_EQ(action, Config::KEY_TOGGLES);
++    }
++
++    // 外したキーは、打っている途中でもオフにしない。
++    EXPECT_TRUE(manager.GetCommandDirect(hankaku, &direct));
++    EXPECT_EQ(direct, DirectInputState::NONE);
++    EXPECT_TRUE(manager.GetCommandPrecomposition(hankaku, &empty));
++    EXPECT_EQ(empty, PrecompositionState::NONE);
++    EXPECT_TRUE(manager.GetCommandComposition(hankaku, &typing));
++    EXPECT_EQ(typing, CompositionState::NONE);
++    EXPECT_TRUE(manager.GetCommandConversion(hankaku, &converting));
++    EXPECT_EQ(converting, ConversionState::NONE);
++  }
++}
++
+ TEST_F(KeyMapTest, GetKeyMapFileName) {
+   EXPECT_STREQ("system://atok.tsv",
+                KeyMapManager::GetKeyMapFileName(config::Config::ATOK));
 diff --git a/src/session/kotori_installed_probe_main.cc b/src/session/kotori_installed_probe_main.cc
 new file mode 100644
 index 000000000..bec497b30
@@ -63257,7 +64225,7 @@ index 000000000..b07588a38
 +}  // namespace
 +}  // namespace mozc::session
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 8186b0a8d..8f283b398 100644
+index 8186b0a8d..e2964c423 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -41,13 +41,17 @@
@@ -63338,7 +64306,7 @@ index 8186b0a8d..8f283b398 100644
  bool IsPureSpaceKey(const commands::KeyEvent& key) {
    if (key.has_key_code()) {
      return false;
-@@ -273,6 +316,145 @@ void Session::MaybeSetUndoStatus(commands::Command* command) const {
+@@ -273,6 +316,161 @@ void Session::MaybeSetUndoStatus(commands::Command* command) const {
    }
  }
  
@@ -63448,9 +64416,25 @@ index 8186b0a8d..8f283b398 100644
 +  return AsteriaInCode(typed);
 +}
 +
++bool Session::AsteriaKeepsOff(const commands::KeyEvent& key) const {
++  config::Config::AsteriaKeyAction action;
++  return context_->GetKeyMapManager().GetAsteriaAction(key, &action) &&
++         action == config::Config::KEY_TURNS_OFF;
++}
++
 +bool Session::AsteriaSwitchInCode(commands::Command* command) {
 +  if (!AsteriaInCode(command->input())) return false;
 +  asteria_typed_.clear();
++  // 利用者が働きを選んだキー(docs/adr/0121)。オフにするキーは、ここでもほんとうにオフにし、ほかの所へ移ってもオフのままにする。
++  config::Config::AsteriaKeyAction action;
++  if (context_->GetKeyMapManager().GetAsteriaAction(command->input().key(), &action)) {
++    if (action == config::Config::KEY_TURNS_OFF) {
++      asteria_japanese_in_code_ = false;
++      return false;
++    }
++    asteria_japanese_in_code_ = !asteria_japanese_in_code_;
++    return DoNothing(command);
++  }
 +  switch (command->input().key().special_key()) {
 +    case commands::KeyEvent::ON:
 +    case commands::KeyEvent::KANA:
@@ -63484,7 +64468,7 @@ index 8186b0a8d..8f283b398 100644
  void Session::EnsureIMEIsOn() {
    if (context_->state() == ImeContext::DIRECT) {
      SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
-@@ -280,6 +462,26 @@ void Session::EnsureIMEIsOn() {
+@@ -280,6 +478,26 @@ void Session::EnsureIMEIsOn() {
  }
  
  bool Session::SendCommand(commands::Command* command) {
@@ -63511,7 +64495,7 @@ index 8186b0a8d..8f283b398 100644
    UpdateTime();
    UpdatePreferences(command);
    if (!command->input().has_command()) {
-@@ -305,6 +507,8 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -305,6 +523,8 @@ bool Session::SendCommand(commands::Command* command) {
          result = CompositionModeFullKatakana(command);
          break;
        case commands::HALF_ASCII:
@@ -63520,7 +64504,7 @@ index 8186b0a8d..8f283b398 100644
          result = CompositionModeHalfASCII(command);
          break;
        case commands::FULL_ASCII:
-@@ -318,6 +522,7 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -318,6 +538,7 @@ bool Session::SendCommand(commands::Command* command) {
          break;
      }
      MaybeSetUndoStatus(command);
@@ -63528,7 +64512,7 @@ index 8186b0a8d..8f283b398 100644
      return result;
    }
  
-@@ -386,6 +591,9 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -386,6 +607,9 @@ bool Session::SendCommand(commands::Command* command) {
      case commands::SessionCommand::UPDATE_COMPOSITION:
        result = UpdateComposition(command);
        break;
@@ -63538,7 +64522,7 @@ index 8186b0a8d..8f283b398 100644
      case commands::SessionCommand::REQUEST_NWP: {
        ConversionPreferences conversion_preferences =
            context_->converter().conversion_preferences();
-@@ -408,10 +616,13 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -408,10 +632,13 @@ bool Session::SendCommand(commands::Command* command) {
        break;
    }
    MaybeSetUndoStatus(command);
@@ -63552,7 +64536,15 @@ index 8186b0a8d..8f283b398 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -444,8 +655,7 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -436,6 +663,7 @@ bool Session::TestSendKey(commands::Command* command) {
+     keymap::DirectInputState::Commands key_command;
+     if (!keymap->GetCommandDirect(key, &key_command) ||
+         key_command == keymap::DirectInputState::NONE) {
++      if (AsteriaKeepsOff(key)) return DoNothing(command);
+       return EchoBack(command);
+     }
+     return DoNothing(command);
+@@ -444,8 +672,7 @@ bool Session::TestSendKey(commands::Command* command) {
    // Precomposition
    if (state == ImeContext::PRECOMPOSITION) {
      keymap::PrecompositionState::Commands key_command;
@@ -63562,7 +64554,7 @@ index 8186b0a8d..8f283b398 100644
      const bool result =
          is_suggestion ? keymap->GetCommandZeroQuerySuggestion(key, &key_command)
                        : keymap->GetCommandPrecomposition(key, &key_command);
-@@ -465,6 +675,10 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -465,6 +692,10 @@ bool Session::TestSendKey(commands::Command* command) {
        return EchoBack(command);
      }
  
@@ -63573,7 +64565,7 @@ index 8186b0a8d..8f283b398 100644
      // TODO(komatsu): This is a hack to work around the problem with
      // the inconsistency between TestSendKey and SendKey.
      switch (key_command) {
-@@ -503,11 +717,64 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -503,11 +734,64 @@ bool Session::TestSendKey(commands::Command* command) {
      return DoNothing(command);
    }
  
@@ -63638,7 +64630,7 @@ index 8186b0a8d..8f283b398 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -538,10 +805,257 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,10 +822,257 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
  
@@ -63896,7 +64888,7 @@ index 8186b0a8d..8f283b398 100644
  bool Session::UpdateCompositionInternal(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
-@@ -594,6 +1108,8 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
+@@ -594,8 +1125,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
  
    switch (key_command) {
      case keymap::DirectInputState::IME_ON:
@@ -63904,8 +64896,11 @@ index 8186b0a8d..8f283b398 100644
 +      if (AsteriaInCode(command->input())) asteria_japanese_in_code_ = true;
        return IMEOn(command);
      case keymap::DirectInputState::COMPOSITION_MODE_HIRAGANA:
++      if (AsteriaInCode(command->input())) asteria_japanese_in_code_ = true;
        return CompositionModeHiragana(command);
-@@ -604,7 +1120,9 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
+     case keymap::DirectInputState::COMPOSITION_MODE_FULL_KATAKANA:
+       return CompositionModeFullKatakana(command);
+@@ -604,8 +1138,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
      case keymap::DirectInputState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::DirectInputState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -63914,9 +64909,11 @@ index 8186b0a8d..8f283b398 100644
 +                 ? KotoriAlphanumericToDirect(command)
 +                 : CompositionModeHalfASCII(command);
      case keymap::DirectInputState::NONE:
++      if (AsteriaKeepsOff(command->input().key())) return DoNothing(command);
        return EchoBackAndClearUndoContext(command);
      case keymap::DirectInputState::RECONVERT:
-@@ -617,7 +1135,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+       return RequestConvertReverse(command);
+@@ -617,7 +1154,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    keymap::PrecompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -63925,7 +64922,7 @@ index 8186b0a8d..8f283b398 100644
            ? keymap->GetCommandZeroQuerySuggestion(command->input().key(),
                                                    &key_command)
            : keymap->GetCommandPrecomposition(command->input().key(),
-@@ -631,10 +1149,19 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -631,10 +1168,19 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    // context is updated only here. In other words, we will stop updating the
    // client context once a conversion starts (mainly for performance reasons).
    if (command->has_input() && command->input().has_context()) {
@@ -63945,7 +64942,7 @@ index 8186b0a8d..8f283b398 100644
  
    switch (key_command) {
      case keymap::PrecompositionState::INSERT_CHARACTER:
-@@ -648,15 +1175,17 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -648,17 +1194,24 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::INSERT_FULL_SPACE:
        return InsertSpaceFullWidth(command);
      case keymap::PrecompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -63965,8 +64962,15 @@ index 8186b0a8d..8f283b398 100644
 +      return AsteriaSwitchInCode(command) || DoNothing(command);
  
      case keymap::PrecompositionState::COMPOSITION_MODE_HIRAGANA:
++      // Asteria: コードを書く所で自分からひらがなにしたのは、日本語を打つため。
++      if (!asteria_japanese_in_code_ && AsteriaInCode(command->input())) {
++        asteria_typed_.clear();
++        asteria_japanese_in_code_ = true;
++      }
        return CompositionModeHiragana(command);
-@@ -667,7 +1196,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+     case keymap::PrecompositionState::COMPOSITION_MODE_FULL_KATAKANA:
+       return CompositionModeFullKatakana(command);
+@@ -667,7 +1220,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::PrecompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -63977,7 +64981,7 @@ index 8186b0a8d..8f283b398 100644
      case keymap::PrecompositionState::COMPOSITION_MODE_SWITCH_KANA_TYPE:
        return CompositionModeSwitchKanaType(command);
  
-@@ -709,14 +1240,46 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -709,14 +1264,46 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
    keymap::CompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -64025,7 +65029,7 @@ index 8186b0a8d..8f283b398 100644
    switch (key_command) {
      case keymap::CompositionState::INSERT_CHARACTER:
        return InsertCharacter(command);
-@@ -821,7 +1384,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -821,7 +1408,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::CompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -64036,7 +65040,7 @@ index 8186b0a8d..8f283b398 100644
  
      case keymap::CompositionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -836,7 +1401,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -836,7 +1425,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return CompositionModeFullASCII(command);
  
      case keymap::CompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -64047,7 +65051,7 @@ index 8186b0a8d..8f283b398 100644
  
      case keymap::CompositionState::NONE:
        return DoNothing(command);
-@@ -844,7 +1411,27 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -844,7 +1435,27 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
    return false;
  }
  
@@ -64075,7 +65079,7 @@ index 8186b0a8d..8f283b398 100644
    keymap::ConversionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
-@@ -966,7 +1553,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -966,7 +1577,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::ConversionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -64086,7 +65090,7 @@ index 8186b0a8d..8f283b398 100644
  
      case keymap::ConversionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -1026,7 +1615,8 @@ bool Session::IMEOn(commands::Command* command) {
+@@ -1026,7 +1639,8 @@ bool Session::IMEOn(commands::Command* command) {
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
    if (command->input().has_key() && command->input().key().has_mode()) {
@@ -64096,7 +65100,7 @@ index 8186b0a8d..8f283b398 100644
                           context_->mutable_composer());
    }
    OutputMode(command);
-@@ -1062,8 +1652,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
+@@ -1062,8 +1676,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -64109,7 +65113,7 @@ index 8186b0a8d..8f283b398 100644
    }
    OutputMode(command);
    return true;
-@@ -1087,14 +1679,17 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
+@@ -1087,14 +1703,17 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -64129,7 +65133,7 @@ index 8186b0a8d..8f283b398 100644
    command->mutable_output()->set_consumed(false);
    context_->mutable_converter()->Reset();
    OutputKey(command);
-@@ -1248,8 +1843,11 @@ bool Session::ConvertReverse(commands::Command* command) {
+@@ -1248,8 +1867,11 @@ bool Session::ConvertReverse(commands::Command* command) {
    std::vector<std::string> reading_characters;
    composer->InsertCharacterPreedit(reading);
    composer->set_source_text(composition);
@@ -64142,7 +65146,7 @@ index 8186b0a8d..8f283b398 100644
      LOG(ERROR) << "Failed to start conversion for reverse conversion";
      return false;
    }
-@@ -1388,9 +1986,11 @@ bool Session::CommitCandidate(commands::Command* command) {
+@@ -1388,9 +2010,11 @@ bool Session::CommitCandidate(commands::Command* command) {
    } else {
      // No candidate is focused.
      size_t consumed_key_size = 0;
@@ -64154,7 +65158,7 @@ index 8186b0a8d..8f283b398 100644
        if (consumed_key_size < context_->composer().GetLength()) {
          // partial suggestion was committed.
          context_->mutable_composer()->DeleteRange(0, consumed_key_size);
-@@ -1523,6 +2123,10 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1523,6 +2147,10 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    const std::string composition = context_->composer().GetQueryForConversion();
    bool should_commit = (context_->state() == ImeContext::CONVERSION);
@@ -64165,7 +65169,7 @@ index 8186b0a8d..8f283b398 100644
  
    if (context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
-@@ -1534,6 +2138,7 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1534,6 +2162,7 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    if (should_commit) {
      CommitNotTriggeringZeroQuerySuggest(command);
@@ -64173,7 +65177,7 @@ index 8186b0a8d..8f283b398 100644
      if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
        // Do ClearUndoContext() because it is a direct input.
        ClearUndoContext();
-@@ -1556,7 +2161,8 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1556,7 +2185,8 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
    if (CanStartAutoConversion(key)) {
@@ -64183,7 +65187,7 @@ index 8186b0a8d..8f283b398 100644
    }
  
    if (Suggest(command->input())) {
-@@ -1628,6 +2234,18 @@ bool Session::IsFullWidthInsertSpace(const commands::Input& input) const {
+@@ -1628,6 +2258,18 @@ bool Session::IsFullWidthInsertSpace(const commands::Input& input) const {
  }
  
  bool Session::InsertSpace(commands::Command* command) {
@@ -64202,7 +65206,7 @@ index 8186b0a8d..8f283b398 100644
    if (IsFullWidthInsertSpace(command->input())) {
      return InsertSpaceFullWidth(command);
    } else {
-@@ -1780,10 +2398,30 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1780,10 +2422,30 @@ bool Session::CommitInternal(commands::Command* command,
  
    PushUndoContext();
  
@@ -64233,7 +65237,7 @@ index 8186b0a8d..8f283b398 100644
      context_->mutable_converter()->Commit(context_->composer(),
                                            command->input().context());
    }
-@@ -1795,6 +2433,16 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1795,6 +2457,16 @@ bool Session::CommitInternal(commands::Command* command,
    }
  
    Output(command);
@@ -64250,7 +65254,7 @@ index 8186b0a8d..8f283b398 100644
    // Copy the previous output for Undo.
    *context_->mutable_output() = command->output();
    return true;
-@@ -1827,6 +2475,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
+@@ -1827,6 +2499,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
    return true;
  }
  
@@ -64276,7 +65280,7 @@ index 8186b0a8d..8f283b398 100644
  bool Session::CommitFirstSuggestion(commands::Command* command) {
    if (!(context_->state() == ImeContext::COMPOSITION ||
          context_->state() == ImeContext::PRECOMPOSITION)) {
-@@ -1841,9 +2508,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
+@@ -1841,9 +2532,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
  
    constexpr int kFirstIndex = 0;
    size_t committed_key_size = 0;
@@ -64288,7 +65292,7 @@ index 8186b0a8d..8f283b398 100644
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
  
-@@ -1973,9 +2642,22 @@ bool SuppressSuggestion(const commands::Input& input) {
+@@ -1973,9 +2666,22 @@ bool SuppressSuggestion(const commands::Input& input) {
  }  // namespace
  
  bool Session::Suggest(const commands::Input& input) {
@@ -64312,7 +65316,7 @@ index 8186b0a8d..8f283b398 100644
  
    // |request_suggestion| is not supposed to always ensure suppressing
    // suggestion since this field is used for performance improvement
-@@ -2158,6 +2840,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
+@@ -2158,6 +2864,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
    return true;
  }
  
@@ -64338,7 +65342,7 @@ index 8186b0a8d..8f283b398 100644
  bool Session::CompositionModeSwitchKanaType(commands::Command* command) {
    if (context_->state() != ImeContext::PRECOMPOSITION) {
      return DoNothing(command);
-@@ -2332,9 +3033,38 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+@@ -2332,9 +3057,38 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
  }
  
  bool Session::Convert(commands::Command* command) {
@@ -64377,7 +65381,7 @@ index 8186b0a8d..8f283b398 100644
    // TODO(komatsu): Make a function like ConvertOrSpace.
    // Handle a space key on the ASCII composition mode.
    if (context_->state() == ImeContext::COMPOSITION &&
-@@ -2371,14 +3101,63 @@ bool Session::Convert(commands::Command* command) {
+@@ -2371,14 +3125,63 @@ bool Session::Convert(commands::Command* command) {
      }
    }
  
@@ -64445,7 +65449,7 @@ index 8186b0a8d..8f283b398 100644
    Output(command);
    return true;
  }
-@@ -2389,16 +3168,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
+@@ -2389,16 +3192,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
    ConversionPreferences preferences =
        context_->converter().conversion_preferences();
    preferences.use_history = false;
@@ -64464,7 +65468,7 @@ index 8186b0a8d..8f283b398 100644
  }
  
  bool Session::CommitIfPassword(commands::Command* command) {
-@@ -2561,7 +3332,14 @@ bool Session::Delete(commands::Command* command) {
+@@ -2561,7 +3356,14 @@ bool Session::Delete(commands::Command* command) {
  
  bool Session::Backspace(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
@@ -64480,7 +65484,7 @@ index 8186b0a8d..8f283b398 100644
    ClearUndoContext();
    if (context_->mutable_composer()->Empty()) {
      SetStateToPredompositionAndCancel(context_.get());
-@@ -2676,7 +3454,7 @@ bool Session::ConvertCancel(commands::Command* command) {
+@@ -2676,7 +3478,7 @@ bool Session::ConvertCancel(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -64489,12 +65493,17 @@ index 8186b0a8d..8f283b398 100644
    if (Suggest(command->input())) {
      Output(command);
    } else {
-@@ -2691,8 +3469,20 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2691,8 +3493,25 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
  
    command->mutable_output()->set_consumed(true);
 -  if (context_->mutable_converter()->Predict(context_->composer(),
 -                                             context_->client_context())) {
++  // Asteria: 「入力中の予測を出す」がオフなら、Tab を押しても打っている文字のまま(docs/adr/0119)。
++  if (!context_->GetConfig().asteria_show_predictions() && !kotori_conversion_pending_) {
++    OutputComposition(command);
++    return true;
++  }
 +  const bool predicted = context_->mutable_converter()->Predict(
 +      context_->composer(), context_->client_context());
 +  if (context_->converter().KotoriIsAwaitingAi()) {
@@ -64512,7 +65521,7 @@ index 8186b0a8d..8f283b398 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2738,6 +3528,15 @@ void Session::OutputComposition(commands::Command* command) const {
+@@ -2738,6 +3557,15 @@ void Session::OutputComposition(commands::Command* command) const {
    OutputMode(command);
    context_->converter().FillPreedit(
        context_->composer(), command->mutable_output()->mutable_preedit());
@@ -64528,7 +65537,7 @@ index 8186b0a8d..8f283b398 100644
  }
  
  void Session::OutputKey(commands::Command* command) const {
-@@ -2865,8 +3664,26 @@ void Session::TransformInput(commands::Input* input) {
+@@ -2865,8 +3693,26 @@ void Session::TransformInput(commands::Input* input) {
    }
  }
  
@@ -64556,7 +65565,7 @@ index 8186b0a8d..8f283b398 100644
        command->input().context().input_field_type());
    Output(command);
 diff --git a/src/session/session.h b/src/session/session.h
-index a9903ecd3..a038419f7 100644
+index a9903ecd3..81726e181 100644
 --- a/src/session/session.h
 +++ b/src/session/session.h
 @@ -35,6 +35,7 @@
@@ -64610,7 +65619,7 @@ index a9903ecd3..a038419f7 100644
  
    // Let client launch config dialog
    bool LaunchConfigDialog(mozc::commands::Command* command);
-@@ -275,6 +291,77 @@ class Session {
+@@ -275,6 +291,79 @@ class Session {
   private:
    friend class SessionTestPeer;
  
@@ -64627,6 +65636,8 @@ index a9903ecd3..a038419f7 100644
 +  bool AsteriaInCode(const mozc::commands::Input& input) const;
 +  // 今のキーを、日本語入力で受け取らずにアプリへ渡すか。
 +  bool AsteriaPassesKey(const mozc::commands::Input& input) const;
++  // Asteria: オフにするために選んだキーか。オフのときに押しても、アプリには渡さない(docs/adr/0121)。
++  bool AsteriaKeepsOff(const commands::KeyEvent& key) const;
 +  // コードを書く所で、半角/全角などが押された。オフにする代わりに、日本語を打つかどうかを切り替える。
 +  bool AsteriaSwitchInCode(mozc::commands::Command* command);
 +  // 利用者が日本語入力をオンにしていたら、コードを書く所でも日本語を打つ。
@@ -64688,7 +65699,7 @@ index a9903ecd3..a038419f7 100644
    std::unique_ptr<ImeContext> context_;
  
    // Undo stack. *begin is the oldest, and *back is the newest.
-@@ -364,6 +451,8 @@ class Session {
+@@ -364,6 +453,8 @@ class Session {
    bool SendKeyPrecompositionState(mozc::commands::Command* command);
    bool SendKeyCompositionState(mozc::commands::Command* command);
    bool SendKeyConversionState(mozc::commands::Command* command);
@@ -64974,7 +65985,7 @@ index 2113fa3b8..7d0cfb868 100644
    SessionHandler handler(CreateMockDataEngine());
  
 diff --git a/src/session/session_handler_tool.cc b/src/session/session_handler_tool.cc
-index e22e60a8c..aea7c7ea4 100644
+index e22e60a8c..9475cb112 100644
 --- a/src/session/session_handler_tool.cc
 +++ b/src/session/session_handler_tool.cc
 @@ -31,7 +31,9 @@
@@ -65106,6 +66117,17 @@ index e22e60a8c..aea7c7ea4 100644
    } else if (command == "MERGE_DECODER_EXPERIMENT_PARAMS") {
      MOZC_ASSERT_EQ(2, args.size());
      if (const std::string& textproto = args[1]; !textproto.empty()) {
+@@ -733,6 +798,10 @@ absl::Status SessionHandlerInterpreter::Eval(
+   } else if (command == "CLEAR_ALL") {
+     MOZC_ASSERT_EQ(1, args.size());
+     ClearAll();
++  } else if (command == "RELOAD") {
++    // Asteria: 設定画面が AI モデルを替えた後に送るものと同じ(docs/adr/0119)。
++    MOZC_ASSERT_EQ(1, args.size());
++    MOZC_EXPECT_TRUE(client_->Reload());
+   } else if (command == "CLEAR_USER_PREDICTION") {
+     MOZC_ASSERT_EQ(1, args.size());
+     ClearUserPrediction();
 diff --git a/src/session/session_handler_tool.h b/src/session/session_handler_tool.h
 index 4d3669e06..d436673f7 100644
 --- a/src/session/session_handler_tool.h
@@ -65160,7 +66182,7 @@ index 4d3669e06..d436673f7 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..87a87bb78 100644
+index 012d822a5..5ea268617 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -27,8 +27,12 @@
@@ -65435,7 +66457,92 @@ index 012d822a5..87a87bb78 100644
    EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
        .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
  
-@@ -6218,6 +6293,8 @@ TEST_F(SessionTest, Issue2223762) {
+@@ -4285,6 +4360,84 @@ TEST_F(SessionTest, ExitTemporaryAlphanumModeAfterCommittingSuggestion2) {
+   EXPECT_EQ(command.output().status().comeback_mode(), commands::HIRAGANA);
+ }
+ 
++void BindKey(config::Config* config, const char* key, config::Config::AsteriaKeyAction action) {
++  auto* binding = config->add_asteria_key_bindings();
++  binding->set_key(key);
++  binding->set_action(action);
++}
++
++// Asteria: 変換で必ずオン、無変換で必ずオフ(docs/adr/0121)。どの割り当てでも同じ。
++TEST_F(SessionTest, HenkanTurnsOnAndMuhenkanTurnsOff) {
++  for (const auto keymap : {config::Config::MSIME, config::Config::ATOK, config::Config::KOTOERI}) {
++    MockEngine engine;
++    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
++    Session session(engine);
++    auto config = std::make_shared<config::Config>();
++    config::ConfigHandler::GetDefaultConfig(config.get());
++    config->set_session_keymap(keymap);
++    BindKey(config.get(), "Henkan", config::Config::KEY_TURNS_ON);
++    BindKey(config.get(), "Muhenkan", config::Config::KEY_TURNS_OFF);
++    BindKey(config.get(), "CapsLock", config::Config::KEY_TOGGLES);
++    session.SetConfig(config);
++    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(*config));
++    InitSessionToDirect(&session);
++    commands::Command command;
++    for (int i = 0; i < 2; ++i) {
++      EXPECT_TRUE(SendKey("Henkan", &session, &command));
++      EXPECT_TRUE(command.output().consumed());
++      EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
++      EXPECT_EQ(command.output().status().mode(), commands::HIRAGANA);
++    }
++    // カタカナにしていても、変換を押せばひらがな。
++    EXPECT_TRUE(SendKey("F7", &session, &command));
++    EXPECT_TRUE(SendKey("Henkan", &session, &command));
++    EXPECT_EQ(command.output().status().mode(), commands::HIRAGANA);
++    // 打っている途中に無変換を押すと、打った文字を入れてからオフになる。
++    EXPECT_TRUE(SendKey("a", &session, &command));
++    EXPECT_TRUE(SendKey("Muhenkan", &session, &command));
++    EXPECT_RESULT("あ", command);
++    EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
++    // オフのときに押しても、オフのまま。アプリにも渡さない(CapsLock なら、大文字の固定が変わってしまう)。
++    EXPECT_TRUE(TestSendKey("Muhenkan", &session, &command));
++    EXPECT_TRUE(command.output().consumed());
++    EXPECT_TRUE(SendKey("Muhenkan", &session, &command));
++    EXPECT_TRUE(command.output().consumed());
++    EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
++    // CapsLock は、押すたびに入れ替わる。日本語配列では英数キーとして届く。
++    for (const char* key : {"CapsLock", "Eisu"}) {
++      EXPECT_TRUE(SendKey(key, &session, &command));
++      EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
++      EXPECT_TRUE(SendKey(key, &session, &command));
++      EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
++    }
++  }
++}
++
++// Asteria: 「入力中の予測を出す」がオフなら、Tab を押しても予測を作らず、打っている文字のまま(docs/adr/0119)。
++TEST_F(SessionTest, TabKeepsTextWhenPredictionsAreOff) {
++  MockEngine engine;
++  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
++  Session session(engine);
++  auto config = std::make_shared<config::Config>();
++  config::ConfigHandler::GetDefaultConfig(config.get());
++  config->set_asteria_show_predictions(false);
++  session.SetConfig(config);
++  InitSessionToPrecomposition(&session);
++  commands::Command command;
++  EXPECT_TRUE(SendKey("a", &session, &command));
++  EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _)).Times(0);
++  EXPECT_TRUE(SendKey("Tab", &session, &command));
++  EXPECT_TRUE(command.output().consumed());
++  EXPECT_FALSE(command.output().has_candidate_window());
++  EXPECT_FALSE(command.output().has_result());
++  EXPECT_PREEDIT("あ", command);
++  // 続けて打てて、Enter で打ったまま入る。
++  EXPECT_TRUE(SendKey("i", &session, &command));
++  EXPECT_PREEDIT("あい", command);
++  EXPECT_TRUE(SendKey("Enter", &session, &command));
++  EXPECT_RESULT("あい", command);
++}
++
+ TEST_F(SessionTest, ExitTemporaryAlphanumModeAfterCommittingSugesstion3) {
+   // This is a unittest against http://b/2977131.
+   MockEngine engine;
+@@ -6218,6 +6371,8 @@ TEST_F(SessionTest, Issue2223762) {
  }
  
  TEST_F(SessionTest, Issue2223755) {
@@ -65444,7 +66551,7 @@ index 012d822a5..87a87bb78 100644
    // This is a unittest against http://b/2223755.
    // - F6 and F7 convert space to half-width.
  
-@@ -6230,9 +6307,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6230,9 +6385,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -65458,7 +66565,7 @@ index 012d822a5..87a87bb78 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6249,9 +6328,11 @@ TEST_F(SessionTest, Issue2223755) {
+@@ -6249,9 +6406,11 @@ TEST_F(SessionTest, Issue2223755) {
      commands::Command command;
  
      EXPECT_TRUE(SendKey("a", &session, &command));
@@ -65472,7 +66579,7 @@ index 012d822a5..87a87bb78 100644
      EXPECT_TRUE(SendKey("i", &session, &command));
  
      EXPECT_EQ(GetComposition(command), "あ い");
-@@ -6708,9 +6789,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
+@@ -6708,9 +6867,10 @@ TEST_F(SessionTest, IMEOnWithModeTest) {
      command.mutable_input()->mutable_key()->set_mode(commands::HALF_ASCII);
      EXPECT_TRUE(session.IMEOn(&command));
      EXPECT_TRUE(command.output().has_mode());
@@ -65485,7 +66592,7 @@ index 012d822a5..87a87bb78 100644
    }
  }
  
-@@ -7165,7 +7247,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7165,7 +7325,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterChars("123.", &session, &command);
  
@@ -65495,7 +66602,7 @@ index 012d822a5..87a87bb78 100644
    }
  
    // Don't trigger auto conversion for the ".."
-@@ -7190,7 +7273,8 @@ TEST_F(SessionTest, AutoConversion) {
+@@ -7190,7 +7351,8 @@ TEST_F(SessionTest, AutoConversion) {
      // The last "." is a triggering key for auto conversion
      InsertCharacterString("１２３。", "123.", &session, &command);
  
@@ -65505,7 +66612,7 @@ index 012d822a5..87a87bb78 100644
    }
  
    // Don't trigger auto conversion for "." only.
-@@ -7878,6 +7962,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
+@@ -7878,6 +8040,9 @@ TEST_F(SessionTest, CommitCandidateT13N) {
  
    Session session(engine);
    InitSessionToPrecomposition(&session, *mobile_request_);
@@ -65515,7 +66622,7 @@ index 012d822a5..87a87bb78 100644
  
    Segments segments;
    Segment* segment = segments.add_segment();
-@@ -7970,6 +8057,51 @@ TEST_F(SessionTest, ConvertReverse) {
+@@ -7970,6 +8135,51 @@ TEST_F(SessionTest, ConvertReverse) {
    EXPECT_GT(command.output().candidate_window().candidate_size(), 0);
  }
  
@@ -65567,7 +66674,7 @@ index 012d822a5..87a87bb78 100644
  TEST_F(SessionTest, EscapeFromConvertReverse) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -9144,6 +9276,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
+@@ -9144,6 +9354,66 @@ TEST_F(SessionTest, SwitchInputFieldType) {
    }
  }
  
@@ -65634,7 +66741,7 @@ index 012d822a5..87a87bb78 100644
  TEST_F(SessionTest, CursorKeysInPasswordMode) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -9805,6 +9997,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
+@@ -9805,6 +10075,11 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
  TEST_F(SessionTest, SuppressSuggestion) {
    Session session(*mock_data_engine_);
    InitSessionToPrecomposition(&session);
@@ -65646,7 +66753,7 @@ index 012d822a5..87a87bb78 100644
  
    commands::Command command;
    SendKey("a", &session, &command);
-@@ -9972,6 +10169,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
+@@ -9972,6 +10247,33 @@ TEST_F(SessionTest, IndirectImeOnOff) {
    }
  }
  
@@ -65680,7 +66787,7 @@ index 012d822a5..87a87bb78 100644
  TEST_F(SessionTest, MakeSureIMEOn) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -10494,5 +10718,1781 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
+@@ -10494,5 +10796,1846 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
              "わたしのなまえはなかのです");
  }
  
@@ -67167,6 +68274,11 @@ index 012d822a5..87a87bb78 100644
 +    }
 +    return {};
 +  }
++  // ほかの試験は、1 文字目から日本語と決める。
++  size_t keys_until_japanese = 1;
++  bool IsJapanese(const std::string& keys, const std::string& left) const override {
++    return keys.size() >= keys_until_japanese;
++  }
 +  bool SpaceEndsWord(const std::string& keys, const std::string& left) const override {
 +    return keys == "hello";
 +  }
@@ -67253,6 +68365,66 @@ index 012d822a5..87a87bb78 100644
 +  EXPECT_TRUE(Takes("a", "notepad.exe", "let "));
 +  Takes("Escape", "notepad.exe", "let ");
 +  SetMultiType(false);
++  EXPECT_TRUE(Takes("a", "code.exe", "let "));
++}
++
++// docs/adr/0120: 日本語と分かるまでは、打った英字のまま見せる。
++TEST_F(SessionMultiTypeTest, ShowsLettersUntilItReadsAsJapanese) {
++  fake_.keys_until_japanese = 4;
++  for (const auto& [key, shown] : std::vector<std::pair<std::string, std::string>>{
++           {"s", "s"}, {"o", "so"}, {"r", "sor"}, {"a", "そら"}, {"h", "そらｈ"}}) {
++    EXPECT_TRUE(Takes(key, "notepad.exe", ""));
++    EXPECT_EQ(GetComposition(command_), shown);
++  }
++  // 1 度日本語と決めたら、消しても英字に戻さない。
++  Takes("Backspace", "notepad.exe", "");
++  Takes("Backspace", "notepad.exe", "");
++  EXPECT_EQ(GetComposition(command_), "そ");
++  Takes("Escape", "notepad.exe", "");
++  // 次に打ち始めると、また英字から。1 文字ずつ消える。
++  for (const char* key : {"s", "o", "r"}) Takes(key, "notepad.exe", "");
++  Takes("Backspace", "notepad.exe", "");
++  EXPECT_EQ(GetComposition(command_), "so");
++  // 見えているとおりに入る。
++  Takes("Enter", "notepad.exe", "");
++  EXPECT_EQ(command_.output().result().value(), "so");
++  EXPECT_EQ(command_.output().result().key(), "so");
++}
++
++TEST_F(SessionMultiTypeTest, CanStartInHiragana) {
++  fake_.keys_until_japanese = 4;
++  auto config = std::make_shared<config::Config>(config::ConfigHandler::DefaultConfig());
++  config->set_asteria_switchless(true);
++  config->set_kotori_lm_enabled(false);
++  config->set_asteria_multi_type_start(config::Config::MULTI_TYPE_START_KANA);
++  session_->SetConfig(config);
++  Takes("s", "notepad.exe", "");
++  Takes("o", "notepad.exe", "");
++  EXPECT_EQ(GetComposition(command_), "そ");
++}
++
++// docs/adr/0121: 変換で必ずオン、無変換で必ずオフ。
++TEST_F(SessionMultiTypeTest, HenkanTurnsOnAndMuhenkanTurnsOffInCode) {
++  auto config = std::make_shared<config::Config>(config::ConfigHandler::DefaultConfig());
++  config->set_asteria_switchless(true);
++  config->set_kotori_lm_enabled(false);
++  BindKey(config.get(), "Henkan", config::Config::KEY_TURNS_ON);
++  BindKey(config.get(), "Muhenkan", config::Config::KEY_TURNS_OFF);
++  BindKey(config.get(), "CapsLock", config::Config::KEY_TOGGLES);
++  session_->SetConfig(config);
++  session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(*config));
++  EXPECT_FALSE(Takes("a", "code.exe", "let "));
++  for (int i = 0; i < 2; ++i) {
++    EXPECT_TRUE(Takes("Henkan", "code.exe", "let "));
++    EXPECT_TRUE(Takes("a", "code.exe", "let "));
++    EXPECT_EQ(GetComposition(command_), "あ");
++    Takes("Escape", "code.exe", "let ");
++  }
++  EXPECT_TRUE(Takes("Muhenkan", "code.exe", "let "));
++  EXPECT_EQ(session_->context().state(), ImeContext::DIRECT);
++  Takes("Muhenkan", "code.exe", "let ");
++  EXPECT_EQ(session_->context().state(), ImeContext::DIRECT);
++  EXPECT_TRUE(Takes("Henkan", "code.exe", "let "));
 +  EXPECT_TRUE(Takes("a", "code.exe", "let "));
 +}
 +
@@ -67547,6 +68719,21 @@ index 34ddf93fd..ef789ba71 100644
  // MUI string cache.  See b/2994558 for details.
 -#define IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM 201
 +#define IDS_TEXTSERVICE_DISPLAYNAME_SYNONYM 202
+diff --git a/src/win32/base/keyevent_handler.cc b/src/win32/base/keyevent_handler.cc
+index 528465ce2..da76f9ff5 100644
+--- a/src/win32/base/keyevent_handler.cc
++++ b/src/win32/base/keyevent_handler.cc
+@@ -345,6 +345,10 @@ void ClearModifyerKeyIfNeeded(const KeyEvent* key,
+       case KeyEvent::KATAKANA:  // VK_DBE_KATAKANA
+         modifiers->clear();
+         break;
++      case KeyEvent::CAPS_LOCK:
++        // Asteria: 押しているキーそのものは、組み合わせに数えない(docs/adr/0121)。
++        modifiers->erase(KeyEvent::CAPS);
++        break;
+       default:
+         // Do nothing.
+         break;
 diff --git a/src/win32/base/tsf_registrar.cc b/src/win32/base/tsf_registrar.cc
 index 08373c4cb..92d0691a1 100644
 --- a/src/win32/base/tsf_registrar.cc
@@ -69876,7 +71063,7 @@ index e8579c9c4..3444af4e6 100644
  }  // namespace tsf
  }  // namespace win32
 diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
-index 618c232e9..3e5e9f9fb 100644
+index 618c232e9..58a48a98b 100644
 --- a/src/win32/tip/tip_keyevent_handler.cc
 +++ b/src/win32/tip/tip_keyevent_handler.cc
 @@ -48,6 +48,7 @@
@@ -70105,6 +71292,77 @@ index 618c232e9..3e5e9f9fb 100644
  
    return S_OK;
  }
+@@ -468,11 +572,41 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+ constexpr bool kKeyDown = true;
+ constexpr bool kKeyUp = false;
+ 
++// Asteria: IME が CapsLock を使ったときに、大文字の固定を元に戻す(docs/adr/0121)。固定は、キーが IME に届く前に Windows が
++// 切り替えるので、もう一度押したことにして戻す。日本語配列の CapsLock は英数キーとして届き、固定は変わらないので、ここには来ない。
++constexpr ULONG_PTR kAsteriaCapsMark = 0x41535443;
++// 押し続けている間、この間隔より短く続くキーは、新しく押したものと数えない(キーの繰り返しは長くても 1 秒で始まる)。
++constexpr ULONGLONG kAsteriaCapsHeldMs = 1100;
++thread_local ULONGLONG asteria_caps_held_until = 0;
++
++bool AsteriaIsOwnCaps(WPARAM wparam) {
++  return wparam == VK_CAPITAL &&
++         static_cast<ULONG_PTR>(::GetMessageExtraInfo()) == kAsteriaCapsMark;
++}
++
++void AsteriaRestoreCaps() {
++  INPUT inputs[3] = {};
++  for (INPUT& input : inputs) {
++    input.type = INPUT_KEYBOARD;
++    input.ki.wVk = VK_CAPITAL;
++    input.ki.wScan = static_cast<WORD>(::MapVirtualKeyW(VK_CAPITAL, MAPVK_VK_TO_VSC));
++    input.ki.dwExtraInfo = kAsteriaCapsMark;
++  }
++  inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
++  inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
++  ::SendInput(static_cast<UINT>(std::size(inputs)), inputs, sizeof(INPUT));
++  asteria_caps_held_until = ::GetTickCount64() + kAsteriaCapsHeldMs;
++}
++
+ }  // namespace
+ 
+ HRESULT TipKeyeventHandler::OnTestKeyDown(TipTextService* text_service,
+                                           ITfContext* context, WPARAM wparam,
+                                           LPARAM lparam, BOOL* eaten) {
++  if (AsteriaIsOwnCaps(wparam)) {
++    *eaten = FALSE;
++    return S_OK;
++  }
+   return OnTestKey(text_service, context, kKeyDown, wparam, lparam, eaten);
+ }
+ 
+@@ -485,12 +619,27 @@ HRESULT TipKeyeventHandler::OnTestKeyUp(TipTextService* text_service,
+ HRESULT TipKeyeventHandler::OnKeyDown(TipTextService* text_service,
+                                       ITfContext* context, WPARAM wparam,
+                                       LPARAM lparam, BOOL* eaten) {
+-  return OnKey(text_service, context, kKeyDown, wparam, lparam, eaten);
++  if (wparam != VK_CAPITAL) {
++    return OnKey(text_service, context, kKeyDown, wparam, lparam, eaten);
++  }
++  if (AsteriaIsOwnCaps(wparam)) {
++    *eaten = FALSE;
++    return S_OK;
++  }
++  if (::GetTickCount64() < asteria_caps_held_until) {
++    AsteriaRestoreCaps();
++    *eaten = TRUE;
++    return S_OK;
++  }
++  const HRESULT result = OnKey(text_service, context, kKeyDown, wparam, lparam, eaten);
++  if (SUCCEEDED(result) && *eaten) AsteriaRestoreCaps();
++  return result;
+ }
+ 
+ HRESULT TipKeyeventHandler::OnKeyUp(TipTextService* text_service,
+                                     ITfContext* context, WPARAM wparam,
+                                     LPARAM lparam, BOOL* eaten) {
++  if (wparam == VK_CAPITAL && !AsteriaIsOwnCaps(wparam)) asteria_caps_held_until = 0;
+   return OnKey(text_service, context, kKeyUp, wparam, lparam, eaten);
+ }
+ 
 diff --git a/src/win32/tip/tip_lang_bar.cc b/src/win32/tip/tip_lang_bar.cc
 index 7abe4099d..b94461c61 100644
 --- a/src/win32/tip/tip_lang_bar.cc

@@ -84,3 +84,42 @@ fn space_after_the_first_word_depends_on_the_word() {
     assert!(is_number("3") && is_number("10:30") && is_number("$5"));
     assert!(!is_number("3ji") && !is_number("-"));
 }
+
+/// 英字のまま打ち始めたとき、いつ日本語と決めるか(docs/adr/0120)。
+#[test]
+fn japanese_is_decided_later_at_the_start_of_a_line() {
+    use asteria_composer::RomajiTable;
+    use asteria_dict::{DictBuilder, Dictionary};
+    use std::sync::Arc;
+
+    let mut builder = DictBuilder::new();
+    for (reading, surface, cost) in [
+        ("ソ", "素", 5000),
+        ("ソラ", "空", 3000),
+        ("ソラハ", "空は", 3500),
+        ("ソラハアオイ", "空は青い", 4000),
+    ] {
+        builder.add(reading, surface, 0, 0, cost, 0).unwrap();
+    }
+    builder.set_connection(1, 1, vec![0]).unwrap();
+    let dict = Dictionary::from_bytes(builder.build().unwrap()).unwrap();
+    let table = Arc::new(RomajiTable::mozc());
+    let english = EnglishTable::from_words([("sorry".to_owned(), 100), ("so".to_owned(), 500)]);
+    let splitter = Splitter {
+        dict: &dict,
+        table: &table,
+        english: &english,
+        weights: Weights::default(),
+    };
+    let decided = |left: &str| {
+        let keys = "sorahaaoi";
+        (1..=keys.len()).find(|end| splitter.is_japanese(&keys[..*end], left))
+    };
+    let start = decided("").unwrap();
+    let after_japanese = decided("今日の").unwrap();
+    assert!(after_japanese < start, "{after_japanese} {start}");
+    assert!(start < "sorahaaoi".len());
+    // まだかなにならない子音は、どこでも英字のまま。記号は、いつも今までどおり。
+    assert!(!splitter.is_japanese("s", "今日の"));
+    assert!(splitter.is_japanese("-", ""));
+}
