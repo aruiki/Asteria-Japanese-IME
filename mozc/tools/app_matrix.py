@@ -999,6 +999,17 @@ def tab_prediction(a):
     return got
 
 
+def tab_at_once(a):
+    """窓が出る前に Tab を押しても、Space で出る文(二歩 ではなく 日本)が一覧の先頭に来て、Enter で入る(#485)"""
+    a.d.type("nihon")
+    a.d.press("tab", gap=0.1)
+    need(wait(a.d.candidates, 5), "一覧の窓が出ない")
+    time.sleep(4.0)
+    shot(a.out / f"{a.name}-tab-at-once.png")  # 見え方は画像で見る。
+    a.d.press("enter", gap=0.5)
+    return "日本"
+
+
 def tab_escape(a):
     """「生成中...」の間の Esc は、作るのだけをやめ、打った文字を残す(#485)"""
     a.d.type("asuhaamegahurisoudesu")
@@ -1649,7 +1660,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
          window_below_lines,
-         katakana_key, tab_prediction, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
+         katakana_key, tab_prediction, tab_at_once, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
