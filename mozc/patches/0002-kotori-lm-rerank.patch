@@ -53482,10 +53482,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..f43b6d41e
+index 000000000..77eee1777
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7107 @@
+@@ -0,0 +1,7254 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -58405,8 +58405,18 @@ index 000000000..f43b6d41e
 +      root_head.push_back(static_cast<int>(i));
 +    }
 +  }
-+  const std::vector<std::vector<std::string>> conts =
-+      llm->ContinueMany(roots, n_tokens);
++  // Asteria: Tab の続きは、そのまま文書に入る。長さの上限で切れたものは、言葉の切れ目まで戻す。
++  const auto continue_many = [&](const std::vector<std::pair<std::string, int>>& texts, int tokens) {
++    std::vector<std::vector<bool>> cut;
++    std::vector<std::vector<std::string>> made = llm->ContinueMany(texts, tokens, &cut);
++    for (size_t r = 0; !answer.empty() && r < made.size(); ++r) {
++      for (size_t i = 0; i < made[r].size(); ++i) {
++        if (cut[r][i]) made[r][i] = kotori_internal::WholePhrases(made[r][i]);
++      }
++    }
++    return made;
++  };
++  const std::vector<std::vector<std::string>> conts = continue_many(roots, n_tokens);
 +  for (size_t r = 0; r < conts.size(); ++r) {
 +    if (root_head[r] < 0) {
 +      for (const std::string& c : conts[r]) {
@@ -58468,8 +58478,8 @@ index 000000000..f43b6d41e
 +        add(texts[i], partial[i].second, partial_covered[i]);
 +        // いちばんよいものには、さらに続きを付ける。
 +        if (n == 0 && !yield()) {
-+          for (const std::string& c :
-+               llm->Continue(Tail(context) + texts[i], predict_tokens_, 2)) {
++          const auto further = continue_many({{Tail(context) + texts[i], 2}}, predict_tokens_);
++          for (const std::string& c : further[0]) {
 +            if (NaturalStart(c)) {
 +              add(texts[i] + c, partial[i].second, partial_covered[i]);
 +            }
@@ -58757,6 +58767,53 @@ index 000000000..f43b6d41e
 +  return hiragana && !other && Util::CharsLen(reading) <= kShortWord;
 +}
 +
++bool SpellsKanjiInLetters(absl::string_view text, absl::string_view shown) {
++  const std::vector<std::string> a = Chars(text), b = Chars(shown);
++  size_t head = 0, tail = 0;
++  while (head < a.size() && head < b.size() && a[head] == b[head]) ++head;
++  while (tail < a.size() - head && tail < b.size() - head &&
++         a[a.size() - 1 - tail] == b[b.size() - 1 - tail]) {
++    ++tail;
++  }
++  size_t letters = 0;
++  for (size_t i = head; i < a.size() - tail; ++i) {
++    letters += a[i].size() == 1 && absl::ascii_isalpha(a[i][0]);
++  }
++  if (letters < 2) return false;
++  bool kanji = false;
++  for (size_t i = head; i < b.size() - tail; ++i) {
++    const Util::ScriptType type = Util::GetScriptType(b[i]);
++    if (type == Util::KATAKANA || type == Util::ALPHABET) return false;
++    kanji |= type == Util::KANJI;
++  }
++  return kanji;
++}
++
++bool LettersFitReading(absl::string_view letters, absl::string_view reading) {
++  const std::string lower = absl::AsciiStrToLower(letters);
++  if (asteria::IsKatakanaSpelling(japanese::HiraganaToKatakana(reading), lower)) return true;
++  static constexpr absl::string_view kNames[26] = {
++      "えー えい",     "びー",       "しー",           "でぃー でー",  "いー",        "えふ",
++      "じー",          "えいち えっち", "あい",        "じぇー じぇい", "けー けい",  "える",
++      "えむ",          "えぬ",       "おー",           "ぴー",         "きゅー きゅう", "あーる",
++      "えす",          "てぃー てー", "ゆー",          "ぶい ゔぃー ぶぃー", "だぶりゅー だぶる",
++      "えっくす",      "わい",       "ぜっと ずぃー"};
++  // 英字ごとに、読みのどこまで進めるか。
++  std::vector<size_t> ends = {0};
++  for (const char letter : lower) {
++    if (!absl::ascii_isalpha(letter)) return false;
++    std::vector<size_t> next;
++    for (const absl::string_view name : absl::StrSplit(kNames[letter - 'a'], ' ')) {
++      for (const size_t end : ends) {
++        if (absl::StartsWith(reading.substr(end), name)) next.push_back(end + name.size());
++      }
++    }
++    if (next.empty()) return false;
++    ends = std::move(next);
++  }
++  return std::find(ends.begin(), ends.end(), reading.size()) != ends.end();
++}
++
 +std::vector<std::string> EnglishForms(absl::string_view keys, absl::string_view listed,
 +                                      const std::vector<std::string>& katakana) {
 +  std::vector<std::string> forms;
@@ -58780,6 +58837,31 @@ index 000000000..f43b6d41e
 +}
 +}  // namespace kotori_internal
 +
++// Asteria: 1 字ずつ読みに当てはめた英字の並び(MatchesReading の units)に、読みに合わない言葉があるか。1 字だけのものと、
++// 数字に付く単位(10GB)は確かめない。
++bool HasOtherWordInLetters(const std::vector<std::pair<std::string, std::string>>& units) {
++  std::string letters, reading;
++  bool after_digit = false;
++  for (size_t i = 0; i <= units.size(); ++i) {
++    const bool letter =
++        i < units.size() && units[i].first.size() == 1 && absl::ascii_isalpha(units[i].first[0]);
++    if (letter) {
++      letters += units[i].first;
++      reading += units[i].second;
++      continue;
++    }
++    if (letters.size() >= 2 && !after_digit &&
++        !kotori_internal::LettersFitReading(letters, reading)) {
++      return true;
++    }
++    letters.clear();
++    reading.clear();
++    after_digit = i < units.size() && !units[i].first.empty() &&
++                  absl::ascii_isdigit(units[i].first.back());
++  }
++  return false;
++}
++
 +// 打っていない「。」「!」などを最後に足していないか。
 +bool EndsWithAddedMark(absl::string_view text, absl::string_view reading) {
 +  for (absl::string_view mark : {"。", "、", "！", "？", "・", "…", "!", "?", ".", ","}) {
@@ -58795,10 +58877,53 @@ index 000000000..f43b6d41e
 +    if (absl::EndsWith(base, end)) return true;
 +  }
 +  if (absl::StrContains(continuation, "・")) return true;
++  // 空白で区切ったものは、文ではなく品物の名前の並び(Tシャツ メンズ カジュアル)。
++  if (absl::StrContains(continuation, " ") || absl::StrContains(continuation, "　")) return true;
 +  for (const std::string& ch : Chars(continuation)) {
 +    if (Util::GetScriptType(ch) == Util::ALPHABET) return true;
 +  }
 +  return HasRepeatedContinuation(base, continuation);
++}
++
++std::string WholePhrases(absl::string_view continuation) {
++  const std::vector<std::string> c = Chars(continuation);
++  const auto hiragana = [&c](size_t i) {
++    return Util::GetScriptType(c[i]) == Util::HIRAGANA;
++  };
++  // c の先頭 n 文字の終わりが、助詞や、言い切る形などの切れ目か。
++  const auto complete = [&](size_t n) {
++    if (n == 0 || !hiragana(n - 1)) return false;
++    const absl::string_view last = c[n - 1];
++    const absl::string_view before = n >= 2 ? absl::string_view(c[n - 2]) : "";
++    const bool after_kana = n >= 2 && hiragana(n - 2);
++    const auto follows = [&before](absl::string_view kana) {
++      return !before.empty() && absl::StrContains(kana, before);
++    };
++    if (absl::StrContains("をがはのにとでてへたるう", last)) return true;
++    if (absl::StrContains("すつぬぐぶむも", last)) {
++      return !after_kana || (last == "す" && follows("まで")) || (last == "も" && follows("てで"));
++    }
++    if (last == "く") return before != "て";   // て|ください
++    if (last == "だ") return before != "た";   // いただ|く
++    if (last == "な") return !after_kana || before == "う";  // 大切な・ような
++    if (last == "い") return follows("なたし");              // ない・たい・しい
++    if (last == "ど") return follows("なけほ");              // など・けど・ほど
++    if (last == "ら") return follows("かたな");              // から・たら・なら
++    if (last == "ば") return follows("えけげせてねべめれ");  // すれば
++    if (last == "め") return before == "た";                 // ため
++    if (last == "ろ") return before == "こ";                 // ところ
++    if (last == "ん") return follows("せさ");                // ません・さん
++    return false;
++  };
++  size_t n = c.size();
++  while (n > 0 && !complete(n)) {
++    // ひらがなの後に、漢字やカタカナの言葉が始まるところまで戻る。
++    do {
++      --n;
++    } while (n > 0 && !(hiragana(n - 1) && !hiragana(n)));
++    if (n > 0 && (c[n - 1] == "お" || c[n - 1] == "ご")) --n;  // を|お願い
++  }
++  return absl::StrJoin(c.begin(), c.begin() + n, "");
 +}
 +
 +bool IsNearlySameContinuation(absl::string_view shown, absl::string_view a, absl::string_view b) {
@@ -59115,14 +59240,24 @@ index 000000000..f43b6d41e
 +      for (size_t i = 0; i < texts.size(); ++i) {
 +        const float gap = scores ? top - (*scores)[i] : 0;
 +        const bool likely = scores && gap <= tab_likely_gap_;
++        std::vector<std::pair<std::string, std::string>> units;
 +        const bool readable =
-+            dictionary_ == nullptr || MatchesReading(*dictionary_, single_kanji_,
-+                                                     half_width(texts[i]), half_width(gen_reading));
++            dictionary_ == nullptr ||
++            MatchesReading(*dictionary_, single_kanji_, half_width(texts[i]),
++                           half_width(gen_reading), false, &units);
++        // 文の中の英字の言葉が、漢字の言葉のローマ字(on室効果ガス)や、読みに合わない別の言葉(ドコモの → auの)か。
++        const bool odd_letters =
++            kotori_internal::SpellsKanjiInLetters(half_width(texts[i]), half_width(material.shown)) ||
++            HasOtherWordInLetters(units);
 +        if (Env("KOTORI_LM_DEBUG") != nullptr) {
-+          std::fprintf(stderr, "[tab] answer %.2f %s%s%s\n", scores ? (*scores)[i] : 0.0f,
-+                       texts[i].c_str(), likely ? "" : " (weak)", readable ? "" : " (unread)");
++          std::fprintf(stderr, "[tab] answer %.2f %s%s%s%s\n", scores ? (*scores)[i] : 0.0f,
++                       texts[i].c_str(), likely ? "" : " (weak)", readable ? "" : " (unread)",
++                       odd_letters ? " (letters)" : "");
 +        }
-+        if (!likely && std::find(unsure.begin(), unsure.end(), texts[i]) != unsure.end()) continue;
++        if (!likely && (odd_letters ||
++                        std::find(unsure.begin(), unsure.end(), texts[i]) != unsure.end())) {
++          continue;
++        }
 +        // 辞書で読みを確かめられない答えは、名前や新しい言葉のことがあるので、短い読みで、見込みの近いものだけを使う。
 +        // 文では、違う言葉に変わったもの(じしんがあった → 事故があった)がほとんど。
 +        constexpr float kReadGap = 10, kUnreadGap = 5;
@@ -59193,9 +59328,10 @@ index 000000000..f43b6d41e
 +      seg.erase_candidate(i);
 +      continue;
 +    }
-+    // 並べなかった続き(1・2の三四郎)と、最後の n を捨てた読み(にほ)の候補(二歩)。
++    // 並べなかった続き(1・2の三四郎)と、最後の n を捨てた読み(にほ)の候補(二歩)と、打ち間違いで子音の残った読み
++    // (くdさい)の候補(くd祭)。
 +    const bool other_reading = c.key != gen_reading && absl::StartsWith(c.key, reading) &&
-+                               !(corrected && c.key == reading);
++                               !(corrected && c.key == reading && IsKanaReading(reading));
 +    const bool other_width = std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
 +      return half_width(row.text) == half_width(c.value);
 +    });
@@ -59226,9 +59362,20 @@ index 000000000..f43b6d41e
 +    const bool history = c.attributes & (converter::Attribute::USER_HISTORY_PREDICTION |
 +                                         converter::Attribute::WEAK_USER_HISTORY_PREDICTION);
 +    if (!(history ? config.use_history_suggest() : config.use_dictionary_suggest())) continue;
-+    (history ? rows : others).push_back({c.value, c.key, true});
++    if (history) {
++      rows.push_back({c.value, c.key, true});
++      continue;
++    }
++    // 辞書の語は、打った分の言葉で始まるものだけ。辞書には、番組の名前「三井住友銀行プレゼンツ みんな子どもだった」の
++    // 後ろだけを書いたもの(読みは みついすみともぎんこう… )もある。
++    if (others.size() < kTabDictionaryWords &&
++        (absl::StartsWith(c.value, shown) || dictionary_ == nullptr ||
++         MatchesReading(*dictionary_, single_kanji_,
++                        japanese::FullWidthAsciiToHalfWidthAscii(c.value),
++                        japanese::FullWidthAsciiToHalfWidthAscii(reading), true))) {
++      others.push_back({c.value, c.key, true});
++    }
 +  }
-+  if (others.size() > kTabDictionaryWords) others.resize(kTabDictionaryWords);
 +  if (llm != nullptr && !shown.empty() && config.use_dictionary_suggest()) {
 +    for (const Prediction& p :
 +         ComputePredictions(config, reading, context, nullptr, false, false, deadline, shown)) {
@@ -60595,10 +60742,10 @@ index 000000000..f43b6d41e
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..11fbdd755
+index 000000000..77d868abb
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,899 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -60696,6 +60843,11 @@ index 000000000..11fbdd755
 +// Asteria: 字の種類の混ざり方がおかしい答えか。shown(Space で出る文)がカタカナだけなら、漢字やひらがなの混ざった
 +// カタカナ(コピー に対する 古ピー)。短い語なら、ひらがなとカタカナだけの混ざったもの(ほン)。
 +bool IsPatchedAnswer(absl::string_view text, absl::string_view shown, absl::string_view reading);
++// Asteria: 漢字の言葉をローマ字の綴りにした答えか(新大阪 → Shin大阪、温室効果ガス → on室効果ガス)。カタカナ語の英語
++// (メールを → Mailを)と、英字 1 つ(えむサイズ → Mサイズ)は違う。shown は Space で出る文。
++bool SpellsKanjiInLetters(absl::string_view text, absl::string_view shown);
++// Asteria: 英字の言葉が読みに合うか。音(docomo と どこも)か、英字の名前(MX と えむえっくす)で確かめる。
++bool LettersFitReading(absl::string_view letters, absl::string_view reading);
 +// Asteria: 打った英単語の、ほかの書き方(office → Office・オフィス・OFFICE)。listed は一覧にある正しい表記(なければ空)。
 +std::vector<std::string> EnglishForms(absl::string_view keys, absl::string_view listed,
 +                                      const std::vector<std::string>& katakana);
@@ -60705,6 +60857,9 @@ index 000000000..11fbdd755
 +// Asteria: Tab で出す続きの文に、打った人が書いていない名前を足していないか、同じ言葉を繰り返していないか
 +// (docs/adr/0123)。
 +bool InventsAfter(absl::string_view base, absl::string_view continuation);
++// Asteria: 長さの上限で切れた続きの文を、言葉の切れ目まで戻す(の住宅ローンの審査基 → の住宅ローンの)。
++// 切れ目がなければ空。
++std::string WholePhrases(absl::string_view continuation);
 +// Asteria: Tab を押したときの一覧の材料と並べ方(docs/adr/0123)。
 +struct TabRow {
 +  std::string text;
@@ -61492,10 +61647,10 @@ index 000000000..11fbdd755
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..1e7e0d945
+index 000000000..f7824cf8b
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1799 @@
+@@ -0,0 +1,1854 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -63004,6 +63159,37 @@ index 000000000..1e7e0d945
 +  EXPECT_TRUE(kotori_internal::IsPatchedAnswer("3にン", "3人", "3にん"));
 +}
 +
++TEST(AsteriaTabAnswersTest, LettersInPlaceOfKanji) {
++  // 漢字の言葉をローマ字にしたもの
++  EXPECT_TRUE(kotori_internal::SpellsKanjiInLetters("Shin大阪", "新大阪"));
++  EXPECT_TRUE(kotori_internal::SpellsKanjiInLetters("新Osaka", "新大阪"));
++  EXPECT_TRUE(kotori_internal::SpellsKanjiInLetters("on室効果ガス", "温室効果ガス"));
++  EXPECT_TRUE(kotori_internal::SpellsKanjiInLetters("体重をはJAL", "体重を測る"));
++  // カタカナ語や英字の言葉の、別の書き方
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("Mailを送る", "メールを送る"));
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("YouTubeを観る", "ユーチューブを見る"));
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("pcr検査", "PCR検査"));
++  // かなのままの言葉と、英字 1 つ
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("docomoの携帯", "どこもの携帯"));
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("Mサイズ", "笑むサイズ"));
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("新大阪", "新大阪"));
++  EXPECT_FALSE(kotori_internal::SpellsKanjiInLetters("", "新大阪"));
++}
++
++TEST(AsteriaTabAnswersTest, LettersFitTheReading) {
++  EXPECT_TRUE(kotori_internal::LettersFitReading("docomo", "どこも"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("Suica", "すいか"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("mixi", "みくしぃ"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("BIKE", "ばいく"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("MX", "えむえっくす"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("NHK", "えぬえいちけい"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("NHK", "えぬえいちけー"));
++  EXPECT_TRUE(kotori_internal::LettersFitReading("DVD", "でぃーぶいでぃー"));
++  EXPECT_FALSE(kotori_internal::LettersFitReading("au", "どこも"));
++  EXPECT_FALSE(kotori_internal::LettersFitReading("NHC", "えぬえいちけい"));
++  EXPECT_FALSE(kotori_internal::LettersFitReading("MX", "えむ"));
++}
++
 +TEST(AsteriaTabAnswersTest, EnglishForms) {
 +  using Forms = std::vector<std::string>;
 +  EXPECT_EQ(kotori_internal::EnglishForms("office", "office", {"オフィス"}),
@@ -63102,8 +63288,32 @@ index 000000000..1e7e0d945
 +  EXPECT_TRUE(kotori_internal::InventsAfter("株式会社", "山田製作所"));
 +  EXPECT_TRUE(kotori_internal::InventsAfter("担当の", "ジョン・スミス"));
 +  EXPECT_TRUE(kotori_internal::InventsAfter("今度の日曜", "VISAカードは"));
++  EXPECT_TRUE(kotori_internal::InventsAfter("シャツ", " メンズ カジュアル"));
 +  EXPECT_FALSE(kotori_internal::InventsAfter("ご確認のほど", "よろしくお願いいたします"));
 +  EXPECT_FALSE(kotori_internal::InventsAfter("今日は天気が", "良かったので"));
++}
++
++TEST(AsteriaTabRowsTest, CutContinuationsEndAtAPhrase) {
++  using kotori_internal::WholePhrases;
++  EXPECT_EQ(WholePhrases("の住宅ローンの審査基"), "の住宅ローンの");
++  EXPECT_EQ(WholePhrases("を構築するためのツ"), "を構築するための");
++  EXPECT_EQ(WholePhrases("の専門家であるファイ"), "の専門家である");
++  EXPECT_EQ(WholePhrases("に投稿された動画を検"), "に投稿された動画を");
++  // 送りがなまでで切れたもの(取り|組み)と、その途中の切れ目(取り組|み)
++  EXPECT_EQ(WholePhrases("の実用化に向けた取り"), "の実用化に向けた");
++  EXPECT_EQ(WholePhrases("の実用化に向けた取り組"), "の実用化に向けた");
++  EXPECT_EQ(WholePhrases("が届きまし"), "が");
++  EXPECT_EQ(WholePhrases("のご確認をお願いいたしま"), "のご確認を");
++  EXPECT_EQ(WholePhrases("をご確認いただ"), "を");
++  // 切れ目で終わっているものは変えない
++  for (const absl::string_view text :
++       {"を発行してもらいましょう", "を活用したサービスを提供する", "の漏洩を防ぐために",
++        "の受診率を上げるため", "を検討していたところ", "が大切です", "の増殖を抑制する作用がある",
++        "を選ばなければならない", "をご確認いただく", "に行きました"}) {
++    EXPECT_EQ(WholePhrases(text), text);
++  }
++  EXPECT_EQ(WholePhrases("大学院理学系研究科附属"), "");
++  EXPECT_EQ(WholePhrases(""), "");
 +}
 +
 +TEST(LmLatticeCoverageTest, GeneratedTopDoesNotHideNearbyDictionaryWord) {
@@ -63682,10 +63892,10 @@ index 1dafe70bd..f32bf61e3 100644
        ConversionRequestBuilder()
 diff --git a/src/rewriter/zenz_scorer.cc b/src/rewriter/zenz_scorer.cc
 new file mode 100644
-index 000000000..8b645737e
+index 000000000..25d61150f
 --- /dev/null
 +++ b/src/rewriter/zenz_scorer.cc
-@@ -0,0 +1,1342 @@
+@@ -0,0 +1,1345 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/zenz_scorer.h"
@@ -64989,8 +65199,10 @@ index 000000000..8b645737e
 +}
 +
 +std::vector<std::vector<std::string>> ZenzScorer::ContinueMany(
-+    const std::vector<std::pair<std::string, int>>& texts, int max_tokens) {
++    const std::vector<std::pair<std::string, int>>& texts, int max_tokens,
++    std::vector<std::vector<bool>>* cut) {
 +  std::vector<std::vector<std::string>> out(texts.size());
++  if (cut != nullptr) cut->assign(texts.size(), {});
 +  if (zenz_ || texts.empty()) return out;
 +  const llama_vocab* vocab = llama_model_get_vocab(model_);
 +  const llama_token bos = llama_vocab_bos(vocab);
@@ -65021,6 +65233,7 @@ index 000000000..8b645737e
 +      if (!s.empty() &&
 +          std::find(out[r].begin(), out[r].end(), s) == out[r].end()) {
 +        out[r].push_back(s);
++        if (cut != nullptr) (*cut)[r].push_back(static_cast<int>(tokens.size()) >= max_tokens);
 +      }
 +    }
 +  }
@@ -65030,10 +65243,10 @@ index 000000000..8b645737e
 +}  // namespace mozc
 diff --git a/src/rewriter/zenz_scorer.h b/src/rewriter/zenz_scorer.h
 new file mode 100644
-index 000000000..ac9b60591
+index 000000000..92621dbae
 --- /dev/null
 +++ b/src/rewriter/zenz_scorer.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,177 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -65120,8 +65333,10 @@ index 000000000..ac9b60591
 +                                    int beams);
 +
 +  // 複数の text(と、それぞれのビームの数)の続きを 1 回のビームサーチでまとめて作る。
++  // Asteria: cut を渡すと、句読点や文の終わりではなく、長さの上限で切れた続きに true を入れる。
 +  std::vector<std::vector<std::string>> ContinueMany(
-+      const std::vector<std::pair<std::string, int>>& texts, int max_tokens);
++      const std::vector<std::pair<std::string, int>>& texts, int max_tokens,
++      std::vector<std::vector<bool>>* cut = nullptr);
 +
 +  enum class CorrectionPrompt { kChat, kExamples, kTypingExamples };
 +

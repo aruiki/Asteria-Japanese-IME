@@ -10,6 +10,7 @@
 - **入力中の窓から続きの予測をなくし、Tab を押したときだけ、ほかの候補と続きの文を作るようにした**([485 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/485)、
   [ADR 0123](adr/0123-tab-makes-answers.md)、[記録](verification/tab-makes-answers-20270101.md))。作っている間は「生成中...」と出す。上の件と同じ PR 484。見た目を利用者に見せてから取り込む。
   Space で出る文は、窓でもう見たなら一覧の 1 ページ目の最後、窓が出る前に Tab を押したなら先頭に置く。打ち間違いのある文・数字・英単語・カタカナ語の一覧も、崩れないようにした。
+  長さの上限で切れた続きの文は、言葉の切れ目まで戻す。
   README の設定画面の絵は、公開のときに新しい「打っている間」「Tab キー」に替える(利用者に見せてから)。
 - **ほかの案は、[486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)〜[491 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/491)に登録した**(GPU のない PC の精度、
   書き終えた文の校正、英単語の大文字、ホームの説明、速く打ったときの Enter、MultiType の弱い所)。
