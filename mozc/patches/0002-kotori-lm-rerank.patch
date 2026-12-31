@@ -41377,7 +41377,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..b22c1d05c 100644
+index 4bbcddeca..eb0130f05 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -41556,7 +41556,7 @@ index 4bbcddeca..b22c1d05c 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1812,450 @@ mozc_cc_test(
+@@ -1743,3 +1812,451 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -41689,6 +41689,7 @@ index 4bbcddeca..b22c1d05c 100644
 +    srcs = ["lm_rewriter_test.cc"],
 +    deps = [
 +        ":lm_rewriter",
++        ":variants_rewriter",
 +        "//config:config_handler",
 +        "//converter:segments",
 +        "//protocol:config_cc_proto",
@@ -53482,10 +53483,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..77eee1777
+index 000000000..6d61aa4ec
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7254 @@
+@@ -0,0 +1,7255 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -59011,7 +59012,8 @@ index 000000000..77eee1777
 +      // 打ったキーの行(excel)にも、ほかの英字の行と同じ説明を付ける。
 +      c.attributes &= ~converter::Attribute::NO_EXTRA_DESCRIPTION;
 +    }
-+    if (row.continuation && c.description.empty()) c.description = "続き";
++    // 辞書から来た候補には、もう「ひらがな」「カタカナ」と付いていることがある(「ありがとうございます」)。
++    if (row.continuation) c.description = "続き";
 +    *seg->insert_candidate(static_cast<int>(i)) = std::move(c);
 +  }
 +}
@@ -61647,10 +61649,10 @@ index 000000000..77d868abb
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..f7824cf8b
+index 000000000..7eb0b4e4c
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1854 @@
+@@ -0,0 +1,1889 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -61677,6 +61679,7 @@ index 000000000..f7824cf8b
 +#include "dictionary/pos_matcher.h"
 +#include "protocol/config.pb.h"
 +#include "request/conversion_request.h"
++#include "rewriter/variants_rewriter.h"
 +#include "testing/gunit.h"
 +#include "testing/mozctest.h"
 +
@@ -62406,6 +62409,27 @@ index 000000000..f7824cf8b
 +        rewriter_->MemoKey(config_, best.reading, best.context)};
 +    return best;
 +  }
++  // 文字の種類(ひらがななど)の説明が付いた候補から Tab の一覧を作り、もう一度説明の処理を通した、値と説明。
++  std::vector<std::pair<std::string, std::string>> TabDescriptions(
++      const std::vector<std::string>& converted,
++      const std::vector<kotori_internal::TabRow>& rows) const {
++    Segments segments;
++    Segment* segment = segments.add_segment();
++    segment->set_key("ありがとうご");
++    for (const std::string& value : converted) {
++      converter::Candidate* candidate = segment->add_candidate();
++      candidate->key = candidate->content_key = "ありがとうご";
++      candidate->value = candidate->content_value = value;
++    }
++    const ConversionRequest request = ConversionRequestBuilder().SetConfig(test_config()).Build();
++    const VariantsRewriter variants(dictionary::PosMatcher(data_.GetPosMatcherData()));
++    variants.Rewrite(request, &segments);
++    rewriter_->InsertTabRows(segment, "ありがとうご", false, rows);
++    variants.Rewrite(request, &segments);
++    std::vector<std::pair<std::string, std::string>> result;
++    for (const converter::Candidate* c : segment->candidates()) result.push_back({c->value, c->description});
++    return result;
++  }
 +  ConversionRequest Request(Snapshot input, bool changed_config = false) const {
 +    config::Config config = test_config();
 +    if (changed_config) config.set_kotori_lm_model_path("different-model.gguf");
@@ -62816,6 +62840,19 @@ index 000000000..f7824cf8b
 +
 +// Asteria: 利用者が候補も区切りも選び直さずに確定した変換は、AI の答えと違っても覚えない。AI の答えが間に合わず
 +// 辞書の順の変換(悪しが…)が出ていたのを確定しただけで、次から毎回それを出してしまう(2026-12-12)。
++// Asteria: 全部がひらがなやカタカナの続きの文でも、説明は「ひらがな」ではなく「続き」(#485、docs/adr/0123)。
++TEST_F(LmRewriterGenerationTest, TabContinuationsSayTheyContinue) {
++  EXPECT_EQ(TabDescriptions({"有難うご", "ありがとうございます"},
++                            {{"ありがとうございます", "ありがとうございます", true},
++                             {"ありがとうございました", "", true},
++                             {"アリガトウゴ"},
++                             {"有難うご"}}),
++            (std::vector<std::pair<std::string, std::string>>{{"ありがとうございます", "続き"},
++                                                              {"ありがとうございました", "続き"},
++                                                              {"アリガトウゴ", "カタカナ"},
++                                                              {"有難うご", ""}}));
++}
++
 +TEST_F(LmRewriterGenerationTest, LearnsContextOnlyWhenUserChangedTheConversion) {
 +  EXPECT_EQ(LearnedAfterCommit(0), 0);  // そのまま確定
 +  EXPECT_GT(LearnedAfterCommit(1), 0);  // 候補を選んだ
