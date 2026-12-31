@@ -1553,7 +1553,7 @@ def lf_short_word(a):
 def letters_first(desk, out):
     """MultiType を、打ち始めが「ローマ字」(はじめの設定)で使う。"""
     def run(app):
-        return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("nihongo", "にほんご"))
+        return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("kyouhaiitenkidesune", "きょうはいいてんきですね"))
     return with_config(desk, out, "letters_first", MULTITYPE_ON + b"\xa0\x0f\x00", ("edit", "edge"), run)
 
 
