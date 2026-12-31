@@ -72443,7 +72443,7 @@ index 486c37585..a965c3999 100644
  UINT __stdcall OpenUninstallSurveyPage(MSIHANDLE msi_handle);
  
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index d8dbb0b66..358193c14 100644
+index d8dbb0b66..846dd6850 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
 @@ -202,6 +202,7 @@ mozc_cc_library(
@@ -72569,15 +72569,46 @@ index d8dbb0b66..358193c14 100644
          ":tip_composition_util",
          ":tip_dll_module",
          ":tip_input_mode_manager",
-@@ -720,6 +776,7 @@ mozc_cc_library(
+@@ -707,6 +763,29 @@ mozc_cc_library(
+     ],
+ )
+ 
++# Asteria: 答えを待つ間、画面のどこを書き直すか(docs/adr/0122)。
++mozc_cc_library(
++    name = "asteria_refresh",
++    srcs = ["asteria_refresh.cc"],
++    hdrs = ["asteria_refresh.h"],
++    tags = MOZC_TAGS.WIN_ONLY,
++    target_compatible_with = ["@platforms//os:windows"],
++    deps = ["//protocol:commands_cc_proto"],
++)
++
++mozc_cc_test(
++    name = "asteria_refresh_test",
++    size = "small",
++    srcs = ["asteria_refresh_test.cc"],
++    tags = MOZC_TAGS.WIN_ONLY,
++    target_compatible_with = ["@platforms//os:windows"],
++    deps = [
++        ":asteria_refresh",
++        "//protocol:commands_cc_proto",
++        "//testing:gunit_main",
++    ],
++)
++
+ mozc_cc_library(
+     name = "tip_edit_session",
+     srcs = [
+@@ -720,6 +799,8 @@ mozc_cc_library(
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
      deps = [
 +        ":asteria_mistake_text",
++        ":asteria_refresh",
          ":tip_composition_util",
          ":tip_dll_module",
          ":tip_input_mode_manager",
-@@ -745,6 +802,34 @@ mozc_cc_library(
+@@ -745,6 +826,34 @@ mozc_cc_library(
      ],
  )
  
@@ -73193,6 +73224,153 @@ index 000000000..146b80923
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
+diff --git a/src/win32/tip/asteria_refresh.cc b/src/win32/tip/asteria_refresh.cc
+new file mode 100644
+index 000000000..006beb547
+--- /dev/null
++++ b/src/win32/tip/asteria_refresh.cc
+@@ -0,0 +1,36 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++
++#include "win32/tip/asteria_refresh.h"
++
++#include <string>
++
++#include "protocol/commands.pb.h"
++
++namespace mozc {
++namespace win32 {
++namespace tsf {
++namespace {
++
++// 画面に出ないもの(返事の番号、次に尋ねるまでの時間など)を除いた中身。
++std::string Visible(commands::Output output) {
++  output.clear_id();
++  output.clear_consumed();
++  output.clear_key();
++  output.clear_callback();
++  return output.SerializePartialAsString();
++}
++
++}  // namespace
++
++AsteriaRedraw AsteriaWhatToRedraw(const commands::Output& shown, const commands::Output& next) {
++  if (next.has_result() || next.has_deletion_range() || shown.has_result() || shown.has_deletion_range() ||
++      shown.has_preedit() != next.has_preedit() ||
++      shown.preedit().SerializePartialAsString() != next.preedit().SerializePartialAsString()) {
++    return AsteriaRedraw::kAll;
++  }
++  return Visible(shown) == Visible(next) ? AsteriaRedraw::kNothing : AsteriaRedraw::kWindow;
++}
++
++}  // namespace tsf
++}  // namespace win32
++}  // namespace mozc
+diff --git a/src/win32/tip/asteria_refresh.h b/src/win32/tip/asteria_refresh.h
+new file mode 100644
+index 000000000..0b154cc98
+--- /dev/null
++++ b/src/win32/tip/asteria_refresh.h
+@@ -0,0 +1,28 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++//
++// Asteria: 答えを待つ間、アプリの側は変換サーバーに短い間隔で「できたか」と尋ねる。その返事を見て、画面のどこを
++// 書き直すかを決める(docs/adr/0122)。
++
++#ifndef MOZC_WIN32_TIP_ASTERIA_REFRESH_H_
++#define MOZC_WIN32_TIP_ASTERIA_REFRESH_H_
++
++#include "protocol/commands.pb.h"
++
++namespace mozc {
++namespace win32 {
++namespace tsf {
++
++enum class AsteriaRedraw {
++  kNothing,  // 前に出したものと同じ
++  kWindow,   // 候補の窓や入力モードだけが変わった
++  kAll,      // 変換中の文が変わったか、確定する文がある
++};
++
++// shown は画面に出ているもの、next は次の返事。
++AsteriaRedraw AsteriaWhatToRedraw(const commands::Output& shown, const commands::Output& next);
++
++}  // namespace tsf
++}  // namespace win32
++}  // namespace mozc
++
++#endif  // MOZC_WIN32_TIP_ASTERIA_REFRESH_H_
+diff --git a/src/win32/tip/asteria_refresh_test.cc b/src/win32/tip/asteria_refresh_test.cc
+new file mode 100644
+index 000000000..f4dcc5fed
+--- /dev/null
++++ b/src/win32/tip/asteria_refresh_test.cc
+@@ -0,0 +1,65 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++
++#include "win32/tip/asteria_refresh.h"
++
++#include "protocol/commands.pb.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace win32 {
++namespace tsf {
++namespace {
++
++using ::mozc::commands::Output;
++using ::mozc::commands::SessionCommand;
++
++Output Waiting(int id) {
++  Output output;
++  output.set_id(id);
++  output.set_consumed(true);
++  output.mutable_preedit()->add_segment()->set_value("あしたの");
++  output.mutable_status()->set_activated(true);
++  output.mutable_callback()->mutable_session_command()->set_type(SessionCommand::KOTORI_REFRESH_SUGGESTION);
++  output.mutable_callback()->set_delay_millisec(10 + id);
++  return output;
++}
++
++TEST(AsteriaRefreshTest, KeepsScreenWhileNothingChanges) {
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), Waiting(2)), AsteriaRedraw::kNothing);
++}
++
++TEST(AsteriaRefreshTest, DrawsOnlyWindowWhenTextIsTheSame) {
++  Output thinking = Waiting(2);
++  thinking.mutable_candidate_window()->add_candidate()->set_value("思考中...");
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), thinking), AsteriaRedraw::kWindow);
++  EXPECT_EQ(AsteriaWhatToRedraw(thinking, Waiting(3)), AsteriaRedraw::kWindow);
++
++  Output direct = Waiting(4);
++  direct.mutable_status()->set_activated(false);
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), direct), AsteriaRedraw::kWindow);
++}
++
++TEST(AsteriaRefreshTest, DrawsAllWhenTextChanges) {
++  Output converted = Waiting(2);
++  converted.mutable_preedit()->mutable_segment(0)->set_value("明日の");
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), converted), AsteriaRedraw::kAll);
++
++  // 言葉の間違いの赤い点線は、文の側に付く。
++  Output mistake = Waiting(2);
++  auto* mark = mistake.mutable_preedit()->mutable_segment(0)->add_asteria_mistake();
++  mark->set_begin(0);
++  mark->set_length(2);
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), mistake), AsteriaRedraw::kAll);
++
++  Output committed = Waiting(3);
++  committed.mutable_result()->set_value("明日の");
++  EXPECT_EQ(AsteriaWhatToRedraw(Waiting(1), committed), AsteriaRedraw::kAll);
++  // 確定した直後は、文の始まる所が変わっている。
++  EXPECT_EQ(AsteriaWhatToRedraw(committed, Waiting(4)), AsteriaRedraw::kAll);
++  EXPECT_EQ(AsteriaWhatToRedraw(Output(), Waiting(5)), AsteriaRedraw::kAll);
++}
++
++}  // namespace
++}  // namespace tsf
++}  // namespace win32
++}  // namespace mozc
 diff --git a/src/win32/tip/tip_display_attributes.cc b/src/win32/tip/tip_display_attributes.cc
 index 309f4cf35..e0f98d40d 100644
 --- a/src/win32/tip/tip_display_attributes.cc
@@ -73584,7 +73762,7 @@ index 6afe5158e..2871ed6aa 100644
  }  // namespace tsf
  }  // namespace win32
 diff --git a/src/win32/tip/tip_edit_session.cc b/src/win32/tip/tip_edit_session.cc
-index 35ffb0911..5dc0c4db4 100644
+index 35ffb0911..93ba44c39 100644
 --- a/src/win32/tip/tip_edit_session.cc
 +++ b/src/win32/tip/tip_edit_session.cc
 @@ -33,6 +33,7 @@
@@ -73595,7 +73773,15 @@ index 35ffb0911..5dc0c4db4 100644
  #include <cstddef>
  #include <cstdint>
  #include <string>
-@@ -67,6 +68,7 @@ namespace tsf {
+@@ -49,6 +50,7 @@
+ #include "win32/base/conversion_mode_util.h"
+ #include "win32/base/deleter.h"
+ #include "win32/base/input_state.h"
++#include "win32/tip/asteria_refresh.h"
+ #include "win32/tip/tip_composition_util.h"
+ #include "win32/tip/tip_dll_module.h"
+ #include "win32/tip/tip_edit_session_impl.h"
+@@ -67,6 +69,7 @@ namespace tsf {
  namespace {
  
  using ::mozc::commands::CandidateWindow;
@@ -73603,7 +73789,36 @@ index 35ffb0911..5dc0c4db4 100644
  using ::mozc::commands::DeletionRange;
  using ::mozc::commands::Output;
  using ::mozc::commands::SessionCommand;
-@@ -145,6 +147,11 @@ class AsyncSetFocusEditSessionImpl final
+@@ -75,6 +78,17 @@ using CompositionMode = ::mozc::commands::CompositionMode;
+ using SpecialKey = ::mozc::commands::KeyEvent_SpecialKey;
+ using CommandType = ::mozc::commands::SessionCommand::CommandType;
+ 
++// Asteria: いま打っている入力先とは別の入力先か。WPF は、古い方式(IMM32)の見えない入力先にも文字の場所を伝えるので、
++// 文を並べ直すたびに、そちらの「場所が変わった」という知らせも届く。
++bool AsteriaIsAnotherPlace(TipTextService* text_service, ITfContext* context) {
++  ITfThreadMgr* manager = text_service->GetThreadManager();
++  wil::com_ptr_nothrow<ITfDocumentMgr> focused;
++  wil::com_ptr_nothrow<ITfDocumentMgr> document;
++  return manager != nullptr && SUCCEEDED(manager->GetFocus(&focused)) &&
++         focused && SUCCEEDED(context->GetDocumentMgr(&document)) &&
++         document && document.get() != focused.get();
++}
++
+ // This class is an implementation class for the ITfEditSession classes, which
+ // is an observer for exclusively updating the text store of a TSF thread
+ // manager.
+@@ -90,6 +104,10 @@ class AsyncLayoutChangeEditSessionImpl final
+   // This function is called back by the TSF thread manager when an edit
+   // request is granted.
+   STDMETHODIMP DoEditSession(TfEditCookie read_cookie) override {
++    // Asteria: 別の入力先には候補がないので、描くと、いま打っている入力先の候補の窓が隠れる。
++    if (AsteriaIsAnotherPlace(text_service_.get(), context_.get())) {
++      return S_OK;
++    }
+     // Ignore the returned code as TipUiHandler::UpdateUI will be called
+     // anyway.
+     text_service_->GetThreadContext()
+@@ -145,6 +163,11 @@ class AsyncSetFocusEditSessionImpl final
        TipRangeUtil::GetInputScopes(selection_range.get(), read_cookie,
                                     &input_scopes);
      }
@@ -73615,7 +73830,7 @@ index 35ffb0911..5dc0c4db4 100644
      ITfThreadMgr* thread_manager = text_service_->GetThreadManager();
      TipThreadContext* thread_context = text_service_->GetThreadContext();
      DWORD system_input_mode = 0;
-@@ -209,8 +216,15 @@ class AsyncSwitchInputModeEditSessionImpl final
+@@ -209,8 +232,15 @@ class AsyncSwitchInputModeEditSessionImpl final
      if (!ConversionModeUtil::ToMozcMode(native_mode_, &mozc_mode)) {
        return E_FAIL;
      }
@@ -73632,7 +73847,7 @@ index 35ffb0911..5dc0c4db4 100644
        // The next on/off mode is OFF. Send TURN_OFF_IME to update the converter
        // state.
        SessionCommand command;
-@@ -298,6 +312,125 @@ class AsyncSessionCommandEditSessionImpl final
+@@ -298,6 +328,137 @@ class AsyncSessionCommandEditSessionImpl final
    SessionCommand session_command_;
  };
  
@@ -73686,6 +73901,18 @@ index 35ffb0911..5dc0c4db4 100644
 +      return S_OK;
 +    }
 +    KotoriHandleRefreshCallback(text_service_.get(), context_.get(), output);
++    // Asteria: 待っている間は、同じ返事が短い間隔で続く。同じ文でも書き直すとアプリが並べ直し、WPF ではそのたびに
++    // 候補の窓が隠れる。変わったところだけを書き直す。
++    switch (AsteriaWhatToRedraw(private_context->last_output(), output)) {
++      case AsteriaRedraw::kNothing:
++        *private_context->mutable_last_output() = output;
++        return S_OK;
++      case AsteriaRedraw::kWindow:
++        return TipEditSessionImpl::AsteriaUpdateWindow(
++            text_service_.get(), context_.get(), write_cookie, output);
++      case AsteriaRedraw::kAll:
++        break;
++    }
 +    return TipEditSessionImpl::UpdateContext(
 +        text_service_.get(), context_.get(), write_cookie, output);
 +  }
@@ -73758,7 +73985,7 @@ index 35ffb0911..5dc0c4db4 100644
  bool OnSessionCommandAsync(TipTextService* text_service, ITfContext* context,
                             const SessionCommand& session_command) {
    auto edit_session = MakeComPtr<AsyncSessionCommandEditSessionImpl>(
-@@ -310,6 +443,29 @@ bool OnSessionCommandAsync(TipTextService* text_service, ITfContext* context,
+@@ -310,6 +471,29 @@ bool OnSessionCommandAsync(TipTextService* text_service, ITfContext* context,
    return SUCCEEDED(hr) && SUCCEEDED(edit_session_result);
  }
  
@@ -73788,7 +74015,7 @@ index 35ffb0911..5dc0c4db4 100644
  bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
                                         ITfContext* context) {
    if (context == nullptr) {
-@@ -328,15 +484,14 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
+@@ -328,15 +512,14 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
      return false;
    }
  
@@ -73806,7 +74033,7 @@ index 35ffb0911..5dc0c4db4 100644
      // people expect IME will be turned on even when the reconversion does
      // nothing.  b/4225148.
      return OnUpdateOnOffModeAsync(text_service, context, true);
-@@ -349,13 +504,9 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
+@@ -349,13 +532,9 @@ bool TurnOnImeAndTryToReconvertFromIme(TipTextService* text_service,
    }
  
    Output output;
@@ -73823,7 +74050,7 @@ index 35ffb0911..5dc0c4db4 100644
    }
  
    if (output.has_callback() && output.callback().has_session_command() &&
-@@ -488,6 +639,9 @@ enum EditSessionMode {
+@@ -488,6 +667,9 @@ enum EditSessionMode {
  
  bool OnOutputReceivedImpl(TipTextService* text_service, ITfContext* context,
                            Output new_output, EditSessionMode mode) {
@@ -73833,7 +74060,7 @@ index 35ffb0911..5dc0c4db4 100644
    if (new_output.has_callback() &&
        new_output.callback().has_session_command() &&
        new_output.callback().session_command().has_type()) {
-@@ -615,6 +769,32 @@ class AsyncSetTextEditSessionImpl final
+@@ -615,6 +797,32 @@ class AsyncSetTextEditSessionImpl final
    wil::com_ptr_nothrow<ITfRange> range_;
  };
  
@@ -73866,7 +74093,7 @@ index 35ffb0911..5dc0c4db4 100644
  }  // namespace
  
  bool TipEditSession::OnOutputReceivedSync(TipTextService* text_service,
-@@ -709,9 +889,13 @@ bool TipEditSession::OnOpenCloseChangedAsync(TipTextService* text_service) {
+@@ -709,9 +917,13 @@ bool TipEditSession::OnOpenCloseChangedAsync(TipTextService* text_service) {
    if (FAILED(document_manager->GetBase(&context))) {
      return false;
    }
@@ -73883,7 +74110,7 @@ index 35ffb0911..5dc0c4db4 100644
  }
  
  bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
-@@ -743,6 +927,40 @@ bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
+@@ -743,6 +955,40 @@ bool TipEditSession::OnRendererCallbackAsync(TipTextService* text_service,
    }
  }
  
@@ -73924,7 +74151,7 @@ index 35ffb0911..5dc0c4db4 100644
  bool TipEditSession::SubmitAsync(TipTextService* text_service,
                                   ITfContext* context) {
    TipPrivateContext* private_context = text_service->GetPrivateContext(context);
-@@ -833,11 +1051,13 @@ bool TipEditSession::ReconvertFromApplicationSync(TipTextService* text_service,
+@@ -833,11 +1079,13 @@ bool TipEditSession::ReconvertFromApplicationSync(TipTextService* text_service,
      return false;
    }
  
@@ -73968,7 +74195,7 @@ index 640c76986..0d867f77b 100644
    static bool CancelCompositionAsync(TipTextService* text_service,
                                       ITfContext* context);
 diff --git a/src/win32/tip/tip_edit_session_impl.cc b/src/win32/tip/tip_edit_session_impl.cc
-index 4c0548761..d89001d29 100644
+index 4c0548761..8c91ff032 100644
 --- a/src/win32/tip/tip_edit_session_impl.cc
 +++ b/src/win32/tip/tip_edit_session_impl.cc
 @@ -49,6 +49,7 @@
@@ -74070,6 +74297,39 @@ index 4c0548761..d89001d29 100644
      TipInputModeManager* input_mode_manager =
          text_service->GetThreadContext()->GetInputModeManager();
      const auto actions = input_mode_manager->OnChangeInputScope(input_scopes);
+@@ -646,6 +696,15 @@ HRESULT TipEditSessionImpl::UpdateContext(TipTextService* text_service,
+   return result;
+ }
+ 
++HRESULT TipEditSessionImpl::AsteriaUpdateWindow(
++    TipTextService* text_service, ITfContext* context,
++    TfEditCookie write_cookie, const commands::Output& output) {
++  const HRESULT result =
++      UpdatePrivateContext(text_service, context, write_cookie, output);
++  UpdateUI(text_service, context, write_cookie);
++  return result;
++}
++
+ void TipEditSessionImpl::UpdateUI(TipTextService* text_service,
+                                   ITfContext* context,
+                                   TfEditCookie read_cookie) {
+diff --git a/src/win32/tip/tip_edit_session_impl.h b/src/win32/tip/tip_edit_session_impl.h
+index 9009273c9..87de0ffda 100644
+--- a/src/win32/tip/tip_edit_session_impl.h
++++ b/src/win32/tip/tip_edit_session_impl.h
+@@ -71,6 +71,12 @@ class TipEditSessionImpl {
+                                ITfContext* context, TfEditCookie write_cookie,
+                                const commands::Output& output);
+ 
++  // Asteria: 変換中の文は変わらず、候補の窓や入力モードだけが変わったときの UpdateContext。文をアプリに書き直さない。
++  static HRESULT AsteriaUpdateWindow(TipTextService* text_service,
++                                     ITfContext* context,
++                                     TfEditCookie write_cookie,
++                                     const commands::Output& output);
++
+   // A core logic of UI handler. This function does
+   // - Invokes UI update.
+   static void UpdateUI(TipTextService* text_service, ITfContext* context,
 diff --git a/src/win32/tip/tip_enum_display_attributes.cc b/src/win32/tip/tip_enum_display_attributes.cc
 index 3df03f394..f24cef2de 100644
 --- a/src/win32/tip/tip_enum_display_attributes.cc

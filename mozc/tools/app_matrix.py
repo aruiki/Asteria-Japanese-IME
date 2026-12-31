@@ -1047,50 +1047,45 @@ def window_while_waiting(a):
     return t
 
 
-def server_cpus(mask):
-    """変換サーバーに使わせる CPU を絞る(0 なら全部に戻す)。"""
-    mask = mask or (1 << os.cpu_count()) - 1
-    r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                        f"Get-Process mozc_server | ForEach-Object {{ $_.ProcessorAffinity = {mask} }}"],
-                       capture_output=True, text=True)
-    need(r.returncode == 0 and not r.stderr.strip(), f"CPU を絞れない: {r.stderr.strip()[:200]}")
+_server_jobs = {}  # 変換サーバーのプロセス番号 → その CPU を絞る入れ物(Windows のジョブ)
 
 
 @contextlib.contextmanager
-def slow_server():
-    """遅い PC の代わり。変換サーバーの CPU を 1 つに絞り、返した関数を呼ぶと、その CPU をほかの 2 つの仕事と取り合わせる。
-    絞るだけでは、速い機械(EPYC 9V45 など)は「思考中...」が出る前に答えを出す。"""
-    server_cpus(1)
-    busy = [subprocess.Popen([sys.executable, "-c", "import sys\nsys.stdin.readline()\nwhile True: pass"], stdin=subprocess.PIPE)
-            for _ in range(2)]
-    try:
-        for p in busy:
-            need(ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), ctypes.c_size_t(1)), "CPU を絞れない")
-        time.sleep(0.5)
+def slow_server(cpus):
+    """遅い PC の代わり。変換サーバーが使える CPU の時間を、CPU cpus 個ぶんまでに絞る。使わせる CPU を 1 つにするだけでは、速い機械
+    (EPYC 9V45 など)は「思考中...」が出る前に答えを出す。その CPU をほかの仕事と取り合わせると、AI の計算がほとんど進まなくなる。"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = ctypes.c_void_p
+    pid = int(asteria_pids()["mozc_server.exe"])
+    if pid not in _server_jobs:
+        job, process = k.CreateJobObjectW(None, None), k.OpenProcess(0x101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        need(process and k.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(process)),
+             f"CPU を絞れない: {ctypes.get_last_error()}")
+        k.CloseHandle(ctypes.c_void_p(process))
+        _server_jobs[pid] = job
 
-        def start():
-            for p in busy:
-                p.stdin.write(b"\n")
-                p.stdin.flush()
-        yield start
+    def limit(rate):  # JobObjectCpuRateControlInformation。1 は有効、4 は上限を超えたら次の区切りまで動かさない。
+        value = (w.DWORD * 2)(5 if rate else 0, rate)
+        need(k.SetInformationJobObject(ctypes.c_void_p(_server_jobs[pid]), 15, value, ctypes.sizeof(value)),
+             f"CPU を絞れない: {ctypes.get_last_error()}")
+    limit(max(1, round(cpus * 10000 / os.cpu_count())))
+    try:
+        yield
     finally:
-        for p in busy:
-            p.kill()
-            p.wait()
-        server_cpus(0)
+        limit(0)
 
 
 def slow_pc(a):
     """遅い PC でも、Space の答えを待つ間は「思考中...」が出たまま残り(点滅しない)、答えが出ると消える"""
-    with slow_server() as slow:
+    with slow_server(0.4):
         a.d.type("ashitanokaiginosiryouwogogosanjimadeniokuttekudasai", gap=0.03)
-        slow()
         a.d.press("space", gap=0)
         t0 = time.monotonic()
         need(wait(a.d.candidates, 6, 0.02), "待っている間に「思考中...」の窓が出ない")
         shown = time.monotonic()
-        time.sleep(0.15)
-        shot(a.out / f"{a.name}-slow-space.png")  # 見え方は画像で見る。
+        for i in range(3):  # 見え方は画像で見る。
+            time.sleep(0.15)
+            shot(a.out / f"{a.name}-slow-space-{i}.png")
         need(wait(lambda: not a.d.candidates(), 40, 0.01), "答えが出ても「思考中...」の窓が残っている")
         print(f"    窓が出るまで {shown - t0:.2f} 秒、消えるまで {time.monotonic() - t0:.2f} 秒", flush=True)
         need(not wait(a.d.candidates, 0.6, 0.01), "待っている間に「思考中...」の窓が消えたり出たりする")
