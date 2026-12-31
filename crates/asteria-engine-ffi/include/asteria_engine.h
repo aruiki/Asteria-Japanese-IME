@@ -128,6 +128,10 @@ AsteriaSwitchless* asteria_switchless_open(const char* dict_path, const char* da
  * 終わり(キーの数)、english[i] に英語なら 1 を入れて、所の数を返す。英語の所がないか、capacity より多ければ 0。 */
 size_t asteria_switchless_split(const AsteriaSwitchless* self, const char* keys, const char* left,
                                 int finished, uint32_t* ends, uint8_t* english, size_t capacity);
+/* 英語の所がない keys を、もう日本語と決めてよいなら 1(英字のまま打ち始める設定。docs/adr/0120)。
+ * 後から足した関数なので、呼ぶ側は無くても動くようにする。 */
+int asteria_switchless_is_japanese(const AsteriaSwitchless* self, const char* keys,
+                                   const char* left);
 /* Space を、変換ではなく英単語の区切りとみなすなら 1。 */
 int asteria_switchless_space_ends_word(const AsteriaSwitchless* self, const char* keys,
                                        const char* left);

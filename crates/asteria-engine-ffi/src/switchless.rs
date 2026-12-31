@@ -96,6 +96,26 @@ pub unsafe extern "C" fn asteria_switchless_split(
 /// # Safety
 /// `this` は NULL か open が返した生きているもの。文字列は NULL か有効な UTF-8。
 #[no_mangle]
+pub unsafe extern "C" fn asteria_switchless_is_japanese(
+    this: *const AsteriaSwitchless,
+    keys: *const c_char,
+    left: *const c_char,
+) -> c_int {
+    if this.is_null() {
+        return 1;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は関数の約束どおりの有効なポインタ。
+        let (this, keys, left) = unsafe { (&*this, opt_str(keys), opt_str(left)) };
+        let japanese = |keys| this.splitter().is_japanese(keys, left.unwrap_or(""));
+        c_int::from(keys.map_or(true, japanese))
+    }))
+    .unwrap_or(1)
+}
+
+/// # Safety
+/// `this` は NULL か open が返した生きているもの。文字列は NULL か有効な UTF-8。
+#[no_mangle]
 pub unsafe extern "C" fn asteria_switchless_space_ends_word(
     this: *const AsteriaSwitchless,
     keys: *const c_char,

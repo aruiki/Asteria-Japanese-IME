@@ -128,6 +128,9 @@ pub struct Weights {
     /// 英語の所があると決めるのに要る差。打っている途中は、1 文字ごとに見た目が変わらないように大きくする。
     pub margin: i32,
     pub margin_unfinished: i32,
+    /// 英字のまま打ち始めたとき(docs/adr/0120)、日本語と決めてかなに替えるのに要る差。文の始まり、日本語の後ろ、
+    /// 英単語と空白の後ろ。日本語の後ろは、助詞だけを打って Enter で入れることも多いので、すぐに決める。
+    pub margin_kana: [i32; 3],
 }
 
 impl Default for Weights {
@@ -151,6 +154,7 @@ impl Default for Weights {
             unfinished: 3000,
             margin: 1500,
             margin_unfinished: 3000,
+            margin_kana: [9000, 0, 3000],
         }
     }
 }
@@ -171,6 +175,14 @@ struct State {
     right: u16,
     lang: Option<Lang>,
     from: (usize, usize),
+}
+
+/// どちらの言葉として読むか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Japanese,
+    English,
+    Both,
 }
 
 /// ある位置から、日本語として読んだかな。
@@ -223,9 +235,9 @@ impl Splitter<'_> {
         }
         let before = Before::of(left);
         let japanese = self
-            .best(keys, before, finished, false)
+            .best(keys, before, finished, Read::Japanese)
             .map(|(_, cost)| cost);
-        let Some((pieces, cost)) = self.best(keys, before, finished, true) else {
+        let Some((pieces, cost)) = self.best(keys, before, finished, Read::Both) else {
             return Split::japanese(keys.len());
         };
         let gain = japanese.map_or(i32::MAX, |j| j - cost);
@@ -253,12 +265,39 @@ impl Splitter<'_> {
         english && (is_number(keys) || self.split(keys, left, true).all_english())
     }
 
+    /// 打ちかけの `keys` を、もう日本語と決めてよいか。英字のまま打ち始めたときに、いつかなに替えるかを決める(docs/adr/0120)。
+    /// 英語が混ざるかは [`Self::split`] で先に見る。ここでは、全部を英語と読むより日本語と読むほうが十分に良いかだけを見る。
+    pub fn is_japanese(&self, keys: &str, left: &str) -> bool {
+        if !keys.starts_with(|c: char| c.is_ascii_alphabetic()) || keys.len() > MAX_KEYS {
+            return true;
+        }
+        if self.read(keys, 0, false).ends.is_empty() {
+            return false; // まだ 1 文字もかなにならない。
+        }
+        let before = Before::of(left);
+        let Some((_, japanese)) = self.best(keys, before, false, Read::Japanese) else {
+            return false;
+        };
+        // 一覧にない英語として読んだときのコスト。短い語にも、上限として使う。
+        let w = &self.weights;
+        let (first, margin) = match before {
+            Before::Nothing => (w.english_first, w.margin_kana[0]),
+            Before::Japanese => (w.english_after_japanese, w.margin_kana[1]),
+            Before::English(_) => (0, w.margin_kana[2]),
+        };
+        let unlisted = first + w.unlisted + w.unlisted_letter * keys.len() as i32;
+        let english = self
+            .best(keys, before, false, Read::English)
+            .map_or(unlisted, |(_, cost)| cost.min(unlisted));
+        japanese + margin <= english
+    }
+
     fn best(
         &self,
         keys: &str,
         before: Before,
         finished: bool,
-        with_english: bool,
+        read: Read,
     ) -> Option<(Vec<Piece>, i32)> {
         let end = keys.len();
         let mut states: Vec<Vec<State>> = vec![Vec::new(); end + 1];
@@ -273,8 +312,10 @@ impl Splitter<'_> {
                 continue;
             }
             prune(&mut states[at]);
-            self.japanese(keys, at, before, finished, &mut states);
-            if with_english {
+            if read != Read::English {
+                self.japanese(keys, at, before, finished, &mut states);
+            }
+            if read != Read::Japanese {
                 self.english(keys, at, before, finished, &mut states);
             }
         }

@@ -49,6 +49,9 @@ fn main() {
             "unfinished" => weights.unfinished = value,
             "margin" => weights.margin = value,
             "margin2" => weights.margin_unfinished = value,
+            "k0" => weights.margin_kana[0] = value,
+            "k1" => weights.margin_kana[1] = value,
+            "k2" => weights.margin_kana[2] = value,
             "shifted" => weights.shifted = value,
             "ca" => weights.spelled_with_c = value,
             "one" => weights.letter_word = value,
@@ -72,6 +75,8 @@ fn main() {
         let items = items.as_array().cloned().unwrap_or_default();
         let (mut n, mut good, mut keys_total, mut keys_english) = (0, 0, 0, 0);
         let (mut slowest, mut spent) = (0.0f64, 0.0f64);
+        // 英字のまま打ち始めたとき: 打つ途中でかなに見えたキー、かなになるまでのキー、打ち終えても英字のままの数。
+        let (mut kana_keys, mut all_keys, mut until, mut letters) = (0, 0, 0, 0);
         let mut bad = Vec::new();
         for item in &items {
             let text = |name: &str| item[name].as_str().unwrap_or_default().to_owned();
@@ -94,6 +99,17 @@ fn main() {
             if !right {
                 bad.push(format!("{} {}", split.gain, show(&keys, &split)));
             }
+            let decided = (1..=keys.len()).find(|end| splitter.is_japanese(&keys[..*end], &left));
+            until += decided.unwrap_or(keys.len());
+            letters += usize::from(decided.is_none());
+            all_keys += keys.len();
+            let from = decided.unwrap_or(keys.len() + 1);
+            kana_keys += (from..=keys.len())
+                .filter(|end| !splitter.split(&keys[..*end], &left, false).has_english())
+                .count();
+            if verbose && (decided.is_none() || words.is_some()) {
+                println!("  英字から {keys} {decided:?}");
+            }
             if words.is_none() {
                 for end in 1..keys.len() {
                     let begin = std::time::Instant::now();
@@ -110,6 +126,10 @@ fn main() {
         }
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
         println!("{name}: 正しい {good}/{n}  打つ途中で英語 {keys_english}/{keys_total}  1 キー {:.2} ms(最大 {slowest:.1})", spent / f64::from(keys_total.max(1)));
+        println!(
+            "    英字から: かなに見えたキー {kana_keys}/{all_keys}  かなになるまで平均 {:.1} キー  英字のまま {letters}/{n}",
+            until as f64 / f64::from(n.max(1))
+        );
         if verbose {
             bad.iter().for_each(|b| println!("  {b}"));
         }

@@ -21,10 +21,18 @@
   [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。次の版で出す。
   エンジンの側は Rukoto さんの [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470)(12/30 に取り込んだ。AGPL-3.0 以外での配布・利用も、PR の中で承諾をもらっている)。
   463 番は、スイッチの入った版を公開してから、報告者に知らせる。
+- **AI を「高精度(GPU)」と「軽量(CPU)」から選べるようにした**([ADR 0119](adr/0119-ai-model-choice.md)、[記録](verification/ai-model-choice-20261231.md))。「内蔵 GPU で AI を動かす」はなくした。
+  「入力中の予測を出す」も足した。どの PC にも同じ欄を出す(利用者の指示)。次の版で出す。内蔵 GPU だけの PC での速さは測っていない。
+- **オン・オフの切り替え・オンにする・オフにする・変換し直すに、好きなキーを割り当てられるようにした**([ADR 0121](adr/0121-assign-keys.md)、[記録](verification/assign-keys-20261231.md))。
+  CapsLock も使える。設定の「入力」の「キー」。キー割り当ての表は書き換えず、`asteria_key_bindings` を上に重ねる。次の版で出す。
+- **MultiType の設定を「変換」へ移し、「打ち始め」を足した**([ADR 0120](adr/0120-multitype-starts-in-letters.md)、[記録](verification/multitype-letters-first-20261231.md))。はじめは「ローマ字」。次の版で出す。
+- **同じ読みの名詞が続く文(貴社の記者が汽車で帰社した)を、違う言葉で変換するようにした**([記録](verification/same-reading-run-20261231.md)、`crates/asteria-engine/src/same_run.rs`)。
+  2 つだけの並び(貴社の記者が)は直さない。次の版で出す。
 - [カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する)。進め方と見せ方は利用者と決めた(1 文ずつ順に開き、終わりに小さな札を出す)。
   MultiType を先に出すことになったので、v5.20.0 より後で出す。
 - **小文字で打ったふつうの英単語が、全部大文字になることがある**(v5.18.2 からある。「konomenuha」が「このMENUは」、「bag」が「BAG」、「nice」が「NICE」)。`mixed.rs` の
   `EnglishWords::get` が、`english.dat` でいちばん多い表記をそのまま使うため(「File」だけは「file」に戻している)。直したら、変換の前後比較が要る。
+- モデルを消してしまった PC で、ホームの「AI が動いていません」に、読み込めないファイルの名前が出ない(「( を読み込めません)」)。始めて 30 秒は「いつでも使えます」とも出る。v5.20.0 からある。変換は AI なしで続く。
 - 待つ間に押したキーの途中の直し(下の「まだ直していないこと」)。
 - 公開と main のビルドが、辞書の元のファイルを配る GitHub の混雑(503)で、始めてすぐ失敗することがあった(12/25〜26 に 4 回)。間を空けてやり直すようにした
   ([PR 433](https://github.com/aruiki/Asteria-Japanese-IME/pull/433)、`mozc/tools/retry_open.py`)。それでも落ちたら、実行をやり直せば通る。

@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
 VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, left=0x25, end=0x23, convert=0x1C, ime_on=0x16,
-          ime_off=0x1A, kanji=0x19, hankaku=0xF4, shift=0x10, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71, f5=0x74)
+          ime_off=0x1A, kanji=0x19, hankaku=0xF4, shift=0x10, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71, f5=0x74,
+          caps=0x14, eisu=0xF0, muhenkan=0x1D)
 
 
 def disposable():
@@ -1413,12 +1414,157 @@ def opens_ready(a, folder):
             "attempts": [{"ok": False, "seconds": 10, "error": f"期待 {a.first!r} / 実際 {seen!r}"}]}
 
 
-def turn_on_multitype():
+def add_config(data):
+    """設定に書き足す(後に書いたものが勝つ)。変換サーバーは、次に使うときに読み直す。"""
     config = asteria_paths.profile_dir() / "config1.db"
     config.parent.mkdir(parents=True, exist_ok=True)
-    with config.open("ab") as f:
-        f.write(b"\x80\x0f\x01")  # asteria_switchless(240 番)を真に
     subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+    time.sleep(0.5)
+    with config.open("ab") as f:
+        f.write(data)
+
+
+MULTITYPE_ON = b"\x80\x0f\x01"  # asteria_switchless(240 番)を真に
+
+
+def turn_on_multitype():
+    # 打ち始めは「ひらがな」(asteria_multi_type_start、244 番)。「ローマ字」では短い言葉が英字のまま残るので、letters_first で別に見る。
+    add_config(MULTITYPE_ON + b"\xa0\x0f\x01")
+
+
+# --- 好きなキーの割り当て(docs/adr/0121) ------------------------------------------------------
+
+def key_bindings(**actions):
+    """asteria_key_bindings(245 番)。働きは 0 切り替える、1 オン、2 オフ、4 外す。"""
+    out = b""
+    for key, action in actions.items():
+        name = key.encode()
+        one = b"\x0a" + bytes([len(name)]) + name + b"\x10" + bytes([action])
+        out += b"\xaa\x0f" + bytes([len(one)]) + one
+    return out
+
+
+def off_and_on(a, off, on):
+    off()
+    a.d.type("abc", gap=0.03)  # 大文字の固定が残っていれば「ABC」になる
+    on()
+    a.d.type("kana")
+    a.d.press("enter", gap=0.4)
+    return "abcかな"
+
+
+def caps_toggles(a):
+    """CapsLock で切って、戻す。大文字の固定は残らない"""
+    return off_and_on(a, lambda: a.d.press("caps", gap=0.4), lambda: a.d.press("caps", gap=0.4))
+
+
+def caps_then_type(a):
+    """CapsLock のすぐ後に打つ"""
+    return off_and_on(a, lambda: a.d.press("caps", gap=0.08), lambda: a.d.press("caps", gap=0.08))
+
+
+def caps_by_hand(a):
+    """手で押すように、少しの間だけ CapsLock を押す"""
+    def tap():
+        a.d.send(a.d.key(VK["caps"], False))
+        time.sleep(0.09)
+        a.d.send(a.d.key(VK["caps"], True))
+        time.sleep(0.15)
+    return off_and_on(a, tap, tap)
+
+
+def caps_held(a):
+    """CapsLock を押し続けても、切り替わるのは 1 回だけ"""
+    def hold():
+        for i in range(10):
+            a.d.send(a.d.key(VK["caps"], False))
+            time.sleep(0.4 if i == 0 else 0.04)
+        a.d.send(a.d.key(VK["caps"], True))
+        time.sleep(0.4)
+    return off_and_on(a, hold, hold)
+
+
+def eisu_toggles(a):
+    """日本語キーボードの CapsLock(英数キーとして届く)で切って、戻す"""
+    return off_and_on(a, lambda: a.d.press("eisu", gap=0.4), lambda: a.d.press("eisu", gap=0.4))
+
+
+def fixed_keys(a):
+    """無変換は何度押してもオフ、変換は何度押してもオン"""
+    return off_and_on(a, lambda: [a.d.press("muhenkan", gap=0.3) for _ in range(3)],
+                      lambda: [a.d.press("convert", gap=0.3) for _ in range(3)])
+
+
+def removed_key(a):
+    """外した半角/全角では、切り替わらない"""
+    a.d.press("hankaku", gap=0.4)
+    a.d.type("kana")
+    a.d.press("enter", gap=0.4)
+    return "かな"
+
+
+KEYS = [caps_toggles, caps_then_type, caps_by_hand, caps_held, eisu_toggles, fixed_keys, removed_key]
+
+
+def with_config(desk, out, name, data, apps, run):
+    """設定を書いてから、アプリごとに `run` を動かし、1 つの表にまとめる。設定は元に戻す。"""
+    config = asteria_paths.profile_dir() / "config1.db"
+    before = config.read_bytes() if config.exists() else b""
+    result = {"app": name, "cases": []}
+    add_config(data)
+    try:
+        for app in apps:
+            print(f" {name}: {app}", flush=True)
+            got = run(app)
+            if got.get("error") == "窓が出ない":  # 試験の PC が混んでいて、開くのが遅れた
+                got = run(app)
+            if got.get("error"):
+                result["error"] = f"{app}: {got['error']}"
+            result["cases"] += [dict(c, case=f"{app}_{c['case']}") for c in got["cases"]]
+    finally:
+        subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+        time.sleep(0.5)
+        config.write_bytes(before)
+    return result
+
+
+def chosen_keys(desk, out):
+    """利用者が選んだキーで、オンとオフを切り替える。"""
+    data = key_bindings(**{"CapsLock": 0, "Henkan": 1, "Muhenkan": 2, "Hankaku/Zenkaku": 4})
+    return with_config(desk, out, "chosen_keys", data, ("edit", "notepad", "wpf", "edge", "console"),
+                       lambda app: run_app(app, desk, out, KEYS))
+
+
+# --- MultiType の打ち始めが「ローマ字」(docs/adr/0120) -----------------------------------------
+
+def lf_english(a):
+    """英単語だけを打つ"""
+    a.d.type("make")
+    a.d.press("enter", gap=0.4)
+    return "make"
+
+
+def lf_japanese(a):
+    """日本語の文を打つ"""
+    a.d.type("kyouhaiitenkidesune")
+    a.d.press("space", gap=1.5)
+    a.d.press("enter", gap=0.4)
+    return "今日はいい天気ですね"
+
+
+def lf_short_word(a):
+    """英字のまま見えている短い言葉も、Space で漢字になる"""
+    a.d.type("neko")
+    a.d.press("space", gap=1.5)
+    a.d.press("enter", gap=0.4)
+    return "猫"
+
+
+def letters_first(desk, out):
+    """MultiType を、打ち始めが「ローマ字」(はじめの設定)で使う。"""
+    def run(app):
+        return run_app(app, desk, out, [lf_english, lf_japanese, lf_short_word, mt_english, mt_mixed, mt_convert], warm=("kyouhaiitenkidesune", "きょうはいいてんきですね"))
+    return with_config(desk, out, "letters_first", MULTITYPE_ON + b"\xa0\x0f\x00", ("edit", "edge"), run)
 
 
 MULTITYPE = [mt_english, mt_backspace, mt_mixed, mt_convert, mt_capital, mt_japanese_then_english, mt_stays_off]
@@ -1462,17 +1608,17 @@ def asteria_pids():
     return {r[0]: r[1] for r in tasklist() if r[0].lower() in ("mozc_server.exe", "mozc_renderer.exe")}
 
 
-def ime_ready(a):
-    """日本語入力をオンにし、サーバーが立ち上がって「かな」が入るまで待つ。"""
+def ime_ready(a, keys="kana", want="かな"):
+    """日本語入力をオンにし、サーバーが立ち上がって、打った言葉がかなで入るまで待つ。"""
     seen = None
     for _ in range(12):
         a.ime(True)
-        a.d.type("kana")
+        a.d.type(keys)
         a.d.press("enter", gap=0.6)
         a.flush()
         seen = a.settled(0.3)
         a.clear()
-        if seen == "かな":
+        if seen == want:
             return
         time.sleep(1)
     raise Failed(f"日本語入力にならない: {seen!r}")
@@ -1517,7 +1663,7 @@ def run_case(a, case, folder):
     return row
 
 
-def run_app(name, desk, out, cases, multitype=False):
+def run_app(name, desk, out, cases, multitype=False, warm=()):
     result = {"app": name, "cases": []}
     a = APPS[name](desk, out, name, 0)
     kind = "edit" if name == "notepad" else "notepad"
@@ -1526,12 +1672,12 @@ def run_app(name, desk, out, cases, multitype=False):
     a.other = APPS[kind](desk, out, kind, 380)  # 移る先の、もう 1 つの窓
     try:
         a.other.start()
-        ime_ready(a.other)
+        ime_ready(a.other, *warm)
         a.start()
         if multitype:
             result["cases"].append(opens_ready(a, out))
         if a.first == "かな" or not a.only:
-            ime_ready(a)
+            ime_ready(a, *warm)
         loaded = tasklist("/M", "mozc_tip64*")
         # コマンドの窓は、窓の持ち主として中で動くプログラムを返す。部品を読み込むのは、窓を描く conhost.exe のほう。
         result["tip_loaded"] = (any(r[0].lower() == "conhost.exe" for r in loaded) if name == "console"
@@ -1729,7 +1875,8 @@ def support_window(desk, out):
     return {"app": "support", "cases": rows}
 
 
-SPECIAL = dict(excel_like=lambda desk, out: excel_like(out), explorer=explorer_rename, support=support_window)
+SPECIAL = dict(excel_like=lambda desk, out: excel_like(out), explorer=explorer_rename, support=support_window,
+               chosen_keys=chosen_keys, letters_first=letters_first)
 
 
 def report(results):
