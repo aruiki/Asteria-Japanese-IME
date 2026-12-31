@@ -1,6 +1,7 @@
 """セッションの経路での乱打試験(2026-11-03、docs/adr/0081、0123)。
 落ちないことと、入力中の窓が要件どおりに出ることを確かめる: 手が止まってから、変換の 1 行だけを出す(間違いを直した形は、
 その下に出てよい)、窓を切ったら Space と Tab の待ち(「思考中...」「生成中...」)のほかは出さない(kotori_suggest_completions_only=false は Mozc と同じ出し方なので窓の検査をしない)。
+窓に出ている 1 番目が、そこで Space を押したときの文と同じことも確かめる(docs/adr/0122。大文字から打った英字の途中は、Space が空白を足すので除く)。
 使い方: python mozc/tools/session_fuzz.py <session_handler_main> <models> <回数> <乱数の種> [設定 名前=値 ...]"""
 import os, queue, random, re, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -29,16 +30,34 @@ def violation(text, typing=False):
     if len(plain) > 1 and len(plain) == len(rows):
         return f"変換のほかの行が出た: {len(rows)} 行"
     return None
+
+
+def blocks(text, name):
+    m = re.search(r"^" + name + r" \{\n(.*?)^\}", text, re.M | re.S)
+    return m[1] if m else ""
+
+
+def shown_row(text):
+    """入力中の窓の 1 番目の文。待っている間の行と、英字を打っている途中は None。"""
+    window = blocks(text, "candidate_window")
+    if "category: SUGGESTION" not in window or re.search(r"^\s+mode: (HALF|FULL)_ASCII", text, re.M):
+        return None
+    rows = re.findall(r'^    value: "([^"]*)"', window, re.M)
+    return rows[0] if rows and rows[0] not in ("思考中...", "生成中...") else None
+
+
+def preedit(text):
+    return "".join(re.findall(r'^    value: "([^"]*)"', blocks(text, "preedit"), re.M))
 rnd = random.Random(seed)
 syllables = ["a","i","u","e","o","ka","ki","ku","ke","ko","sa","shi","su","se","so","ta","chi","tsu","te","to","na","ni","nu","ne","no",
              "ha","hi","fu","he","ho","ma","mi","mu","me","mo","ya","yu","yo","ra","ri","ru","re","ro","wa","wo","nn","ga","gi","gu",
              "ge","go","za","ji","zu","ze","zo","da","de","do","ba","bi","bu","be","bo","pa","pi","kyo","sho","cha","-","tte","sse",
-             "github","linux","x"]
+             "github","linux","x","n","n","n","k","t"]  # 子音で手が止まった所(nihon)も試す
 specials = ["backspace", "space", "enter", "escape", "tab", "down", "up", "left", "right", "shift enter", "ctrl enter",
             "f7", "f10", "hankaku", "shift space"]
 env = dict(os.environ, KOTORI_MODEL_DIR=models, KOTORI_RUNTIME_DIR=models)
 lines = queue.Queue()
-violations, counts = [], {"keys": 0, "refresh": 0, "window_after_type": 0}
+violations, counts = [], {"keys": 0, "refresh": 0, "window_after_type": 0, "space_after_window": 0}
 with tempfile.TemporaryDirectory(prefix="fuzz-", ignore_cleanup_errors=True) as profile:
     p = subprocess.Popen([str(exe), "--dictionary=oss", "--profile=" + str(Path(profile) / "s")],
                          cwd=str(exe) + ".runfiles/_main", env=env, stdin=subprocess.PIPE,
@@ -56,6 +75,11 @@ with tempfile.TemporaryDirectory(prefix="fuzz-", ignore_cleanup_errors=True) as 
             tail |= l.startswith("removed_candidate_words_for_debug {")
     for c in configs:
         k, v = c.split("=", 1); send("SET_CONFIG\t" + k + "\t" + v)
+    def settle(text, limit=9):
+        start = time.monotonic()
+        while (m := re.search(r"delay_millisec: (\d+)", text)) and time.monotonic() - start < limit:
+            time.sleep(int(m[1]) / 1000); text = send("KOTORI_REFRESH")
+        return text
     send("SEND_KEY\tON"); time.sleep(12)
     history = []
     for i in range(n):
@@ -84,10 +108,16 @@ with tempfile.TemporaryDirectory(prefix="fuzz-", ignore_cleanup_errors=True) as 
             # 手を止めて、AI の結果が出そろった後の取り直しも試す。
             time.sleep(rnd.choice([0.15, 0.6, 1.2]))
             text = send("KOTORI_REFRESH"); counts["refresh"] += 1; history.append("R")
+            if rnd.random() < 0.7: text = settle(text)
             if "category: SUGGESTION" in text:
                 counts["window_after_type"] += 1
                 why = violation(text) if check else None
                 if why: violations.append(why + ": " + " ".join(history[-30:]))
+            shown = shown_row(text) if check else None
+            if shown and rnd.random() < 0.7:
+                text = settle(send("SEND_KEY\tspace")); counts["space_after_window"] += 1; history.append("space")
+                if preedit(text) != shown:
+                    violations.append(f"窓は「{shown}」、Space は「{preedit(text)}」: " + " ".join(history[-30:]))
     p.stdin.close(); code = p.wait(60)
     for v in violations[:3]: print("VIOLATION:", v)
     print(f"{'OK' if not violations else 'NG'} steps={n} seed={seed} exit={code:#x} violations={len(violations)} "
