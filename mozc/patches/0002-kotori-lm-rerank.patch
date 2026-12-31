@@ -96,10 +96,10 @@ index eb74e536e..b092ca48c 100644
 +    urls = ["https://raw.githubusercontent.com/KEINOS/google-ime-user-dictionary-ja-en/7d241dafcf6ee1f9eafefc0ae7a929c095860246/Google-ime-jp-%E3%82%AB%E3%82%BF%E3%82%AB%E3%83%8A%E8%8B%B1%E8%AA%9E%E8%BE%9E%E5%85%B8/google-ime-jp-%E3%82%AB%E3%82%BF%E3%82%AB%E3%83%8A%E8%8B%B1%E8%AA%9E%E8%BE%9E%E6%9B%B806-%E3%81%BF%E3%81%9A%E3%81%A0%E3%81%93%EF%BD%9E%E3%82%93%E3%81%B3%E3%82%89.txt"],
 +)
 diff --git a/src/base/BUILD.bazel b/src/base/BUILD.bazel
-index d8ebba55d..8c61d9c94 100644
+index d8ebba55d..68f8346c3 100644
 --- a/src/base/BUILD.bazel
 +++ b/src/base/BUILD.bazel
-@@ -48,6 +48,40 @@ load("//build_tools:embed_file.bzl", "mozc_embed_file")
+@@ -48,6 +48,69 @@ load("//build_tools:embed_file.bzl", "mozc_embed_file")
  
  package(default_visibility = ["//:__subpackages__"])
  
@@ -107,6 +107,35 @@ index d8ebba55d..8c61d9c94 100644
 +mozc_cc_library(
 +    name = "kotori_live",
 +    hdrs = ["kotori_live.h"],
++)
++
++# Asteria: キーに返事をする処理が、ディスクを待たないようにする(docs/adr/0124)。
++mozc_cc_library(
++    name = "asteria_background_files",
++    srcs = ["asteria_background_files.cc"],
++    hdrs = ["asteria_background_files.h"],
++    deps = [
++        ":file_util",
++        "@com_google_absl//absl/base:core_headers",
++        "@com_google_absl//absl/functional:any_invocable",
++        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/synchronization",
++    ],
++)
++
++mozc_cc_test(
++    name = "asteria_background_files_test",
++    size = "small",
++    srcs = ["asteria_background_files_test.cc"],
++    deps = [
++        ":asteria_background_files",
++        ":file_util",
++        "//base/file:temp_dir",
++        "//testing:gunit_main",
++        "//testing:mozctest",
++        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/synchronization",
++    ],
 +)
 +
 +# Kotori: 診断情報と異常終了の記録(作業カード 42)。
@@ -140,6 +169,298 @@ index d8ebba55d..8c61d9c94 100644
  mozc_cc_library(
      name = "init_mozc",
      srcs = ["init_mozc.cc"],
+diff --git a/src/base/asteria_background_files.cc b/src/base/asteria_background_files.cc
+new file mode 100644
+index 000000000..a1f473928
+--- /dev/null
++++ b/src/base/asteria_background_files.cc
+@@ -0,0 +1,105 @@
++// Copyright (C) 2026 aruiki, stemstudio.jp.
++#include "base/asteria_background_files.h"
++
++#include <cstdint>
++#include <string>
++#include <thread>
++#include <utility>
++
++#include "absl/functional/any_invocable.h"
++#include "absl/strings/str_cat.h"
++#include "absl/strings/string_view.h"
++#include "absl/synchronization/mutex.h"
++#include "base/file_util.h"
++
++namespace mozc {
++
++AsteriaBackgroundFiles& AsteriaBackgroundFiles::Get() {
++  static AsteriaBackgroundFiles* files = new AsteriaBackgroundFiles();
++  return *files;
++}
++
++AsteriaBackgroundFiles::~AsteriaBackgroundFiles() {
++  std::thread thread;
++  {
++    absl::MutexLock lock(&mutex_);
++    stop_ = true;
++    thread = std::move(thread_);
++  }
++  if (thread.joinable()) thread.join();
++}
++
++void AsteriaBackgroundFiles::Write(std::string path, std::string contents) {
++  absl::MutexLock lock(&mutex_);
++  for (Job& job : jobs_) {
++    if (job.path == path) {
++      job.contents = std::move(contents);
++      return;
++    }
++  }
++  Add({std::move(path), std::move(contents), nullptr});
++}
++
++void AsteriaBackgroundFiles::Run(absl::AnyInvocable<void() &&> task) {
++  absl::MutexLock lock(&mutex_);
++  Add({"", "", std::move(task)});
++}
++
++void AsteriaBackgroundFiles::Remove(const std::string& path) {
++  {
++    absl::MutexLock lock(&mutex_);
++    for (Job& job : jobs_) {
++      if (job.path == path) job = {"", "", [] {}};
++    }
++    Add({"", "", [path] { FileUtil::UnlinkIfExists(path).IgnoreError(); }});
++  }
++  Wait();
++}
++
++void AsteriaBackgroundFiles::Wait() {
++  absl::MutexLock lock(&mutex_);
++  const uint64_t asked = asked_;
++  const auto finished = [this, asked]() ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
++    return done_ >= asked;
++  };
++  mutex_.Await(absl::Condition(&finished));
++}
++
++bool AsteriaBackgroundFiles::Replace(const std::string& path,
++                                     absl::string_view contents) {
++  const std::string temporary = absl::StrCat(path, ".tmp");
++  return FileUtil::SetContents(temporary, contents).ok() &&
++         FileUtil::AtomicRename(temporary, path).ok();
++}
++
++void AsteriaBackgroundFiles::Add(Job job) {
++  jobs_.push_back(std::move(job));
++  ++asked_;
++  if (!thread_.joinable()) thread_ = std::thread([this] { Loop(); });
++}
++
++void AsteriaBackgroundFiles::Loop() {
++  const auto ready = [this]() ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
++    return stop_ || !jobs_.empty();
++  };
++  while (true) {
++    Job job;
++    {
++      absl::MutexLock lock(&mutex_);
++      mutex_.Await(absl::Condition(&ready));
++      if (jobs_.empty()) return;
++      job = std::move(jobs_.front());
++      jobs_.pop_front();
++    }
++    // ディスクが遅くても、頼む側(Write・Run)は待たない。
++    if (job.task) {
++      std::move(job.task)();
++    } else {
++      Replace(job.path, job.contents);
++    }
++    absl::MutexLock lock(&mutex_);
++    ++done_;
++  }
++}
++
++}  // namespace mozc
+diff --git a/src/base/asteria_background_files.h b/src/base/asteria_background_files.h
+new file mode 100644
+index 000000000..290da9c11
+--- /dev/null
++++ b/src/base/asteria_background_files.h
+@@ -0,0 +1,65 @@
++// Copyright (C) 2026 aruiki, stemstudio.jp.
++// Asteria: キーに返事をする処理が、ディスクを待たないようにする(docs/adr/0124)。
++//
++// 変換サーバーは、どのアプリのキーも 1 本の処理で順に受ける。その中でファイルを書くと、ディスクが返事をしない間
++// (数秒から数十秒のことがある)、どのアプリも打てなくなる。ファイルの仕事はここへ頼み、裏の 1 本の処理が、頼まれた順に行う。
++#ifndef MOZC_BASE_ASTERIA_BACKGROUND_FILES_H_
++#define MOZC_BASE_ASTERIA_BACKGROUND_FILES_H_
++
++#include <cstdint>
++#include <deque>
++#include <string>
++#include <thread>
++
++#include "absl/base/thread_annotations.h"
++#include "absl/functional/any_invocable.h"
++#include "absl/strings/string_view.h"
++#include "absl/synchronization/mutex.h"
++
++namespace mozc {
++
++class AsteriaBackgroundFiles {
++ public:
++  AsteriaBackgroundFiles() = default;
++  // 頼まれた分を終えてから止まる。
++  ~AsteriaBackgroundFiles();
++
++  AsteriaBackgroundFiles(const AsteriaBackgroundFiles&) = delete;
++  AsteriaBackgroundFiles& operator=(const AsteriaBackgroundFiles&) = delete;
++
++  // プロセスで 1 つ。終わる前に Wait() で待つこと(SessionHandler が待つ)。
++  static AsteriaBackgroundFiles& Get();
++
++  // path の中身を contents に替える。まだ書き始めていない同じファイルの中身があれば、新しい方だけを書く。
++  void Write(std::string path, std::string contents);
++  // ファイルを確かめたり読んだりしてから書くような、ひとまとまりの仕事。
++  void Run(absl::AnyInvocable<void() &&> task);
++  // path を消す。まだ書いていない中身は捨てる。消し終わるまで待つ(利用者が「消す」を選んだとき)。
++  void Remove(const std::string& path);
++  // ここまでに頼んだ分が終わるまで待つ。
++  void Wait();
++
++  // その場で書く。途中で止まっても壊れたファイルを残さないよう、別名で書いてから置き換える。
++  static bool Replace(const std::string& path, absl::string_view contents);
++
++ private:
++  struct Job {
++    std::string path;  // Write のときだけ
++    std::string contents;
++    absl::AnyInvocable<void() &&> task;
++  };
++
++  void Add(Job job) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
++  void Loop();
++
++  absl::Mutex mutex_;
++  std::deque<Job> jobs_ ABSL_GUARDED_BY(mutex_);
++  uint64_t asked_ ABSL_GUARDED_BY(mutex_) = 0;
++  uint64_t done_ ABSL_GUARDED_BY(mutex_) = 0;
++  bool stop_ ABSL_GUARDED_BY(mutex_) = false;
++  std::thread thread_ ABSL_GUARDED_BY(mutex_);  // 初めて頼まれたときに始める
++};
++
++}  // namespace mozc
++
++#endif  // MOZC_BASE_ASTERIA_BACKGROUND_FILES_H_
+diff --git a/src/base/asteria_background_files_test.cc b/src/base/asteria_background_files_test.cc
+new file mode 100644
+index 000000000..4c6ab1d1b
+--- /dev/null
++++ b/src/base/asteria_background_files_test.cc
+@@ -0,0 +1,104 @@
++// Copyright (C) 2026 aruiki, stemstudio.jp.
++#include "base/asteria_background_files.h"
++
++#include <memory>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "absl/strings/str_cat.h"
++#include "absl/strings/string_view.h"
++#include "absl/synchronization/notification.h"
++#include "base/file/temp_dir.h"
++#include "base/file_util.h"
++#include "testing/gunit.h"
++#include "testing/mozctest.h"
++
++namespace mozc {
++namespace {
++
++class AsteriaBackgroundFilesTest : public ::testing::Test {
++ protected:
++  std::string Path(absl::string_view name) {
++    return FileUtil::JoinPath(dir_.path(), name);
++  }
++  // 返事をしないディスクの代わり。disk_.Notify() まで、裏の処理を止める。
++  void StopDisk() {
++    files_->Run([this] { disk_.WaitForNotification(); });
++  }
++
++  TempDirectory dir_ = testing::MakeTempDirectoryOrDie();
++  absl::Notification disk_;
++  std::unique_ptr<AsteriaBackgroundFiles> files_ =
++      std::make_unique<AsteriaBackgroundFiles>();
++};
++
++TEST_F(AsteriaBackgroundFilesTest, WritesAndReplaces) {
++  const std::string path = Path("a.txt");
++  files_->Write(path, "1\n");
++  files_->Wait();
++  EXPECT_EQ(*FileUtil::GetContents(path), "1\n");
++  files_->Write(path, "2\n");
++  files_->Wait();
++  EXPECT_EQ(*FileUtil::GetContents(path), "2\n");
++  EXPECT_FALSE(FileUtil::FileExists(path + ".tmp").ok());
++}
++
++TEST_F(AsteriaBackgroundFilesTest, TheCallerDoesNotWait) {
++  const std::string a = Path("a.txt"), b = Path("b.txt");
++  StopDisk();
++  for (int i = 0; i < 1000; ++i) files_->Write(a, absl::StrCat(i));
++  files_->Write(b, "b");
++  EXPECT_FALSE(FileUtil::FileExists(a).ok());
++  disk_.Notify();
++  files_->Wait();
++  EXPECT_EQ(*FileUtil::GetContents(a), "999");
++  EXPECT_EQ(*FileUtil::GetContents(b), "b");
++}
++
++TEST_F(AsteriaBackgroundFilesTest, TasksRunInOrder) {
++  std::vector<int> order;
++  StopDisk();
++  for (int i = 0; i < 5; ++i) files_->Run([&order, i] { order.push_back(i); });
++  disk_.Notify();
++  files_->Wait();
++  EXPECT_EQ(order, (std::vector<int>{0, 1, 2, 3, 4}));
++}
++
++TEST_F(AsteriaBackgroundFilesTest, RemoveDropsWhatWasNotWrittenYet) {
++  const std::string a = Path("a.txt"), b = Path("b.txt");
++  files_->Write(a, "old");
++  files_->Wait();
++  StopDisk();
++  files_->Write(a, "new");
++  files_->Write(b, "b");
++  absl::Notification asked;
++  std::thread remove([&] {
++    asked.Notify();
++    files_->Remove(a);
++  });
++  asked.WaitForNotification();
++  disk_.Notify();
++  remove.join();
++  EXPECT_FALSE(FileUtil::FileExists(a).ok());
++  EXPECT_EQ(*FileUtil::GetContents(b), "b");
++}
++
++TEST_F(AsteriaBackgroundFilesTest, FinishesBeforeItGoesAway) {
++  const std::string path = Path("a.txt");
++  StopDisk();
++  files_->Write(path, "a");
++  disk_.Notify();
++  files_.reset();
++  EXPECT_EQ(*FileUtil::GetContents(path), "a");
++}
++
++TEST_F(AsteriaBackgroundFilesTest, AFileThatCannotBeWrittenIsSkipped) {
++  files_->Write(Path("no/such/folder.txt"), "a");
++  files_->Write(Path("b.txt"), "b");
++  files_->Wait();
++  EXPECT_EQ(*FileUtil::GetContents(Path("b.txt")), "b");
++}
++
++}  // namespace
++}  // namespace mozc
 diff --git a/src/base/const.h b/src/base/const.h
 index 20c649de6..50b44e8ce 100644
 --- a/src/base/const.h
@@ -22748,7 +23069,7 @@ index 5d8232f36..d9b8935b0 100644
      emoji_src = "//data/emoji:emoji_data.tsv",
      emoticon_categorized_src = (
 diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
-index 40a10582d..6c9d355a0 100644
+index 40a10582d..c8ba65775 100644
 --- a/src/engine/BUILD.bazel
 +++ b/src/engine/BUILD.bazel
 @@ -204,6 +204,7 @@ mozc_cc_library(
@@ -22759,7 +23080,7 @@ index 40a10582d..6c9d355a0 100644
          ":data_loader",
          ":engine_converter",
          ":engine_converter_interface",
-@@ -404,6 +405,114 @@ mozc_cc_library(
+@@ -404,6 +405,116 @@ mozc_cc_library(
          "//protocol:config_cc_proto",
          "//transliteration",
          "@com_google_absl//absl/strings",
@@ -22774,6 +23095,7 @@ index 40a10582d..6c9d355a0 100644
 +    hdrs = ["asteria_quiet_notices.h"],
 +    visibility = ["//session:__pkg__"],
 +    deps = [
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base:system_util",
 +        "@com_google_absl//absl/base:core_headers",
@@ -22790,6 +23112,7 @@ index 40a10582d..6c9d355a0 100644
 +    srcs = ["asteria_quiet_notices_test.cc"],
 +    deps = [
 +        ":asteria_quiet_notices",
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base/file:temp_dir",
 +        "//testing:gunit_main",
@@ -22874,7 +23197,7 @@ index 40a10582d..6c9d355a0 100644
      ],
  )
  
-@@ -413,9 +522,16 @@ mozc_cc_library(
+@@ -413,9 +524,16 @@ mozc_cc_library(
      hdrs = ["engine_converter.h"],
      visibility = ["//session:__pkg__"],
      deps = [
@@ -22891,7 +23214,7 @@ index 40a10582d..6c9d355a0 100644
          "//base:text_normalizer",
          "//base:util",
          "//base:vlog",
-@@ -428,10 +544,14 @@ mozc_cc_library(
+@@ -428,10 +546,14 @@ mozc_cc_library(
          "//protocol:commands_cc_proto",
          "//protocol:config_cc_proto",
          "//request:conversion_request",
@@ -22906,7 +23229,7 @@ index 40a10582d..6c9d355a0 100644
      ],
  )
  
-@@ -444,9 +564,13 @@ mozc_cc_test(
+@@ -444,9 +566,13 @@ mozc_cc_test(
      tags = ["noandroid"],  # TODO(b/73698251): disabled due to errors
      visibility = ["//converter:__subpackages__"],
      deps = [
@@ -22920,7 +23243,7 @@ index 40a10582d..6c9d355a0 100644
          "//base:util",
          "//composer",
          "//composer:table",
-@@ -467,6 +591,7 @@ mozc_cc_test(
+@@ -467,6 +593,7 @@ mozc_cc_test(
          "//transliteration",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
@@ -23753,10 +24076,10 @@ index 000000000..27183d201
 +}  // namespace mozc
 diff --git a/src/engine/asteria_quiet_notices.cc b/src/engine/asteria_quiet_notices.cc
 new file mode 100644
-index 000000000..f2aec960e
+index 000000000..4bfa3cb80
 --- /dev/null
 +++ b/src/engine/asteria_quiet_notices.cc
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,93 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "engine/asteria_quiet_notices.h"
 +
@@ -23770,6 +24093,7 @@ index 000000000..f2aec960e
 +#include "absl/strings/str_split.h"
 +#include "absl/strings/string_view.h"
 +#include "absl/synchronization/mutex.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_util.h"
 +#include "base/system_util.h"
 +
@@ -23844,11 +24168,7 @@ index 000000000..f2aec960e
 +  for (const auto& [key, count] : ignored_) {
 +    absl::StrAppend(&text, key, "\t", count, "\n");
 +  }
-+  // 途中で止まっても壊れたファイルを残さないよう、別名で書いてから置き換える。
-+  const std::string temporary = absl::StrCat(path_, ".tmp");
-+  if (FileUtil::SetContents(temporary, text).ok()) {
-+    FileUtil::AtomicRename(temporary, path_).IgnoreError();
-+  }
++  AsteriaBackgroundFiles::Get().Write(path_, std::move(text));
 +}
 +
 +}  // namespace engine
@@ -23914,16 +24234,17 @@ index 000000000..e21d70826
 +#endif  // MOZC_ENGINE_ASTERIA_QUIET_NOTICES_H_
 diff --git a/src/engine/asteria_quiet_notices_test.cc b/src/engine/asteria_quiet_notices_test.cc
 new file mode 100644
-index 000000000..97dc4bd78
+index 000000000..181b204ca
 --- /dev/null
 +++ b/src/engine/asteria_quiet_notices_test.cc
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,80 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "engine/asteria_quiet_notices.h"
 +
 +#include <string>
 +
 +#include "absl/strings/string_view.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_util.h"
 +#include "testing/gunit.h"
 +#include "testing/mozctest.h"
@@ -23967,6 +24288,7 @@ index 000000000..97dc4bd78
 +    notices.Ignored("ら抜き");
 +    notices.Ignored("アボガド");
 +  }
++  AsteriaBackgroundFiles::Get().Wait();
 +  {
 +    AsteriaQuietNotices notices(path);
 +    EXPECT_EQ(notices.CountIgnored("ら抜き"), 2);
@@ -23974,6 +24296,7 @@ index 000000000..97dc4bd78
 +    notices.Clear();
 +    EXPECT_EQ(notices.CountIgnored("ら抜き"), 0);
 +  }
++  AsteriaBackgroundFiles::Get().Wait();
 +  AsteriaQuietNotices notices(path);
 +  EXPECT_EQ(notices.CountIgnored("ら抜き"), 0);
 +  EXPECT_EQ(notices.CountIgnored("アボガド"), 0);
@@ -41377,7 +41700,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..eb0130f05 100644
+index 4bbcddeca..6afb01178 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -41556,7 +41879,7 @@ index 4bbcddeca..eb0130f05 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1812,451 @@ mozc_cc_test(
+@@ -1743,3 +1812,456 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -41709,6 +42032,7 @@ index 4bbcddeca..eb0130f05 100644
 +    srcs = ["kotori_context_history.cc"],
 +    hdrs = ["kotori_context_history.h"],
 +    deps = [
++        "//base:asteria_background_files",
 +        "//base:file_stream",
 +        "//base:file_util",
 +        "//base:hash",
@@ -41725,10 +42049,13 @@ index 4bbcddeca..eb0130f05 100644
 +    srcs = ["kotori_context_history_test.cc"],
 +    deps = [
 +        ":kotori_context_history",
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base/file:temp_dir",
 +        "//testing:gunit_main",
 +        "//testing:mozctest",
++        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/synchronization",
 +    ],
 +)
 +
@@ -41936,6 +42263,7 @@ index 4bbcddeca..eb0130f05 100644
 +        ":llama_runtime",
 +        ":rewriter_interface",
 +        ":zenz_scorer",
++        "//base:asteria_background_files",
 +        "//base:file_stream",
 +        "//base:file_util",
 +        "//base:kotori_live",
@@ -47837,7 +48165,7 @@ index 000000000..fb3fa7cdf
 +{"りょうしゃ", "両者", "両社", "対立、関係、主張、間、合意、比較、中立、直接、溝"},
 diff --git a/src/rewriter/kotori_context_history.cc b/src/rewriter/kotori_context_history.cc
 new file mode 100644
-index 000000000..be2a919ce
+index 000000000..22b4fd75f
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history.cc
 @@ -0,0 +1,385 @@
@@ -47860,6 +48188,7 @@ index 000000000..be2a919ce
 +#include "absl/strings/str_split.h"
 +#include "absl/strings/string_view.h"
 +#include "absl/synchronization/mutex.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_stream.h"
 +#include "base/file_util.h"
 +#include "base/hash.h"
@@ -48175,7 +48504,7 @@ index 000000000..be2a919ce
 +    absl::MutexLock lock(&mutex_);
 +    entries_.clear();
 +  }
-+  if (!path_.empty()) FileUtil::UnlinkIfExists(path_).IgnoreError();
++  if (!path_.empty()) AsteriaBackgroundFiles::Get().Remove(path_);
 +}
 +
 +size_t ContextHistory::size() const {
@@ -48189,24 +48518,23 @@ index 000000000..be2a919ce
 +}
 +
 +// 1 行に 1 組: 読み \t 選んだ表記 \t 退けた表記 \t 回数 \t 時刻 \t 手がかり(、区切り)
-+bool ContextHistory::Save() const {
-+  if (path_.empty()) return true;
-+  const std::string tmp = path_ + ".tmp";
++void ContextHistory::Save() const {
++  if (path_.empty()) return;
++  std::string text;
 +  {
-+    OutputFileStream out(tmp);
-+    if (!out) return false;
 +    absl::ReaderMutexLock lock(&mutex_);
 +    for (const Entry& e : entries_) {
-+      out << e.reading << '\t' << e.chosen << '\t' << e.rejected << '\t' << e.count << '\t' << e.last
-+          << '\t' << absl::StrJoin(e.cues, "、") << '\n';
++      absl::StrAppend(&text, e.reading, "\t", e.chosen, "\t", e.rejected, "\t", e.count, "\t", e.last, "\t",
++                      absl::StrJoin(e.cues, "、"), "\n");
 +    }
-+    if (!out) return false;
 +  }
-+  return FileUtil::AtomicRename(tmp, path_).ok();
++  AsteriaBackgroundFiles::Get().Write(path_, std::move(text));
 +}
 +
 +void ContextHistory::Load() {
-+  if (path_.empty() || !FileUtil::FileExists(path_).ok()) return;
++  if (path_.empty()) return;
++  AsteriaBackgroundFiles::Get().Wait();
++  if (!FileUtil::FileExists(path_).ok()) return;
 +  InputFileStream in(path_);
 +  std::string line;
 +  std::vector<Entry> loaded;
@@ -48228,10 +48556,10 @@ index 000000000..be2a919ce
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_context_history.h b/src/rewriter/kotori_context_history.h
 new file mode 100644
-index 000000000..c2ca54864
+index 000000000..49a29148b
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history.h
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,125 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習(docs/adr/0075)。利用者が AI の 1 番目と違う語を選んで確定したとき、
 +// 読み・選んだ表記・退けた表記・その場の手がかりの語を PC の中に覚え、次に同じ読みと手がかりが
@@ -48331,7 +48659,8 @@ index 000000000..c2ca54864
 +  void set_weight(double weight) { weight_ = weight; }
 +
 +  void Clear();
-+  bool Save() const;
++  // 裏で書き、待たない(docs/adr/0124)。
++  void Save() const;
 +  size_t size() const;
 +  std::vector<Entry> entries() const;
 +
@@ -48358,10 +48687,10 @@ index 000000000..c2ca54864
 +#endif  // MOZC_REWRITER_KOTORI_CONTEXT_HISTORY_H_
 diff --git a/src/rewriter/kotori_context_history_test.cc b/src/rewriter/kotori_context_history_test.cc
 new file mode 100644
-index 000000000..645e9c50c
+index 000000000..88fb5ba08
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history_test.cc
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,288 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習の流れ(docs/adr/0075)。
 +
@@ -48370,8 +48699,11 @@ index 000000000..645e9c50c
 +#include "absl/strings/str_join.h"
 +
 +#include <string>
++#include <thread>
 +#include <vector>
 +
++#include "absl/synchronization/notification.h"
++#include "base/asteria_background_files.h"
 +#include "base/file/temp_dir.h"
 +#include "base/file_util.h"
 +#include "testing/gunit.h"
@@ -48468,7 +48800,7 @@ index 000000000..645e9c50c
 +      h.Learn("はかる" + std::to_string(i), "計る", "測る", {"時間"}, 10 + i);
 +    }
 +    EXPECT_EQ(h.size(), ContextHistory::kMaxEntries);
-+    EXPECT_TRUE(h.Save());
++    h.Save();
 +  }
 +  ContextHistory h(path);
 +  ASSERT_EQ(h.Styles().size(), 1);
@@ -48476,6 +48808,24 @@ index 000000000..645e9c50c
 +  EXPECT_EQ(h.Styles()[0].form, "すべて");
 +  h.Clear();
 +  EXPECT_TRUE(h.Styles().empty());
++}
++
++// ディスクが返事をしない間に消しても、書きかけの学習が後から戻らない。学ぶのも待たない。
++TEST(ContextHistoryTest, ClearDropsWhatWasNotWrittenYet) {
++  const TempDirectory dir = testing::MakeTempDirectoryOrDie();
++  const std::string path = FileUtil::JoinPath(dir.path(), "asteria_context.tsv");
++  ContextHistory h(path);
++  absl::Notification disk;
++  AsteriaBackgroundFiles::Get().Run([&disk] { disk.WaitForNotification(); });
++  h.Learn("はかる", "計る", "測る", {"時間"}, 1);
++  h.Save();
++  h.Learn("きく", "利く", "効く", {"鼻"}, 2);
++  EXPECT_EQ(h.size(), 2);
++  std::thread clear([&h] { h.Clear(); });
++  while (h.size() > 0) std::this_thread::yield();
++  disk.Notify();
++  clear.join();
++  EXPECT_FALSE(FileUtil::FileExists(path).ok());
 +}
 +
 +TEST(ContextHistoryTest, ForgetUndoesOneLearn) {
@@ -48501,7 +48851,7 @@ index 000000000..645e9c50c
 +  {
 +    ContextHistory h(path);
 +    h.Learn("はかる", "計る", "測る", {"時間", "作業"}, 7);
-+    ASSERT_TRUE(h.Save());
++    h.Save();
 +  }
 +  {
 +    ContextHistory h(path);
@@ -48555,7 +48905,7 @@ index 000000000..645e9c50c
 +    // 同じ文をもう一度選び直したら、新しい方を覚える。
 +    h.LearnSentence(reading, "", injury, 200);
 +    EXPECT_EQ(h.ExactSentence(reading, "")->values, injury.values);
-+    ASSERT_TRUE(h.Save());
++    h.Save();
 +  }
 +  {
 +    ContextHistory h(path);
@@ -53483,10 +53833,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..6d61aa4ec
+index 000000000..8de9867fc
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7255 @@
+@@ -0,0 +1,7248 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -53528,6 +53878,7 @@ index 000000000..6d61aa4ec
 +#include "absl/time/time.h"
 +#include "base/file_util.h"
 +#include "base/strings/japanese.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_stream.h"
 +#include "base/kotori_live.h"
 +#include "base/system_util.h"
@@ -55711,19 +56062,10 @@ index 000000000..6d61aa4ec
 +}
 +
 +void LmRewriter::WriteStatusFile(const std::string& text) {
-+  // Asteria: ファイルへの書き込みはモデルのロック(mutex_)の外で行う(書き込みが遅いと、その間の
-+  // 変換が AI を使えない。Phase 3)。
++  // Asteria: 先回りの変換をする処理から呼ばれるので、ディスクは待たない(docs/adr/0124)。
 +  if (text.empty()) return;
-+  const std::string path = FileUtil::JoinPath(
-+      SystemUtil::GetUserProfileDirectory(), "kotori_ai_status.txt");
-+  const std::string temporary = path + ".tmp";
-+  {
-+    OutputFileStream out(temporary, std::ios::binary | std::ios::trunc);
-+    if (!out || !(out << text)) return;
-+    out.flush();
-+    if (!out) return;
-+  }
-+  FileUtil::AtomicRename(temporary, path).IgnoreError();
++  AsteriaBackgroundFiles::Get().Write(
++      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "kotori_ai_status.txt"), text);
 +}
 +
 +void LmRewriter::RequestLoad(const config::Config& config) const {
@@ -56715,7 +57057,8 @@ index 000000000..6d61aa4ec
 +}
 +
 +bool LmRewriter::Sync() {
-+  return context_history_ == nullptr || context_history_->Save();
++  if (context_history_ != nullptr) context_history_->Save();
++  return true;
 +}
 +
 +std::optional<RewriterInterface::ResizeSegmentsRequest>
@@ -65576,10 +65919,10 @@ index eda5d517e..43f589e73 100644
    if (run_level == mozc::RunLevel::RESTRICTED) {
      MOZC_VLOG(1) << "Mozc server starts with timeout mode";
 diff --git a/src/session/BUILD.bazel b/src/session/BUILD.bazel
-index 2da5b8d46..595f5cca1 100644
+index 2da5b8d46..9662066ec 100644
 --- a/src/session/BUILD.bazel
 +++ b/src/session/BUILD.bazel
-@@ -44,6 +44,60 @@ load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
+@@ -44,6 +44,69 @@ load("//bazel:run_build_tool.bzl", "mozc_run_build_tool")
  
  package(default_visibility = ["//visibility:private"])
  
@@ -65588,6 +65931,7 @@ index 2da5b8d46..595f5cca1 100644
 +    srcs = ["kotori_usage_stats.cc"],
 +    hdrs = ["kotori_usage_stats.h"],
 +    deps = [
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base:system_util",
 +        "@com_google_absl//absl/base:core_headers",
@@ -65603,7 +65947,12 @@ index 2da5b8d46..595f5cca1 100644
 +    srcs = ["kotori_usage_stats_test.cc"],
 +    deps = [
 +        ":kotori_usage_stats",
++        "//base:asteria_background_files",
++        "//base:file_util",
++        "//base/file:temp_dir",
 +        "//testing:gunit_main",
++        "//testing:mozctest",
++        "@com_google_absl//absl/synchronization",
 +        "@com_google_absl//absl/time",
 +    ],
 +)
@@ -65613,6 +65962,7 @@ index 2da5b8d46..595f5cca1 100644
 +    srcs = ["kotori_recent_conversions.cc"],
 +    hdrs = ["kotori_recent_conversions.h"],
 +    deps = [
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base:system_util",
 +        "@com_google_absl//absl/base:core_headers",
@@ -65628,11 +65978,13 @@ index 2da5b8d46..595f5cca1 100644
 +    srcs = ["kotori_recent_conversions_test.cc"],
 +    deps = [
 +        ":kotori_recent_conversions",
++        "//base:asteria_background_files",
 +        "//base:file_util",
 +        "//base:system_util",
 +        "//testing:gunit_main",
 +        "//testing:mozctest",
 +        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/synchronization",
 +        "@com_google_absl//absl/time",
 +    ],
 +)
@@ -65640,7 +65992,7 @@ index 2da5b8d46..595f5cca1 100644
  mozc_cc_library(
      name = "session",
      srcs = ["session.cc"],
-@@ -55,11 +109,15 @@ mozc_cc_library(
+@@ -55,11 +118,15 @@ mozc_cc_library(
          ":ime_context",
          ":key_event_transformer",
          ":keymap",
@@ -65656,7 +66008,7 @@ index 2da5b8d46..595f5cca1 100644
          "//engine:engine_converter_interface",
          "//engine:engine_interface",
          "//protocol:commands_cc_proto",
-@@ -79,9 +137,13 @@ mozc_cc_test(
+@@ -79,9 +146,13 @@ mozc_cc_test(
      srcs = ["session_test.cc"],
      shard_count = 8,
      deps = [
@@ -65670,7 +66022,7 @@ index 2da5b8d46..595f5cca1 100644
          "//base:vlog",
          "//base/strings:assign",
          "//base/strings:unicode",
-@@ -95,7 +157,9 @@ mozc_cc_test(
+@@ -95,7 +166,9 @@ mozc_cc_test(
          "//data_manager/testing:mock_data_manager",
          "//dictionary:pos_matcher",
          "//engine",
@@ -65680,7 +66032,18 @@ index 2da5b8d46..595f5cca1 100644
          "//engine:engine_mock",
          "//engine:mock_data_engine_factory",
          "//protocol:candidate_window_cc_proto",
-@@ -171,6 +235,8 @@ mozc_cc_library(
+@@ -158,7 +231,10 @@ mozc_cc_library(
+     ],
+     deps = [
+         ":keymap",
++        ":kotori_recent_conversions",
++        ":kotori_usage_stats",
+         ":session",
++        "//base:asteria_background_files",
+         "//base:clock",
+         "//base:stopwatch",
+         "//base:util",
+@@ -171,6 +247,8 @@ mozc_cc_library(
          "//config:config_handler",
          "//data_manager",
          "//engine",
@@ -65689,7 +66052,19 @@ index 2da5b8d46..595f5cca1 100644
          "//engine:engine_interface",
          "//engine:supplemental_model_interface",
          "//protocol:commands_cc_proto",
-@@ -233,6 +299,7 @@ mozc_cc_test(
+@@ -224,8 +302,11 @@ mozc_cc_test(
+     ],
+     deps = [
+         ":keymap",
++        ":kotori_recent_conversions",
++        ":kotori_usage_stats",
+         ":session_handler",
+         ":session_handler_test_util",
++        "//base:asteria_background_files",
+         "//base:clock",
+         "//base:clock_mock",
+         "//composer:query",
+@@ -233,6 +314,7 @@ mozc_cc_test(
          "//data_manager",
          "//data_manager/testing:mock_data_manager",
          "//engine",
@@ -65697,7 +66072,15 @@ index 2da5b8d46..595f5cca1 100644
          "//engine:engine_interface",
          "//engine:engine_mock",
          "//engine:mock_data_engine_factory",
-@@ -502,6 +569,7 @@ mozc_cc_binary(
+@@ -248,6 +330,7 @@ mozc_cc_test(
+         "@com_google_absl//absl/random",
+         "@com_google_absl//absl/status:statusor",
+         "@com_google_absl//absl/strings:string_view",
++        "@com_google_absl//absl/synchronization",
+         "@com_google_absl//absl/time",
+     ] + mozc_select_enable_supplemental_model([
+         "//supplemental_model:supplemental_model_factory",
+@@ -502,6 +585,7 @@ mozc_cc_binary(
          "//base:file_stream",
          "//base:file_util",
          "//base:init_mozc",
@@ -65705,7 +66088,7 @@ index 2da5b8d46..595f5cca1 100644
          "//base:system_util",
          "//base/protobuf:message",
          "//data_manager",
-@@ -531,18 +599,27 @@ mozc_cc_test(
+@@ -531,18 +615,27 @@ mozc_cc_test(
      data = [
          "//data/test/session/scenario:scenario_files",
      ],
@@ -65733,7 +66116,7 @@ index 2da5b8d46..595f5cca1 100644
          "//request:request_test_util",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -678,3 +755,18 @@ mozc_cc_test(
+@@ -678,3 +771,18 @@ mozc_cc_test(
          "@com_google_absl//absl/strings",
      ],
  )
@@ -66257,10 +66640,10 @@ index 000000000..bec497b30
 +}
 diff --git a/src/session/kotori_recent_conversions.cc b/src/session/kotori_recent_conversions.cc
 new file mode 100644
-index 000000000..d05f9440c
+index 000000000..488e5a803
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions.cc
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,196 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_recent_conversions.h"
 +
@@ -66275,6 +66658,7 @@ index 000000000..d05f9440c
 +#include "absl/strings/str_split.h"
 +#include "absl/strings/string_view.h"
 +#include "absl/time/time.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_util.h"
 +#include "base/system_util.h"
 +
@@ -66337,6 +66721,10 @@ index 000000000..d05f9440c
 +  }
 +}
 +
++KotoriRecentConversions::~KotoriRecentConversions() {
++  AsteriaBackgroundFiles::Get().Wait();
++}
++
 +KotoriRecentConversions& KotoriRecentConversions::Get() {
 +  static KotoriRecentConversions* conversions = new KotoriRecentConversions(
 +      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), kFileName));
@@ -66356,33 +66744,32 @@ index 000000000..d05f9440c
 +    candidates.push_back(Head(candidate, kMaxChars));
 +  }
 +  entry.candidates = std::move(candidates);
++  AsteriaBackgroundFiles::Get().Run(
++      [this, entry = std::move(entry)]() mutable { Add(std::move(entry)); });
++}
 +
++void KotoriRecentConversions::Add(KotoriRecentConversion entry) {
 +  absl::MutexLock lock(&mutex_);
 +  // 設定画面から消された(ファイルが無い)なら、覚えている分も捨てる。
 +  if (!path_.empty() && !FileUtil::FileExists(path_).ok()) entries_.clear();
 +  entries_.push_back(std::move(entry));
 +  Trim(&entries_);
-+  SaveLocked(entries_);
++  if (!path_.empty()) {
++    AsteriaBackgroundFiles::Replace(path_, Serialize(entries_));
++  }
 +}
 +
 +std::vector<KotoriRecentConversion> KotoriRecentConversions::Recent() {
++  AsteriaBackgroundFiles::Get().Wait();
 +  absl::MutexLock lock(&mutex_);
 +  return entries_;
 +}
 +
 +void KotoriRecentConversions::Clear() {
++  AsteriaBackgroundFiles::Get().Wait();
 +  absl::MutexLock lock(&mutex_);
 +  entries_.clear();
 +  if (!path_.empty()) FileUtil::UnlinkIfExists(path_).IgnoreError();
-+}
-+void KotoriRecentConversions::SaveLocked(
-+    const std::vector<KotoriRecentConversion>& entries) {
-+  if (path_.empty()) return;
-+  // 途中で止まっても壊れたファイルを残さないよう、別名で書いてから置き換える。
-+  const std::string temporary = absl::StrCat(path_, ".tmp");
-+  if (FileUtil::SetContents(temporary, Serialize(entries)).ok()) {
-+    FileUtil::AtomicRename(temporary, path_).IgnoreError();
-+  }
 +}
 +
 +std::string KotoriRecentConversions::Serialize(
@@ -66455,7 +66842,7 @@ index 000000000..d05f9440c
 +}  // namespace mozc::session
 diff --git a/src/session/kotori_recent_conversions.h b/src/session/kotori_recent_conversions.h
 new file mode 100644
-index 000000000..bcfb79f14
+index 000000000..c292ebba4
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions.h
 @@ -0,0 +1,68 @@
@@ -66498,11 +66885,12 @@ index 000000000..bcfb79f14
 +
 +  // path が空なら保存しない(試験用)。
 +  explicit KotoriRecentConversions(std::string path);
++  ~KotoriRecentConversions();
 +
 +  // サーバー全体で 1 つ。保存先は利用者のプロファイルの asteria_recent_conversions.txt。
 +  static KotoriRecentConversions& Get();
 +
-+  // 1 件足して保存する。設定がオフのときは呼ばない。
++  // 1 件足して保存する。裏で行い、待たない(docs/adr/0124)。設定がオフのときは呼ばない。
 +  void Record(KotoriRecentConversion entry, absl::Time now);
 +  std::vector<KotoriRecentConversion> Recent();
 +  // 覚えている分とファイルを消す。設定画面の「消す」から呼ばれる。
@@ -66516,8 +66904,7 @@ index 000000000..bcfb79f14
 +  static void Trim(std::vector<KotoriRecentConversion>* entries);
 +
 + private:
-+  void SaveLocked(const std::vector<KotoriRecentConversion>& entries)
-+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
++  void Add(KotoriRecentConversion entry);
 +
 +  std::vector<KotoriRecentConversion> entries_ ABSL_GUARDED_BY(mutex_);
 +  const std::string path_;
@@ -66529,10 +66916,10 @@ index 000000000..bcfb79f14
 +#endif  // MOZC_SESSION_KOTORI_RECENT_CONVERSIONS_H_
 diff --git a/src/session/kotori_recent_conversions_test.cc b/src/session/kotori_recent_conversions_test.cc
 new file mode 100644
-index 000000000..3f67f7879
+index 000000000..d374e5603
 --- /dev/null
 +++ b/src/session/kotori_recent_conversions_test.cc
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,176 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_recent_conversions.h"
 +
@@ -66541,8 +66928,10 @@ index 000000000..3f67f7879
 +
 +#include "absl/strings/str_cat.h"
 +#include "absl/strings/string_view.h"
++#include "absl/synchronization/notification.h"
 +#include "absl/time/civil_time.h"
 +#include "absl/time/time.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_util.h"
 +#include "base/system_util.h"
 +#include "testing/gunit.h"
@@ -66665,6 +67054,7 @@ index 000000000..3f67f7879
 +      SystemUtil::GetUserProfileDirectory(), "asteria_recent_conversions.txt");
 +  KotoriRecentConversions conversions(path);
 +  conversions.Record(Entry("へんかん", "変換"), At(5, 1, 0));
++  AsteriaBackgroundFiles::Get().Wait();
 +  EXPECT_TRUE(FileUtil::FileExists(path).ok());
 +  KotoriRecentConversions loaded(path);
 +  ASSERT_EQ(loaded.Recent().size(), 1);
@@ -66679,6 +67069,7 @@ index 000000000..3f67f7879
 +      SystemUtil::GetUserProfileDirectory(), "asteria_recent_conversions.txt");
 +  KotoriRecentConversions conversions(path);
 +  conversions.Record(Entry("いち", "一"), At(5, 1, 0));
++  AsteriaBackgroundFiles::Get().Wait();
 +  FileUtil::UnlinkIfExists(path).IgnoreError();
 +  conversions.Record(Entry("に", "二"), At(5, 1, 1));
 +  const std::vector<KotoriRecentConversion> recent = conversions.Recent();
@@ -66686,14 +67077,31 @@ index 000000000..3f67f7879
 +  EXPECT_EQ(recent[0].reading, "に");
 +}
 +
++// ディスクが返事をしない間も、記録を頼んだ側は待たない。
++TEST_F(KotoriRecentConversionsFileTest, RecordDoesNotWaitForTheDisk) {
++  const std::string path = FileUtil::JoinPath(
++      SystemUtil::GetUserProfileDirectory(), "asteria_recent_conversions.txt");
++  KotoriRecentConversions conversions(path);
++  absl::Notification disk;
++  AsteriaBackgroundFiles::Get().Run([&disk] { disk.WaitForNotification(); });
++  conversions.Record(Entry("いち", "一"), At(5, 1, 0));
++  conversions.Record(Entry("に", "二"), At(5, 1, 1));
++  EXPECT_FALSE(FileUtil::FileExists(path).ok());
++  disk.Notify();
++  // まだ書いていなかった 1 件目を、「消された」と取り違えて捨てない。
++  ASSERT_EQ(conversions.Recent().size(), 2);
++  EXPECT_EQ(conversions.Recent()[0].reading, "いち");
++  EXPECT_EQ(KotoriRecentConversions(path).Recent().size(), 2);
++}
++
 +}  // namespace
 +}  // namespace mozc::session
 diff --git a/src/session/kotori_usage_stats.cc b/src/session/kotori_usage_stats.cc
 new file mode 100644
-index 000000000..bd4f165bf
+index 000000000..f0c8d683a
 --- /dev/null
 +++ b/src/session/kotori_usage_stats.cc
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,186 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_usage_stats.h"
 +
@@ -66712,6 +67120,7 @@ index 000000000..bd4f165bf
 +#include "absl/synchronization/mutex.h"
 +#include "absl/time/clock.h"
 +#include "absl/time/time.h"
++#include "base/asteria_background_files.h"
 +#include "base/file_util.h"
 +#include "base/system_util.h"
 +
@@ -66777,11 +67186,7 @@ index 000000000..bd4f165bf
 +
 +void KotoriUsageStats::Save() {
 +  if (path_.empty()) return;
-+  // 途中で止まっても壊れたファイルを残さないよう、別名で書いてから置き換える。
-+  const std::string temporary = absl::StrCat(path_, ".tmp");
-+  if (FileUtil::SetContents(temporary, SerializeLocked()).ok()) {
-+    FileUtil::AtomicRename(temporary, path_).IgnoreError();
-+  }
++  AsteriaBackgroundFiles::Get().Write(path_, SerializeLocked());
 +}
 +
 +void KotoriUsageStats::RecordWait(absl::Duration wait, absl::Time now) {
@@ -66958,18 +67363,23 @@ index 000000000..b9bb27ad1
 +#endif  // MOZC_SESSION_KOTORI_USAGE_STATS_H_
 diff --git a/src/session/kotori_usage_stats_test.cc b/src/session/kotori_usage_stats_test.cc
 new file mode 100644
-index 000000000..b07588a38
+index 000000000..8c64d3706
 --- /dev/null
 +++ b/src/session/kotori_usage_stats_test.cc
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,112 @@
 +// Copyright (C) 2026 aruiki, stemstudio.jp.
 +#include "session/kotori_usage_stats.h"
 +
 +#include <string>
 +
++#include "absl/synchronization/notification.h"
 +#include "absl/time/civil_time.h"
 +#include "absl/time/time.h"
++#include "base/asteria_background_files.h"
++#include "base/file/temp_dir.h"
++#include "base/file_util.h"
 +#include "testing/gunit.h"
++#include "testing/mozctest.h"
 +
 +namespace mozc::session {
 +namespace {
@@ -67050,6 +67460,21 @@ index 000000000..b07588a38
 +              "total_first_kept=3\nunknown=1\nnoequals\n");
 +  EXPECT_EQ(stats.Total().conversions, 0);
 +  EXPECT_EQ(stats.Total().first_kept, 3);
++}
++
++// 確定のたびに数を書く。ディスクが返事をしない間も、打つ人を待たせない。
++TEST(KotoriUsageStatsTest, CommitDoesNotWaitForTheDisk) {
++  const TempDirectory dir = testing::MakeTempDirectoryOrDie();
++  const std::string path = FileUtil::JoinPath(dir.path(), "asteria_usage.txt");
++  KotoriUsageStats stats(path);
++  absl::Notification disk;
++  AsteriaBackgroundFiles::Get().Run([&disk] { disk.WaitForNotification(); });
++  for (int i = 0; i < 100; ++i) stats.RecordConversionCommit(true, At(24, 10));
++  EXPECT_EQ(stats.Total().conversions, 100);
++  EXPECT_FALSE(FileUtil::FileExists(path).ok());
++  disk.Notify();
++  AsteriaBackgroundFiles::Get().Wait();
++  EXPECT_EQ(KotoriUsageStats(path).Total().conversions, 100);
 +}
 +
 +}  // namespace
@@ -68594,10 +69019,18 @@ index a9903ecd3..6374d33a0 100644
    bool MoveCursorToEndInternal(mozc::commands::Command* command,
                                 bool clear_undo);
 diff --git a/src/session/session_handler.cc b/src/session/session_handler.cc
-index 0d8dd6f8c..499458abc 100644
+index 0d8dd6f8c..3da2894a8 100644
 --- a/src/session/session_handler.cc
 +++ b/src/session/session_handler.cc
-@@ -51,6 +51,8 @@
+@@ -44,6 +44,7 @@
+ #include "absl/log/log.h"
+ #include "absl/random/random.h"
+ #include "absl/time/time.h"
++#include "base/asteria_background_files.h"
+ #include "base/clock.h"
+ #include "base/stopwatch.h"
+ #include "base/version.h"
+@@ -51,6 +52,8 @@
  #include "composer/table.h"
  #include "config/character_form_manager.h"
  #include "config/config_handler.h"
@@ -68606,16 +69039,41 @@ index 0d8dd6f8c..499458abc 100644
  #include "engine/engine_interface.h"
  #include "protocol/commands.pb.h"
  #include "protocol/config.pb.h"
-@@ -135,6 +137,8 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
+@@ -58,6 +61,8 @@
+ #include "protocol/user_dictionary_storage.pb.h"
+ #include "session/common.h"
+ #include "session/keymap.h"
++#include "session/kotori_recent_conversions.h"
++#include "session/kotori_usage_stats.h"
+ #include "session/session.h"
+ 
+ #ifndef MOZC_DISABLE_SESSION_WATCHDOG
+@@ -124,6 +129,9 @@ bool IsApplicationAlive(const session::Session* session) {
+ }
+ }  // namespace
+ 
++// Asteria: 頼んだ書き込みが終わる前に、プロセスを終わらせない(docs/adr/0124)。
++SessionHandler::~SessionHandler() { AsteriaBackgroundFiles::Get().Wait(); }
++
+ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
+     : engine_(std::move(engine)) {
+   is_available_ = false;
+@@ -135,6 +143,14 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
    request_ = std::make_shared<commands::Request>();
    config_ = config::ConfigHandler::GetSharedConfig();
    key_map_manager_ = std::make_shared<keymap::KeyMapManager>(*config_);
 +  // Asteria: MultiType(docs/adr/0115)の表は、打ち始める前に読み込んでおく。
 +  if (config_->asteria_switchless()) AsteriaSwitchless::Get();
++  // Asteria: 確定のたびに書き足す記録も、先に読んでおく(docs/adr/0124)。
++  session::KotoriUsageStats::Get();
++  engine::AsteriaQuietNotices::Get();
++  if (config_->kotori_recent_conversions()) {
++    session::KotoriRecentConversions::Get();
++  }
  
    if (absl::GetFlag(FLAGS_restricted)) {
      MOZC_VLOG(1) << "Server starts with restricted mode";
-@@ -185,6 +189,11 @@ void SessionHandler::UpdateSessions(
+@@ -185,6 +201,11 @@ void SessionHandler::UpdateSessions(
                                                              *current_config);
  
    if (is_config_updated) {
@@ -68627,7 +69085,15 @@ index 0d8dd6f8c..499458abc 100644
      config_ = current_config;
    }
  
-@@ -426,6 +435,7 @@ bool SessionHandler::SendKey(commands::Command* command) {
+@@ -220,6 +241,7 @@ bool SessionHandler::SyncData(commands::Command* command) {
+   MOZC_VLOG(1) << "Syncing user data";
+   engine_->Sync();
+   engine_->Wait();
++  AsteriaBackgroundFiles::Get().Wait();
+   return true;
+ }
+ 
+@@ -426,6 +448,7 @@ bool SessionHandler::SendKey(commands::Command* command) {
      return false;
    }
    (*session)->SendKey(command);
@@ -68635,7 +69101,7 @@ index 0d8dd6f8c..499458abc 100644
    MaybeUpdateConfig(command);
    return true;
  }
-@@ -438,6 +448,7 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
+@@ -438,6 +461,7 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
      return false;
    }
    (*session)->TestSendKey(command);
@@ -68643,6 +69109,19 @@ index 0d8dd6f8c..499458abc 100644
    return true;
  }
  
+diff --git a/src/session/session_handler.h b/src/session/session_handler.h
+index b6dd27798..72572929d 100644
+--- a/src/session/session_handler.h
++++ b/src/session/session_handler.h
+@@ -59,7 +59,7 @@ class SessionHandler {
+   explicit SessionHandler(std::unique_ptr<EngineInterface> engine);
+   SessionHandler(const SessionHandler&) = delete;
+   SessionHandler& operator=(const SessionHandler&) = delete;
+-  ~SessionHandler() = default;
++  ~SessionHandler();
+ 
+   // Returns true if SessionHandle is available.
+   bool IsAvailable() const;
 diff --git a/src/session/session_handler_main.cc b/src/session/session_handler_main.cc
 index 4718077e2..d062d4947 100644
 --- a/src/session/session_handler_main.cc
@@ -68823,10 +69302,19 @@ index 1bce7497e..1a370de25 100644
      : public SessionHandlerScenarioTestBase,
        public WithParamInterface<std::tuple<const char*, commands::Request>> {
 diff --git a/src/session/session_handler_test.cc b/src/session/session_handler_test.cc
-index 2113fa3b8..7d0cfb868 100644
+index 2113fa3b8..7b736c8a5 100644
 --- a/src/session/session_handler_test.cc
 +++ b/src/session/session_handler_test.cc
-@@ -50,6 +50,7 @@
+@@ -44,12 +44,16 @@
+ #include "absl/random/random.h"
+ #include "absl/status/statusor.h"
+ #include "absl/strings/string_view.h"
++#include "absl/synchronization/notification.h"
++#include "absl/time/clock.h"
+ #include "absl/time/time.h"
++#include "base/asteria_background_files.h"
+ #include "base/clock.h"
+ #include "base/clock_mock.h"
  #include "config/config_handler.h"
  #include "data_manager/data_manager.h"
  #include "data_manager/testing/mock_data_manager.h"
@@ -68834,7 +69322,16 @@ index 2113fa3b8..7d0cfb868 100644
  #include "engine/engine.h"
  #include "engine/engine_interface.h"
  #include "engine/engine_mock.h"
-@@ -448,6 +449,43 @@ TEST_F(SessionHandlerTest, ClearHistoryTest) {
+@@ -57,6 +61,8 @@
+ #include "protocol/commands.pb.h"
+ #include "protocol/config.pb.h"
+ #include "session/keymap.h"
++#include "session/kotori_recent_conversions.h"
++#include "session/kotori_usage_stats.h"
+ #include "session/session_handler.h"
+ #include "session/session_handler_test_util.h"
+ #include "testing/gmock.h"
+@@ -448,6 +454,105 @@ TEST_F(SessionHandlerTest, ClearHistoryTest) {
    }
  }
  
@@ -68873,6 +69370,68 @@ index 2113fa3b8..7d0cfb868 100644
 +  command.mutable_input()->set_type(commands::Input::CLEAR_USER_HISTORY);
 +  EXPECT_TRUE(handler.EvalCommand(&command));
 +  EXPECT_EQ(notices.CountIgnored("ら抜き"), 0);
++}
++
++// ディスクが返事をしない間も、打つ・変換・確定・アプリを閉じるが、最後まで進む(docs/adr/0124)。
++// 待つ所が残っていると、この試験は終わらない。
++TEST_F(SessionHandlerTest, KeysDoNotWaitForTheDisk) {
++  SessionHandler handler(CreateMockDataEngine());
++  {
++    commands::Command command;
++    command.mutable_input()->set_type(commands::Input::SET_CONFIG);
++    config::Config* config = command.mutable_input()->mutable_config();
++    *config = config::ConfigHandler::GetCopiedConfig();
++    config->set_kotori_recent_conversions(true);
++    EXPECT_TRUE(handler.EvalCommand(&command));
++  }
++  uint64_t id = 0;
++  ASSERT_TRUE(CreateSession(handler, &id));
++  // アプリの側と同じに、変換がまだなら、間を置いて聞き直す。
++  const auto send = [&](const commands::KeyEvent& key) {
++    commands::Command command;
++    command.mutable_input()->set_id(id);
++    command.mutable_input()->set_type(commands::Input::SEND_KEY);
++    *command.mutable_input()->mutable_key() = key;
++    EXPECT_TRUE(handler.EvalCommand(&command));
++    while (key.special_key() == commands::KeyEvent::SPACE &&
++           command.output().has_callback()) {
++      const commands::Output::Callback callback = command.output().callback();
++      absl::SleepFor(absl::Milliseconds(callback.delay_millisec()));
++      command.Clear();
++      command.mutable_input()->set_id(id);
++      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
++      *command.mutable_input()->mutable_command() = callback.session_command();
++      EXPECT_TRUE(handler.EvalCommand(&command));
++    }
++    return command.output();
++  };
++  const auto special = [&](commands::KeyEvent::SpecialKey key) {
++    commands::KeyEvent event;
++    event.set_special_key(key);
++    return send(event);
++  };
++  special(commands::KeyEvent::ON);
++  session::KotoriUsageStats& stats = session::KotoriUsageStats::Get();
++  session::KotoriRecentConversions& recent =
++      session::KotoriRecentConversions::Get();
++  const int64_t before = stats.Total().conversions;
++  const size_t kept = recent.Recent().size();
++
++  absl::Notification disk;
++  AsteriaBackgroundFiles::Get().Run([&disk] { disk.WaitForNotification(); });
++  for (int i = 0; i < 3; ++i) {
++    for (const char c : absl::string_view("aiueo")) {
++      commands::KeyEvent event;
++      event.set_key_code(c);
++      send(event);
++    }
++    special(commands::KeyEvent::SPACE);
++    EXPECT_TRUE(special(commands::KeyEvent::ENTER).has_result());
++  }
++  EXPECT_TRUE(DeleteSession(handler, id));
++  EXPECT_EQ(stats.Total().conversions, before + 3);
++  disk.Notify();
++  EXPECT_EQ(recent.Recent().size(), kept + 3);
 +}
 +
  TEST_F(SessionHandlerTest, ElapsedTimeTest) {
