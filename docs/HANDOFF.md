@@ -10,24 +10,24 @@
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
 - [452 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/452)(折り返した文に候補の窓が重なる)を直した。10 種類の入力欄で確かめた
   ([記録](verification/candidate-below-wrapped-text-20261229.md))。v5.18.2 で出した。**Word ではまだ重なる**と、12/30 に報告者から知らせがあった。Word と Outlook の本文にだけ効く直しを
-  作ったが、Word がないので確かめられない。次の版を出したら、報告者に見てもらう。直ったと返事が来たら閉じる。
+  作ったが、Word がないので確かめられない。v5.21.0 を出したら、報告者に見てもらう。直ったと返事が来たら閉じる。
 - **選んでいる文節の目印を、青い線と薄い青の背景にした**([394 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/394)の後の要望、[ADR 0118](adr/0118-focus-mark.md)、
-  [記録](verification/focus-mark-20261230.md))。Chrome・Edge・WPF は背景を使わないので、線だけになる。次の版で出す。
+  [記録](verification/focus-mark-20261230.md))。Chrome・Edge・WPF は背景を使わないので、線だけになる。v5.21.0 で出す。
 - [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、報告者が 84 文すべてで直ったと確かめたので、12/30 に閉じた。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。要素ごとに要る・要らないを根拠で決め、虹色と動きを絞って入れた。
   利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。
   README の設定画面の絵(`docs/images/readme/`)も、利用者に見せてから新しい画面に替えた。
 - **打たない間に GPU のメモリを空けるスイッチを付けた**([463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)、[ADR 0117](adr/0117-release-idle-gpu.md)、
-  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。次の版で出す。
+  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。v5.21.0 で出す。
   エンジンの側は Rukoto さんの [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470)(12/30 に取り込んだ。AGPL-3.0 以外での配布・利用も、PR の中で承諾をもらっている)。
   463 番は、スイッチの入った版を公開してから、報告者に知らせる。
 - **AI を「高精度(GPU)」と「軽量(CPU)」から選べるようにした**([ADR 0119](adr/0119-ai-model-choice.md)、[記録](verification/ai-model-choice-20261231.md))。「内蔵 GPU で AI を動かす」はなくした。
-  「入力中の予測を出す」も足した。どの PC にも同じ欄を出す(利用者の指示)。次の版で出す。内蔵 GPU だけの PC での速さは測っていない。
+  「入力中の予測を出す」も足した。どの PC にも同じ欄を出す(利用者の指示)。v5.21.0 で出す。内蔵 GPU だけの PC での速さは測っていない。
 - **オン・オフの切り替え・オンにする・オフにする・変換し直すに、好きなキーを割り当てられるようにした**([ADR 0121](adr/0121-assign-keys.md)、[記録](verification/assign-keys-20261231.md))。
-  CapsLock も使える。設定の「入力」の「キー」。キー割り当ての表は書き換えず、`asteria_key_bindings` を上に重ねる。次の版で出す。
-- **MultiType の設定を「変換」へ移し、「打ち始め」を足した**([ADR 0120](adr/0120-multitype-starts-in-letters.md)、[記録](verification/multitype-letters-first-20261231.md))。はじめは「ローマ字」。次の版で出す。
+  CapsLock も使える。設定の「入力」の「キー」。キー割り当ての表は書き換えず、`asteria_key_bindings` を上に重ねる。v5.21.0 で出す。
+- **MultiType の設定を「変換」へ移し、「打ち始め」を足した**([ADR 0120](adr/0120-multitype-starts-in-letters.md)、[記録](verification/multitype-letters-first-20261231.md))。はじめは「ローマ字」。v5.21.0 で出す。
 - **同じ読みの名詞が続く文(貴社の記者が汽車で帰社した)を、違う言葉で変換するようにした**([記録](verification/same-reading-run-20261231.md)、`crates/asteria-engine/src/same_run.rs`)。
-  2 つだけの並び(貴社の記者が)は直さない。次の版で出す。
+  2 つだけの並び(貴社の記者が)は直さない。v5.21.0 で出す。
 - [カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する)。進め方と見せ方は利用者と決めた(1 文ずつ順に開き、終わりに小さな札を出す)。
   MultiType を先に出すことになったので、v5.20.0 より後で出す。
 - **小文字で打ったふつうの英単語が、全部大文字になることがある**(v5.18.2 からある。「konomenuha」が「このMENUは」、「bag」が「BAG」、「nice」が「NICE」)。`mixed.rs` の
@@ -51,6 +51,12 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
   「応援する」は `https://stemstudio.dev/asteria/support?from=app` だけを開く(`src/gui/tool/kotori_support_window.cc`・`kotori_support_reminder.cc`)。
 - **打ち間違いの補正を切る設定をなくし、いつも補正する**(利用者の判断、[ADR 0114](adr/0114-always-fix-typos.md))。前の版でオフにして保存した設定も読まない。
   README の設定画面の絵は、なくしたスイッチのない v5.18.2 の画面に替えた(絵の元と作り方は `docs/images/readme/`)。
+
+**v5.21.0(2026-12-31)**: 確かめた結果は [release-v5210](verification/release-v5210-20261231.md)。
+- 好きなキーの割り当て(REQ-11-8、[ADR 0121](adr/0121-assign-keys.md))、AI モデルの選択([ADR 0119](adr/0119-ai-model-choice.md))、入力中の予測のスイッチ、
+  MultiType の打ち始め(REQ-9-14、[ADR 0120](adr/0120-multitype-starts-in-letters.md))、同じ読みの名詞が続く文の直し、文節の目印([ADR 0118](adr/0118-focus-mark.md))、
+  Word と Outlook の候補の窓の直し(#452)、打たない間に GPU のメモリを空けるスイッチ([ADR 0117](adr/0117-release-idle-gpu.md))。
+- お知らせの試験が「更新を確認」を押す場所は、専用 GPU のある PC に合わせた(「一般」に「メモリ」の欄が増えたため)。
 
 **v5.20.0(2026-12-30)**: 確かめた結果は [release-v5200](verification/release-v5200-20261230.md)。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。変えたのは `src/gui/config_dialog/` の
