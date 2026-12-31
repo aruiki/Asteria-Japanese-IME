@@ -400,11 +400,13 @@ class Web(App):
         exe = next((p for p in self.paths if Path(p).is_file()), None)
         need(exe, "このブラウザーが入っていない")
         self.state = {"seq": 0, "value": "", "log": []}
+        self.asked = 0
         app = self
         page = PAGE.replace("MARKER", self.marker).replace("FIELD", self.field).encode()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                app.asked += 1
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -423,6 +425,18 @@ class Web(App):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.proc = subprocess.Popen([exe, *self.options(tempfile.mkdtemp()), f"http://127.0.0.1:{self.server.server_port}/"])
+
+    def start(self):
+        try:
+            super().start()
+        except Failed as e:
+            if self.hwnd:
+                raise
+            # GitHub の Windows では、Edge がページを開かないまま止まることが、まれにある(入力の前)。1 回だけ開き直す。
+            print(f"    {self.name}: {e}。ページを取りに来た回数 {self.asked}。開き直す", flush=True)
+            shot(self.out / f"{self.name}-start-0.png")
+            self.close()
+            super().start()
 
     def text(self):
         return self.state["value"]
