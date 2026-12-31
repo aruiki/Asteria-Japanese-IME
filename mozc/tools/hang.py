@@ -31,7 +31,8 @@ def dump(pid, path):
 
 
 a = m.APPS[name](desk, out, name, 0)
-a.other = m.APPS["edit" if name == "notepad" else "notepad"](desk, out, "other", 380)
+kind = "edit" if name == "notepad" else "notepad"
+a.other = m.APPS[kind](desk, out, kind, 380)
 a.other.start()
 m.ime_ready(a.other)
 a.start()
@@ -72,7 +73,7 @@ while time.monotonic() < end:
             step = f"{keys[:8]} type"
             a.d.type(keys)
             step = f"{keys[:8]} space"
-            a.d.press("space", gap=2.5)
+            a.d.press("space", gap=(2.5, 12, 6)[loops % 3])
             if spaces == 2:
                 step = f"{keys[:8]} space2"
                 a.d.press("space", gap=1)
