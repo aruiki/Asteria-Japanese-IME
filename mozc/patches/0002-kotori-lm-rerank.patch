@@ -71063,7 +71063,7 @@ index e8579c9c4..3444af4e6 100644
  }  // namespace tsf
  }  // namespace win32
 diff --git a/src/win32/tip/tip_keyevent_handler.cc b/src/win32/tip/tip_keyevent_handler.cc
-index 618c232e9..4502f0959 100644
+index 618c232e9..2660a07fe 100644
 --- a/src/win32/tip/tip_keyevent_handler.cc
 +++ b/src/win32/tip/tip_keyevent_handler.cc
 @@ -48,6 +48,7 @@
@@ -71292,7 +71292,7 @@ index 618c232e9..4502f0959 100644
  
    return S_OK;
  }
-@@ -468,11 +572,44 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
+@@ -468,29 +572,90 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
  constexpr bool kKeyDown = true;
  constexpr bool kKeyUp = false;
  
@@ -71305,9 +71305,22 @@ index 618c232e9..4502f0959 100644
 +         static_cast<ULONG_PTR>(::GetMessageExtraInfo()) == kAsteriaCapsMark;
 +}
 +
-+// 押し続けている間に、繰り返し届いたキーか。
-+bool AsteriaIsHeldCaps(WPARAM wparam, LPARAM lparam) {
-+  return wparam == VK_CAPITAL && (HIWORD(lparam) & KF_REPEAT) != 0;
++// 押し続けていると見る期限。キーの繰り返しは、長くても 1 秒で始まる。
++constexpr ULONGLONG kAsteriaCapsHeldMs = 1100;
++thread_local ULONGLONG asteria_caps_held_until = 0;
++
++// 押し続けている間に、繰り返し届いたキーか。WPF は繰り返しの印(KF_REPEAT)を渡さないので、離すまでの間かどうかでも見る。
++bool AsteriaIsHeldCaps(LPARAM lparam) {
++  const ULONGLONG now = ::GetTickCount64();
++  if ((HIWORD(lparam) & KF_REPEAT) == 0 && now >= asteria_caps_held_until) return false;
++  asteria_caps_held_until = now + kAsteriaCapsHeldMs;
++  return true;
++}
++
++// 利用者が CapsLock を離した。IME の使わないキーの OnKeyUp を呼ばないアプリが多いので、OnTestKeyUp でも見る。メモ帳では、下で送る
++// キーもここに来ることがあるが、メモ帳は繰り返しの印を渡すので困らない。
++void AsteriaCapsReleased(WPARAM wparam) {
++  if (wparam == VK_CAPITAL && !AsteriaIsOwnCaps(wparam)) asteria_caps_held_until = 0;
 +}
 +
 +void AsteriaRestoreCaps() {
@@ -71322,6 +71335,7 @@ index 618c232e9..4502f0959 100644
 +  inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
 +  // まだ押しているなら、押したままの形で終える。離した形にすると、続きのキーが新しく押したものとして届き、固定もまた変わる。
 +  const bool held = (::GetAsyncKeyState(VK_CAPITAL) & 0x8000) != 0;
++  asteria_caps_held_until = held ? ::GetTickCount64() + kAsteriaCapsHeldMs : 0;
 +  ::SendInput(held ? 2 : 3, inputs, sizeof(INPUT));
 +}
 +
@@ -71337,7 +71351,13 @@ index 618c232e9..4502f0959 100644
    return OnTestKey(text_service, context, kKeyDown, wparam, lparam, eaten);
  }
  
-@@ -485,7 +622,19 @@ HRESULT TipKeyeventHandler::OnTestKeyUp(TipTextService* text_service,
+ HRESULT TipKeyeventHandler::OnTestKeyUp(TipTextService* text_service,
+                                         ITfContext* context, WPARAM wparam,
+                                         LPARAM lparam, BOOL* eaten) {
++  AsteriaCapsReleased(wparam);
+   return OnTestKey(text_service, context, kKeyUp, wparam, lparam, eaten);
+ }
+ 
  HRESULT TipKeyeventHandler::OnKeyDown(TipTextService* text_service,
                                        ITfContext* context, WPARAM wparam,
                                        LPARAM lparam, BOOL* eaten) {
@@ -71349,7 +71369,7 @@ index 618c232e9..4502f0959 100644
 +    *eaten = FALSE;
 +    return S_OK;
 +  }
-+  if (AsteriaIsHeldCaps(wparam, lparam)) {
++  if (AsteriaIsHeldCaps(lparam)) {
 +    return OnTestKey(text_service, context, kKeyDown, wparam, lparam, eaten);  // 切り替えずに、IME が使うキーかだけを答える。
 +  }
 +  const HRESULT result = OnKey(text_service, context, kKeyDown, wparam, lparam, eaten);
@@ -71358,6 +71378,12 @@ index 618c232e9..4502f0959 100644
  }
  
  HRESULT TipKeyeventHandler::OnKeyUp(TipTextService* text_service,
+                                     ITfContext* context, WPARAM wparam,
+                                     LPARAM lparam, BOOL* eaten) {
++  AsteriaCapsReleased(wparam);
+   return OnKey(text_service, context, kKeyUp, wparam, lparam, eaten);
+ }
+ 
 diff --git a/src/win32/tip/tip_lang_bar.cc b/src/win32/tip/tip_lang_bar.cc
 index 7abe4099d..b94461c61 100644
 --- a/src/win32/tip/tip_lang_bar.cc
