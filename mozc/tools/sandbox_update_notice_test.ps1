@@ -206,7 +206,7 @@ Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force  # 前に
 Start-Process "$dir\mozc_tool.exe" -ArgumentList '--mode=config_dialog'
 Start-Sleep 12
 ClickWindow 117 238; Start-Sleep 1  # 「一般」のページ
-ClickWindow 802 569; Start-Sleep 5  # 「更新を確認」
+ClickWindow 802 675; Start-Sleep 5  # 「更新を確認」(専用 GPU のある PC での場所。ないと「メモリ」の欄が出ず、106 上になる)
 Shot 'settings'
 [Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 300
 [Windows.Forms.SendKeys]::SendWait('{ENTER}')  # 「ダウンロード」(はじめは「キャンセル」が選ばれている)
