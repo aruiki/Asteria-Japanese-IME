@@ -1015,9 +1015,13 @@ def tab_escape(a):
 
 
 def window_while_waiting(a):
-    """手を止めると候補の窓が出て、出たまま残り(#481)、Space で変換できる"""
-    a.d.type("asuhaamegahurisoudesu")
+    """手を止めると候補の窓が出て、続きを打つと消え(#481)、また止めると出たまま残り、Space で変換できる"""
+    a.d.type("asuhaamega")
     need(wait(a.d.candidates, 5), "手を止めても候補の窓が出ない")
+    a.d.type("hu")
+    need(wait(lambda: not a.d.candidates(), 2, 0.01), "続きを打っても候補の窓が残っている")
+    a.d.type("risoudesu")
+    need(wait(a.d.candidates, 5), "また手を止めても候補の窓が出ない")
     for i in range(3):  # 見え方は画像で見る。答えが出る前・途中・出た後。
         shot(a.out / f"{a.name}-waiting-{i}.png")
         time.sleep(0.2 if i == 0 else 4.0)
@@ -1028,6 +1032,37 @@ def window_while_waiting(a):
     a.flush()
     t = a.settled()
     need("雨が降りそう" in t and t.count("雨") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
+
+
+def server_cpus(mask):
+    """変換サーバーに使わせる CPU を絞る(0 なら全部に戻す)。"""
+    mask = mask or (1 << os.cpu_count()) - 1
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"Get-Process mozc_server | ForEach-Object {{ $_.ProcessorAffinity = {mask} }}"],
+                       capture_output=True, text=True)
+    need(r.returncode == 0 and not r.stderr.strip(), f"CPU を絞れない: {r.stderr.strip()[:200]}")
+
+
+def slow_pc(a):
+    """遅い PC(変換サーバーの CPU を 1 つに絞る)でも、Space の答えを待つ間は「思考中...」が出て、答えが出ると消える"""
+    server_cpus(1)
+    try:
+        a.d.type("ashitanokaiginosiryouwogogosanjimadeniokuttekudasai", gap=0.03)
+        a.d.press("space", gap=0)
+        t0 = time.monotonic()
+        need(wait(a.d.candidates, 6, 0.02), "待っている間に「思考中...」の窓が出ない")
+        shown = time.monotonic()
+        time.sleep(0.15)
+        shot(a.out / f"{a.name}-slow-space.png")  # 見え方は画像で見る。
+        need(wait(lambda: not a.d.candidates(), 15, 0.02), "答えが出ても「思考中...」の窓が残っている")
+        print(f"    窓が出るまで {shown - t0:.2f} 秒、消えるまで {time.monotonic() - t0:.2f} 秒", flush=True)
+        a.d.press("enter", gap=0.5)
+    finally:
+        server_cpus(0)
+    a.flush()
+    t = a.settled()
+    need("会議" in t and "資料" in t and t.count("会議") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
     return t
 
 
@@ -1614,7 +1649,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
          window_below_lines,
-         katakana_key, tab_prediction, tab_escape, window_while_waiting, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
+         katakana_key, tab_prediction, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
