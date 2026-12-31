@@ -13,6 +13,7 @@ import ctypes
 import ctypes.wintypes as w
 import http.server
 import json
+import msvcrt
 import os
 import shutil
 import subprocess
@@ -1691,6 +1692,31 @@ def asteria_pids():
     return {r[0]: r[1] for r in tasklist() if r[0].lower() in ("mozc_server.exe", "mozc_renderer.exe")}
 
 
+def crashes():
+    """Asteria のプログラムが落ちた記録(Windows のイベントログ)。落ちた時刻、プログラム、部品、場所、種類。"""
+    script = ("Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'; Id=1000} -ErrorAction SilentlyContinue |"
+              " Sort-Object TimeCreated | ForEach-Object { $p = $_.Properties.Value;"
+              " '{0:HH:mm:ss} {1} {2} +0x{3} 0x{4}' -f $_.TimeCreated, $p[0], $p[3], $p[7], $p[6] }")
+    return [x for x in run(["powershell", "-NoProfile", "-Command", script], ok=(0, 1)).splitlines() if "mozc_" in x]
+
+
+def dump_if_stuck(a, path):
+    """アプリの窓が 1 秒返事をしなければ、アプリと変換サーバーの今の中身を書き出す(どこで待っているかを、後で調べるため)。"""
+    answer = ctypes.c_size_t()
+    if a.d.u.SendMessageTimeoutW(w.HWND(a.hwnd), 0, 0, 0, 0x2, 1000, ctypes.byref(answer)):  # WM_NULL、SMTO_ABORTIFHUNG
+        return False
+    k, h = ctypes.WinDLL("kernel32"), ctypes.WinDLL("dbghelp")
+    k.OpenProcess.restype = ctypes.c_void_p
+    pids = {"app": a.d.pid(a.hwnd), "server": asteria_pids().get("mozc_server.exe", 0)}
+    for name, pid in pids.items():
+        process = k.OpenProcess(0x1F0FFF, False, int(pid))
+        if process:
+            with open(f"{path}-{name}.dmp", "wb") as f:
+                h.MiniDumpWriteDump(ctypes.c_void_p(process), int(pid), ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), 0, None, None, None)
+            k.CloseHandle(ctypes.c_void_p(process))
+    return True
+
+
 def ime_ready(a, keys="kana", want="かな"):
     """日本語入力をオンにし、サーバーが立ち上がって、打った言葉がかなで入るまで待つ。"""
     seen = None
@@ -1737,6 +1763,8 @@ def run_case(a, case, folder):
             shot(folder / f"{a.name}-{case.__name__}-{attempt}.png")
             shown = error_dialogs(a.d)
             error = str(e) if not shown or "エラーの窓" in str(e) else f"{e}(エラーの窓: {shown[0][1]})"
+            if dump_if_stuck(a, folder / "dumps" / f"{a.name}-{case.__name__}-{attempt}"):
+                error += "(窓が固まっている)"
             row["attempts"].append({"ok": False, "error": error, "log": getattr(a, "state", {}).get("log")})
         row["attempts"][-1]["seconds"] = round(time.monotonic() - started, 1)
         if attempt == 0 and row["attempts"][0]["ok"]:
@@ -1776,6 +1804,9 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
             print(f"  {name:14}{row['case']:20}{row['result']:6}{errors[0] if errors else ''}", flush=True)
         after = asteria_pids()
         result["restarted"] = sorted(k for k in before if after.get(k) != before[k])
+        if result["restarted"]:
+            result["crashes"] = crashes()
+            print(f"  {name}: 途中で入れ替わった {result['restarted']} {result['crashes']}", flush=True)
         for case in [c for c in cases if c in LAST]:
             result["cases"].append(run_case(a, case, out))
             print(f"  {name:14}{case.__name__:20}{result['cases'][-1]['result']}", flush=True)
@@ -1979,7 +2010,7 @@ def report(results):
         if r.get("error"):
             lines.append(f"- {r['app']}: 続けられない — {r['error']}")
         if r.get("restarted"):
-            lines.append(f"- {r['app']}: 途中で入れ替わったプロセス {r['restarted']}(落ちた?)")
+            lines.append(f"- {r['app']}: 途中で入れ替わったプロセス {r['restarted']}(落ちた記録: {'、'.join(r['crashes']) or 'なし'})")
         if r.get("tip_loaded") is False:
             lines.append(f"- {r['app']}: Asteria の部品が読み込まれていない")
         lines += [f"- {r['app']} {c['case']}: {t['error']}" for c in r["cases"] for t in c["attempts"] if not t["ok"]]
@@ -1999,6 +2030,14 @@ def prepare(msi, out):
     console = [x if x != "/target:winexe" else "/target:exe" for x in csc]
     run([*console, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'ConsoleHost.exe'}", str(bench / "AppHosts.cs")])
     run([*csc, f"/out:{out / 'ExcelLikeProbe.exe'}", str(bench / "ExcelLikeProbe.cs")])
+    # 変換サーバーが落ちたら、どこで落ちたかを調べられるように、Windows に中身を書き出させる。CPU によって使う部品が違うので、名前も残す。
+    dumps = out / "dumps"
+    dumps.mkdir(exist_ok=True)
+    run(["icacls", str(dumps), "/grant", "*S-1-1-0:(OI)(CI)F", "/setintegritylevel", "(OI)(CI)low"])
+    key = r"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\mozc_server.exe"
+    for value in (("DumpFolder", "REG_EXPAND_SZ", str(dumps)), ("DumpType", "REG_DWORD", "1"), ("DumpCount", "REG_DWORD", "3")):
+        run(["reg", "add", key, "/v", value[0], "/t", value[1], "/d", value[2], "/f"])
+    print("CPU:", os.environ.get("PROCESSOR_IDENTIFIER"), run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"]).strip(), flush=True)
     for one in msi:
         print(f"導入: {one}", flush=True)
         run(["msiexec", "/i", str(one), "/qn", "/norestart", "/L*v", str(out / f"install-{one.stem}.log")], ok=(0, 3010),
