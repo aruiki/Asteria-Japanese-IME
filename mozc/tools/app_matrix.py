@@ -1015,9 +1015,9 @@ def tab_escape(a):
 
 
 def window_while_waiting(a):
-    """打った直後から候補の窓が出て(答えが決まるまでは「思考中...」、#481)、そのまま Space で変換できる"""
+    """手を止めると候補の窓が出て、出たまま残り(#481)、Space で変換できる"""
     a.d.type("asuhaamegahurisoudesu")
-    need(wait(a.d.candidates, 5), "打った直後に候補の窓が出ない")
+    need(wait(a.d.candidates, 5), "手を止めても候補の窓が出ない")
     for i in range(3):  # 見え方は画像で見る。答えが出る前・途中・出た後。
         shot(a.out / f"{a.name}-waiting-{i}.png")
         time.sleep(0.2 if i == 0 else 4.0)
