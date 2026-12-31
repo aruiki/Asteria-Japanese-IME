@@ -1,38 +1,39 @@
-# 現在の引き継ぎ(2026-12-30、公開版は v5.20.0)
+# 現在の引き継ぎ(2026-12-31、公開版は v5.21.0)
 
 **次にやること**:
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
-- **v5.20.0 の知らせを全員に広げる。** 12/30 14:04 に公開し([記録](verification/release-v5200-20261230.md))、15:34 から 10 台に 1 台へ知らせている(v5.19.0 の知らせと置き換えた)。
-  12/31 の夕方まで不具合の報告がなければ、広げてよいかを利用者に聞く。`python -X utf8 mozc/tools/sign_update.py make v5.20.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
+- **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
+  始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
   作って `publish` する。不具合の報告があれば `sign_update.py stop`。
   **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。
 - [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)は、12/30 に閉じた
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
 - [452 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/452)(折り返した文に候補の窓が重なる)を直した。10 種類の入力欄で確かめた
   ([記録](verification/candidate-below-wrapped-text-20261229.md))。v5.18.2 で出した。**Word ではまだ重なる**と、12/30 に報告者から知らせがあった。Word と Outlook の本文にだけ効く直しを
-  作ったが、Word がないので確かめられない。v5.21.0 を出したら、報告者に見てもらう。直ったと返事が来たら閉じる。
+  作ったが、Word がないので確かめられない。v5.21.0 で出したので、報告者に見てもらう。直ったと返事が来たら閉じる。
 - **選んでいる文節の目印を、青い線と薄い青の背景にした**([394 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/394)の後の要望、[ADR 0118](adr/0118-focus-mark.md)、
-  [記録](verification/focus-mark-20261230.md))。Chrome・Edge・WPF は背景を使わないので、線だけになる。v5.21.0 で出す。
+  [記録](verification/focus-mark-20261230.md))。Chrome・Edge・WPF は背景を使わないので、線だけになる。v5.21.0 で出した。
 - [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、報告者が 84 文すべてで直ったと確かめたので、12/30 に閉じた。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。要素ごとに要る・要らないを根拠で決め、虹色と動きを絞って入れた。
   利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。
   README の設定画面の絵(`docs/images/readme/`)も、利用者に見せてから新しい画面に替えた。
 - **打たない間に GPU のメモリを空けるスイッチを付けた**([463 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/463)、[ADR 0117](adr/0117-release-idle-gpu.md)、
-  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。v5.21.0 で出す。
+  [記録](verification/release-idle-gpu-20261230.md))。設定の「変換」の「AI」の下。初めはオフで、専用 GPU のある PC にだけ出る。見た目は利用者が 12/30 に見て決めた。アプリの表も試した(VS Code の 3 項目が 1 度だけ外れたが、打ち直しでは再現しない)。v5.21.0 で出した。
   エンジンの側は Rukoto さんの [PR 470](https://github.com/aruiki/Asteria-Japanese-IME/pull/470)(12/30 に取り込んだ。AGPL-3.0 以外での配布・利用も、PR の中で承諾をもらっている)。
   463 番は、スイッチの入った版を公開してから、報告者に知らせる。
 - **AI を「高精度(GPU)」と「軽量(CPU)」から選べるようにした**([ADR 0119](adr/0119-ai-model-choice.md)、[記録](verification/ai-model-choice-20261231.md))。「内蔵 GPU で AI を動かす」はなくした。
-  「入力中の予測を出す」も足した。どの PC にも同じ欄を出す(利用者の指示)。v5.21.0 で出す。内蔵 GPU だけの PC での速さは測っていない。
+  「入力中の予測を出す」も足した。どの PC にも同じ欄を出す(利用者の指示)。v5.21.0 で出した。内蔵 GPU だけの PC での速さは測っていない。
 - **オン・オフの切り替え・オンにする・オフにする・変換し直すに、好きなキーを割り当てられるようにした**([ADR 0121](adr/0121-assign-keys.md)、[記録](verification/assign-keys-20261231.md))。
-  CapsLock も使える。設定の「入力」の「キー」。キー割り当ての表は書き換えず、`asteria_key_bindings` を上に重ねる。v5.21.0 で出す。
-- **MultiType の設定を「変換」へ移し、「打ち始め」を足した**([ADR 0120](adr/0120-multitype-starts-in-letters.md)、[記録](verification/multitype-letters-first-20261231.md))。はじめは「ローマ字」。v5.21.0 で出す。
+  CapsLock も使える。設定の「入力」の「キー」。キー割り当ての表は書き換えず、`asteria_key_bindings` を上に重ねる。v5.21.0 で出した。
+- **MultiType の設定を「変換」へ移し、「打ち始め」を足した**([ADR 0120](adr/0120-multitype-starts-in-letters.md)、[記録](verification/multitype-letters-first-20261231.md))。はじめは「ローマ字」。v5.21.0 で出した。
 - **同じ読みの名詞が続く文(貴社の記者が汽車で帰社した)を、違う言葉で変換するようにした**([記録](verification/same-reading-run-20261231.md)、`crates/asteria-engine/src/same_run.rs`)。
-  2 つだけの並び(貴社の記者が)は直さない。v5.21.0 で出す。
+  2 つだけの並び(貴社の記者が)は直さない。v5.21.0 で出した。
 - [カード 105](tasks/105-proofreading.md)(書き終えた文を選んで校正する)。進め方と見せ方は利用者と決めた(1 文ずつ順に開き、終わりに小さな札を出す)。
   MultiType を先に出すことになったので、v5.20.0 より後で出す。
 - **小文字で打ったふつうの英単語が、全部大文字になることがある**(v5.18.2 からある。「konomenuha」が「このMENUは」、「bag」が「BAG」、「nice」が「NICE」)。`mixed.rs` の
   `EnglishWords::get` が、`english.dat` でいちばん多い表記をそのまま使うため(「File」だけは「file」に戻している)。直したら、変換の前後比較が要る。
 - モデルを消してしまった PC で、ホームの「AI が動いていません」に、読み込めないファイルの名前が出ない(「( を読み込めません)」)。始めて 30 秒は「いつでも使えます」とも出る。v5.20.0 からある。変換は AI なしで続く。
+- **コマンドの窓で、間を空けずに打つと、最後の Enter が届かないことがある**(200 回に 1 回ほど。v5.20.0 でも起きる。[記録](verification/release-v5210-20261231.md))。原因はまだ調べていない。
 - 待つ間に押したキーの途中の直し(下の「まだ直していないこと」)。
 - 公開と main のビルドが、辞書の元のファイルを配る GitHub の混雑(503)で、始めてすぐ失敗することがあった(12/25〜26 に 4 回)。間を空けてやり直すようにした
   ([PR 433](https://github.com/aruiki/Asteria-Japanese-IME/pull/433)、`mozc/tools/retry_open.py`)。それでも落ちたら、実行をやり直せば通る。
