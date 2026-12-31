@@ -22646,7 +22646,7 @@ index 5d8232f36..d9b8935b0 100644
      emoji_src = "//data/emoji:emoji_data.tsv",
      emoticon_categorized_src = (
 diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
-index 40a10582d..a1806fdd7 100644
+index 40a10582d..5d89dd115 100644
 --- a/src/engine/BUILD.bazel
 +++ b/src/engine/BUILD.bazel
 @@ -204,6 +204,7 @@ mozc_cc_library(
@@ -22657,7 +22657,7 @@ index 40a10582d..a1806fdd7 100644
          ":data_loader",
          ":engine_converter",
          ":engine_converter_interface",
-@@ -407,15 +408,127 @@ mozc_cc_library(
+@@ -407,15 +408,128 @@ mozc_cc_library(
      ],
  )
  
@@ -22782,10 +22782,11 @@ index 40a10582d..a1806fdd7 100644
          ":engine_output",
 +        "//base/strings:japanese",
 +        "//base/strings:unicode",
++        "//base:kotori_live",
          "//base:text_normalizer",
          "//base:util",
          "//base:vlog",
-@@ -428,7 +541,10 @@ mozc_cc_library(
+@@ -428,7 +542,10 @@ mozc_cc_library(
          "//protocol:commands_cc_proto",
          "//protocol:config_cc_proto",
          "//request:conversion_request",
@@ -22796,7 +22797,7 @@ index 40a10582d..a1806fdd7 100644
          "@com_google_absl//absl/log",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
-@@ -444,9 +560,12 @@ mozc_cc_test(
+@@ -444,9 +561,13 @@ mozc_cc_test(
      tags = ["noandroid"],  # TODO(b/73698251): disabled due to errors
      visibility = ["//converter:__subpackages__"],
      deps = [
@@ -22806,10 +22807,11 @@ index 40a10582d..a1806fdd7 100644
          ":engine_converter",
          ":engine_converter_interface",
 +        "//base:clock_mock",
++        "//base:kotori_live",
          "//base:util",
          "//composer",
          "//composer:table",
-@@ -467,6 +586,7 @@ mozc_cc_test(
+@@ -467,6 +588,7 @@ mozc_cc_test(
          "//transliteration",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
@@ -24708,10 +24710,10 @@ index 70719c951..984125680 100644
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..1b6490ba2 100644
+index fd03a6c0c..e81d13b7b 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
-@@ -42,10 +42,15 @@
+@@ -42,10 +42,16 @@
  #include <utility>
  #include <vector>
  
@@ -24722,12 +24724,13 @@ index fd03a6c0c..1b6490ba2 100644
 +#include "absl/strings/match.h"
  #include "absl/strings/str_cat.h"
  #include "absl/strings/string_view.h"
++#include "base/kotori_live.h"
 +#include "base/strings/japanese.h"
 +#include "base/strings/unicode.h"
  #include "base/text_normalizer.h"
  #include "base/util.h"
  #include "base/vlog.h"
-@@ -55,6 +60,9 @@
+@@ -55,6 +61,9 @@
  #include "converter/candidate.h"
  #include "converter/converter_interface.h"
  #include "converter/segments.h"
@@ -24737,7 +24740,7 @@ index fd03a6c0c..1b6490ba2 100644
  #include "engine/candidate_list.h"
  #include "engine/engine_converter_interface.h"
  #include "engine/engine_output.h"
-@@ -62,6 +70,8 @@
+@@ -62,6 +71,8 @@
  #include "protocol/commands.pb.h"
  #include "protocol/config.pb.h"
  #include "request/conversion_request.h"
@@ -24746,7 +24749,7 @@ index fd03a6c0c..1b6490ba2 100644
  #include "transliteration/transliteration.h"
  
  namespace mozc {
-@@ -100,6 +110,28 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
+@@ -100,6 +111,28 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
    // If committed_text is a bracket pair, set the cursor in the middle.
    return Util::IsBracketPairText(committed_text) ? -1 : 0;
  }
@@ -24775,7 +24778,7 @@ index fd03a6c0c..1b6490ba2 100644
  }  // namespace
  
  EngineConverter::EngineConverter(
-@@ -130,6 +162,42 @@ EngineConverter::EngineConverter(
+@@ -130,6 +163,43 @@ EngineConverter::EngineConverter(
    conversion_preferences_.request_suggestion = true;
    candidate_list_.set_page_size(request_->candidate_page_size());
    SetConfig(std::move(config));
@@ -24787,6 +24790,7 @@ index fd03a6c0c..1b6490ba2 100644
 +void EngineConverter::KotoriInvalidateInput() {
 +  kotori_prepared_conversion_.reset();
 +  kotori_awaiting_ai_ = false;
++  asteria_thinking_ = false;
 +  kotori_input_generation_->fetch_add(1);
 +  kotori_last_input_.clear();
 +  kotori_last_cursor_ = std::numeric_limits<size_t>::max();
@@ -24818,7 +24822,7 @@ index fd03a6c0c..1b6490ba2 100644
  }
  
  bool EngineConverter::CheckState(
-@@ -145,9 +213,33 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
+@@ -145,9 +215,33 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
    return conversion_preferences_;
  }
  
@@ -24852,7 +24856,7 @@ index fd03a6c0c..1b6490ba2 100644
    DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
  
    DCHECK(request_);
-@@ -157,6 +249,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -157,6 +251,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    SetRequestType(ConversionRequest::CONVERSION, options);
    const ConversionRequest conversion_request =
        ConversionRequestBuilder()
@@ -24860,7 +24864,7 @@ index fd03a6c0c..1b6490ba2 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -164,14 +257,44 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -164,14 +259,44 @@ bool EngineConverter::Convert(const composer::Composer& composer,
            .SetOptions(std::move(options))
            .Build();
  
@@ -24906,7 +24910,7 @@ index fd03a6c0c..1b6490ba2 100644
    // If TalkBack is enabled, the candidate list should be always visible to
    // propagate the candidate words to TalkBack. Otherwise, the candidate list
    // is not visible on the first conversion.
-@@ -181,10 +304,101 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -181,10 +306,101 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
  
@@ -25008,16 +25012,16 @@ index fd03a6c0c..1b6490ba2 100644
    Segments reverse_segments;
    // TODO(team): Replace with StartReverseConversionForRequest()
    // once it is implemented.
-@@ -201,10 +415,115 @@ bool EngineConverter::GetReadingText(absl::string_view source_text,
+@@ -201,10 +417,115 @@ bool EngineConverter::GetReadingText(absl::string_view source_text,
        return false;
      }
      reading->append(segment.candidate(0).value);
 +    asteria_source_pieces_.emplace_back(segment.key(),
 +                                        segment.candidate(0).value);
-+  }
-+  return true;
-+}
-+
+   }
+   return true;
+ }
+ 
 +namespace {
 +// 選び直しで、変換の答えを先に出すか。ひらがなだけの文字は漢字にしたくて、計算式(「1+2=」)は答えが欲しくて押す。
 +// ほかの字は、書いてあるとおりで正しいことが多いので、押しただけでは変えない。
@@ -25052,14 +25056,14 @@ index fd03a6c0c..1b6490ba2 100644
 +      AsteriaOfferCorrections();
 +      segment_index_ = asteria_notice_.corrections().front().segment;
 +    }
-   }
++  }
 +  UpdateCandidateList();
 +  InitializeSelectedCandidateIndices();
 +  // 変換の答えと違う言葉から始める。もう一度押せば、そこが変わる。
 +  AsteriaStartFromDoubtful();
-   return true;
- }
- 
++  return true;
++}
++
 +void EngineConverter::AsteriaPutSourceTextFirst(absl::string_view source) {
 +  // 読みの何文字目が、書いてある字の何バイト目か。読みは語ごとにしか分からない。
 +  absl::btree_map<size_t, size_t> bytes_at = {{0, 0}};
@@ -25124,7 +25128,7 @@ index fd03a6c0c..1b6490ba2 100644
  namespace {
  Attributes GetT13nAttributes(const transliteration::TransliterationType type) {
    Attributes attributes = NO_ATTRIBUTES;
-@@ -367,6 +686,7 @@ bool EngineConverter::ConvertToTransliteration(
+@@ -367,6 +688,7 @@ bool EngineConverter::ConvertToTransliteration(
      candidate_list_.MoveToAttributes(query_attr);
    } else {
      DCHECK(CheckState(CONVERSION));
@@ -25132,7 +25136,7 @@ index fd03a6c0c..1b6490ba2 100644
      Attributes current_attr =
          candidate_list_.GetDeepestFocusedCandidate().attributes();
      const Attributes common_attr = current_attr & query_attr;
-@@ -465,6 +785,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+@@ -465,6 +787,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
  
      attributes = (FULL_WIDTH | KATAKANA);
    } else {
@@ -25140,7 +25144,7 @@ index fd03a6c0c..1b6490ba2 100644
      const Attributes current_attributes =
          candidate_list_.GetDeepestFocusedCandidate().attributes();
      // "漢字" -> "かんじ" -> "カンジ" -> "ｶﾝｼﾞ" -> "かんじ" -> ...
-@@ -490,11 +811,13 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+@@ -490,11 +813,13 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
  bool EngineConverter::Suggest(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -25154,7 +25158,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    // If we are on a password field, suppress suggestion.
    if (!preferences.request_suggestion ||
-@@ -502,6 +825,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -502,6 +827,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
      return false;
    }
  
@@ -25175,7 +25179,7 @@ index fd03a6c0c..1b6490ba2 100644
    // Initialize the conversion request and segments for suggestion.
    ConversionRequest::Options options;
    options.enable_user_history_for_conversion = preferences.use_history;
-@@ -541,10 +878,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -541,10 +880,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    DCHECK(config_);
    const ConversionRequest conversion_request =
        ConversionRequestBuilder()
@@ -25188,9 +25192,11 @@ index fd03a6c0c..1b6490ba2 100644
            .SetOptions(std::move(options))
            .Build();
  
-@@ -599,11 +937,164 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -598,12 +938,187 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+   // TODO(komatsu): the next line can be deleted.
    segment_index_ = 0;
    state_ = SUGGESTION;
++  asteria_thinking_ = false;
    UpdateCandidateList();
 -  candidate_list_visible_ = true;
 +  const auto& first = segments_.conversion_segment(0);
@@ -25201,14 +25207,23 @@ index fd03a6c0c..1b6490ba2 100644
 +      composer.GetInputFieldType() != commands::Context::PASSWORD &&
 +      segments_.kotori_ai_status() == Segments::KotoriAiStatus::kPending &&
 +      !evaluated;
++  // Asteria: GPU のない PC では、打ち終わってから少し後の取り直しで、初めて AI が選ぶ。それまでも、まだ決まって
++  // いない。上の一覧作りで、変換結果は先頭にある。
++  const bool answered =
++      first.candidates_size() > 0 && first.candidate(0).kotori_ai_evaluated &&
++      KotoriIsConversionSuggestion(first.candidate(0), first.key());
++  AsteriaSetThinking(!answered && config_->kotori_lm_enabled() &&
++                     !conversion_request.incognito_mode() && !composer.Empty() &&
++                     composer.GetInputFieldType() != commands::Context::PASSWORD &&
++                     (kotori_awaiting_ai_ || kotori::g_live_first_ms.load() > 0));
 +  candidate_list_visible_ = !kotori_awaiting_ai_;
 +  KotoriUpdateSuggestionVisibility();
 +  AsteriaRememberPrecedingText(context);
 +  AsteriaOfferRightFormInRows(composer);
-   InitializeSelectedCandidateIndices();
-   return true;
- }
- 
++  InitializeSelectedCandidateIndices();
++  return true;
++}
++
 +// Kotori: 入力中の候補の先頭に、Space と同じ変換の結果を置く(docs/adr/0039)。
 +// 変換は別の Segments で行い、今の状態(入力中の候補)は変えない。AI は覚えておいた結果を
 +// 使うので、続けて Space を押したときも同じ文が出る。
@@ -25216,9 +25231,12 @@ index fd03a6c0c..1b6490ba2 100644
 +    const composer::Composer& composer, const commands::Context& context) {
 +  const auto input_generation = KotoriObserveInput(composer);
 +  if (!CheckState(COMPOSITION | SUGGESTION)) return false;
++  // Asteria: 1 番目に変換結果を出す窓(docs/adr/0095)では、続きの予測があっても、Space で出る文を 1 番目に出す
++  // (#481)。
++  const bool conversion_first = KotoriCompletionsOnly() && KotoriConversionFirst();
 +  // Kotori: 強い続き予測を、短い通常変換で押し下げない。
 +  const bool confident_prediction =
-+      state_ == SUGGESTION && segments_.conversion_segments_size() == 1 &&
++      !conversion_first && state_ == SUGGESTION && segments_.conversion_segments_size() == 1 &&
 +      segments_.conversion_segment(0).candidates_size() > 0 &&
 +      segments_.conversion_segment(0).candidate(0).kotori_confident_prediction;
 +  // Asteria: ライブ変換では、未確定の表示のために変換は続ける(候補の並びは変えない)。
@@ -25229,6 +25247,7 @@ index fd03a6c0c..1b6490ba2 100644
 +      composer, context, conversion_preferences(), false, false);
 +  kotori_awaiting_ai_ = status == KotoriAiStatus::kPending;
 +  if (confident_prediction) kotori_awaiting_ai_ = false;
++  AsteriaSetThinking(kotori_awaiting_ai_);
 +  candidate_list_visible_ = !kotori_awaiting_ai_;
 +  KotoriUpdateSuggestionVisibility();
 +  if (status != KotoriAiStatus::kPending && kotori_prepared_conversion_ &&
@@ -25256,12 +25275,17 @@ index fd03a6c0c..1b6490ba2 100644
 +      kotori_live_value_ = shown;
 +    }
 +  }
-+  if (status != KotoriAiStatus::kReady || !kotori_prepared_conversion_) return false;
++  if (!kotori_prepared_conversion_) return false;
++  const bool evaluated = status == KotoriAiStatus::kReady;
++  // Asteria: AI が選ばなかった読みも、Space で出る文を 1 番目に出す(#481)。
++  if (!evaluated && (!conversion_first || status == KotoriAiStatus::kPending)) {
++    return false;
++  }
 +  const Segments& converted = *kotori_prepared_conversion_;
 +  std::string key, value;
 +  for (const Segment& seg : converted.conversion_segments()) {
 +    if (seg.candidates_size() == 0) return false;
-+    if (!seg.candidate(0).kotori_ai_evaluated) return false;
++    if (evaluated && !seg.candidate(0).kotori_ai_evaluated) return false;
 +    key += seg.key();
 +    value += seg.candidate(0).value;
 +  }
@@ -25279,11 +25303,14 @@ index fd03a6c0c..1b6490ba2 100644
 +  AsteriaTakeRightFormOutOfRows();
 +  for (size_t i = 0; i < suggestion->candidates_size(); ++i) {
 +    if (suggestion->candidate(i).value != value) continue;
-+    if (i == 0) {
-+      suggestion->mutable_candidate(0)->kotori_ai_evaluated = true;
++    // 1 番目に出す変換結果として並んでいるときだけ、そのまま使う。
++    if (i == 0 && (evaluated || KotoriIsConversionSuggestion(suggestion->candidate(0), key))) {
++      if (evaluated) suggestion->mutable_candidate(0)->kotori_ai_evaluated = true;
++      if (conversion_first) UpdateCandidateList();
++      KotoriUpdateSuggestionVisibility();
 +      AsteriaOfferRightFormInRows(composer);
 +      return true;
-+    }  // 評価済みで、もう先頭にある
++    }  // もう先頭にある
 +    suggestion->erase_candidate(i);
 +    break;
 +  }
@@ -25298,18 +25325,18 @@ index fd03a6c0c..1b6490ba2 100644
 +  candidate.prefix.clear();
 +  candidate.suffix.clear();
 +  candidate.description.clear();
-+  candidate.attributes = 0;
++  candidate.attributes = evaluated ? 0 : converter::Attribute::REALTIME_CONVERSION;
 +  candidate.kotori_confident_prediction = false;
-+  candidate.kotori_ai_evaluated = true;
++  candidate.kotori_ai_evaluated = evaluated;
 +  *suggestion->insert_candidate(0) = std::move(candidate);
 +  previous_suggestions_ = *suggestion;
 +  UpdateCandidateList();
 +  KotoriUpdateSuggestionVisibility();
 +  AsteriaOfferRightFormInRows(composer);
-+  InitializeSelectedCandidateIndices();
-+  return true;
-+}
-+
+   InitializeSelectedCandidateIndices();
+   return true;
+ }
+ 
 +EngineConverterInterface::KotoriAiStatus EngineConverter::KotoriPrepareConversion(
 +    const composer::Composer& composer, const commands::Context& context,
 +    const ConversionPreferences& preferences) {
@@ -25354,7 +25381,7 @@ index fd03a6c0c..1b6490ba2 100644
  bool EngineConverter::IsEmptySegment(const Segment& segment) const {
    return ((segment.candidates_size() == 0) &&
            (segment.meta_candidates_size() == 0));
-@@ -612,10 +1103,79 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
+@@ -612,10 +1127,80 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
  bool EngineConverter::Predict(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -25420,6 +25447,7 @@ index fd03a6c0c..1b6490ba2 100644
 +      state_ = PREDICTION;
 +      segment_index_ = 0;
 +      kotori_awaiting_ai_ = false;
++      asteria_thinking_ = false;
 +      candidate_list_visible_ = true;
 +      UpdateCandidateList();
 +      InitializeSelectedCandidateIndices();
@@ -25434,7 +25462,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    // Initialize the segments and conversion_request for prediction
    ConversionRequest::Options options;
-@@ -624,8 +1184,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -624,8 +1209,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    DCHECK(config_);
    SetRequestType(ConversionRequest::PREDICTION, options);
    options.use_actual_converter_for_realtime_conversion = true;
@@ -25446,7 +25474,7 @@ index fd03a6c0c..1b6490ba2 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -641,11 +1204,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -641,11 +1229,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
         candidate_list_.size() > 0 && candidate_list_.focused() &&
         candidate_list_.focused_index() == candidate_list_.last_index());
  
@@ -25461,7 +25489,7 @@ index fd03a6c0c..1b6490ba2 100644
      if (!result && predict_first) {
        // Returns false if we failed at the first prediction.
        // If predict_expand is true, it means we have prevous_suggestions_.
-@@ -655,24 +1219,76 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -655,24 +1244,76 @@ bool EngineConverter::Predict(const composer::Composer& composer,
      }
    } else {
      converter_->PrependCandidates(conversion_request, previous_suggestions_,
@@ -25541,7 +25569,7 @@ index fd03a6c0c..1b6490ba2 100644
        candidate_list_.focused_index() != candidate_list_.last_index()) {
      return;
    }
-@@ -690,21 +1306,51 @@ void EngineConverter::MaybeExpandPrediction(
+@@ -690,21 +1331,51 @@ void EngineConverter::MaybeExpandPrediction(
    UpdateSelectedCandidateIndex();
  }
  
@@ -25593,7 +25621,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    if (CheckState(COMPOSITION)) {
      return;
-@@ -717,6 +1363,7 @@ void EngineConverter::Reset() {
+@@ -717,6 +1388,7 @@ void EngineConverter::Reset() {
  
  void EngineConverter::Commit(const composer::Composer& composer,
                               const commands::Context& context) {
@@ -25601,7 +25629,7 @@ index fd03a6c0c..1b6490ba2 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -725,6 +1372,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -725,6 +1397,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
      ResetState();
      return;
    }
@@ -25609,7 +25637,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    for (size_t i = 0; i < segments_.conversion_segments_size();
         i += GetSegmentSpan(i)) {
-@@ -748,6 +1396,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -748,6 +1421,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
  
  void EngineConverter::CommitContext(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -25617,7 +25645,7 @@ index fd03a6c0c..1b6490ba2 100644
    const ConversionRequest conversion_request = ConversionRequestBuilder()
                                                     .SetComposer(composer)
                                                     .SetRequestView(*request_)
-@@ -760,6 +1409,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
+@@ -760,6 +1434,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
  bool EngineConverter::CommitSuggestionInternal(
      const composer::Composer& composer, const commands::Context& context,
      size_t* consumed_key_size) {
@@ -25625,7 +25653,7 @@ index fd03a6c0c..1b6490ba2 100644
    DCHECK(consumed_key_size);
    DCHECK(CheckState(SUGGESTION));
    ResetResult();
-@@ -860,6 +1510,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -860,6 +1535,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                                               const commands::Context& context,
                                               size_t segments_to_commit,
                                               size_t* consumed_key_size) {
@@ -25633,7 +25661,7 @@ index fd03a6c0c..1b6490ba2 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    DCHECK(segments_.conversion_segments_size() >= segments_to_commit);
    ResetResult();
-@@ -880,6 +1531,10 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -880,6 +1556,10 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
  
@@ -25644,7 +25672,7 @@ index fd03a6c0c..1b6490ba2 100644
    // Store the first conversion segment to the result.
    if (!UpdateResult(0, segments_to_commit, nullptr)) {
      // If the selected candidate of the first segment has the command
-@@ -888,6 +1543,8 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -888,6 +1568,8 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      ResetState();
      return;
    }
@@ -25653,7 +25681,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    std::vector<size_t> candidate_ids;
    for (size_t i = 0; i < segments_to_commit; ++i) {
-@@ -915,18 +1572,37 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -915,18 +1597,37 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                         ? segment_index_ - segments_to_commit
                         : 0;
    UpdateCandidateList();
@@ -25694,7 +25722,7 @@ index fd03a6c0c..1b6490ba2 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +1632,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +1657,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -25702,7 +25730,7 @@ index fd03a6c0c..1b6490ba2 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -971,6 +1648,12 @@ void EngineConverter::CommitHead(size_t count,
+@@ -971,6 +1673,12 @@ void EngineConverter::CommitHead(size_t count,
  void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
  
  bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
@@ -25715,7 +25743,7 @@ index fd03a6c0c..1b6490ba2 100644
    if (id == std::nullopt) {
      if (!candidate_list_.focused()) {
        return false;
-@@ -998,6 +1681,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
+@@ -998,6 +1706,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
      return;  // Do nothing.
    }
    ResetResult();
@@ -25723,7 +25751,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    if (segment_index_ == index) {
      return;
-@@ -1054,6 +1738,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1054,6 +1763,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;  // Do nothing.
    }
    ResetResult();
@@ -25731,7 +25759,7 @@ index fd03a6c0c..1b6490ba2 100644
  
    DCHECK(request_);
    DCHECK(config_);
-@@ -1095,6 +1780,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +1805,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -25740,7 +25768,7 @@ index fd03a6c0c..1b6490ba2 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +1799,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +1824,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -25870,7 +25898,7 @@ index fd03a6c0c..1b6490ba2 100644
    SegmentFocus();
  }
  
-@@ -1127,7 +1929,19 @@ void EngineConverter::CandidateNextPage() {
+@@ -1127,7 +1954,19 @@ void EngineConverter::CandidateNextPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25890,7 +25918,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1137,7 +1951,19 @@ void EngineConverter::CandidatePrev() {
+@@ -1137,7 +1976,19 @@ void EngineConverter::CandidatePrev() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25910,7 +25938,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1147,7 +1973,19 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1147,7 +1998,19 @@ void EngineConverter::CandidatePrevPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25930,7 +25958,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1167,6 +2005,13 @@ void EngineConverter::CandidateMoveToId(const int id,
+@@ -1167,6 +2030,13 @@ void EngineConverter::CandidateMoveToId(const int id,
    }
    DCHECK(CheckState(PREDICTION | CONVERSION));
  
@@ -25944,7 +25972,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_.MoveToId(id);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1177,6 +2022,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
+@@ -1177,6 +2047,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -25957,7 +25985,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_.MoveToPageIndex(index);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1206,6 +2057,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1206,6 +2082,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
      return false;
    }
  
@@ -25971,7 +25999,7 @@ index fd03a6c0c..1b6490ba2 100644
    if (!candidate_list_.MoveToPageIndex(index)) {
      MOZC_VLOG(1) << "shortcut is out of the range.";
      return false;
-@@ -1218,10 +2076,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1218,10 +2101,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
  
  void EngineConverter::SetCandidateListVisible(bool visible) {
    candidate_list_visible_ = visible;
@@ -25984,7 +26012,7 @@ index fd03a6c0c..1b6490ba2 100644
    FillOutput(composer, output);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    ResetResult();
-@@ -1258,7 +2118,210 @@ void MaybeFillConfig(converter::Candidate::Command command,
+@@ -1258,7 +2143,210 @@ void MaybeFillConfig(converter::Candidate::Command command,
  
  void EngineConverter::FillPreedit(const composer::Composer& composer,
                                    commands::Preedit* preedit) const {
@@ -26196,7 +26224,7 @@ index fd03a6c0c..1b6490ba2 100644
  }
  
  void EngineConverter::FillOutput(const composer::Composer& composer,
-@@ -1272,7 +2335,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +2360,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -26205,7 +26233,7 @@ index fd03a6c0c..1b6490ba2 100644
      }
    }
  
-@@ -1287,18 +2350,31 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,18 +2375,39 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -26225,7 +26253,12 @@ index fd03a6c0c..1b6490ba2 100644
 +  // Kotori: 読みは表示し、AI未評価の候補は一覧/API/デバッグ出力にも出さない。
 +  // Asteria: 入力中の窓は続きの予測だけ(docs/adr/0081)。予測は AI の結果を待たずに出し、なければ出さない。
 +  if (CheckState(SUGGESTION) && KotoriCompletionsOnly()) {
-+    if (!KotoriSuggestionVisible()) return;
++    if (!KotoriSuggestionVisible()) {
++      if (AsteriaIsThinking()) {
++        AsteriaFillThinkingRow(output->mutable_candidate_window());
++      }
++      return;
++    }
 +  } else if (CheckState(SUGGESTION) && kotori_awaiting_ai_) {
 +    return;
    }
@@ -26233,13 +26266,16 @@ index fd03a6c0c..1b6490ba2 100644
    if (CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
        candidate_list_visible_) {
      FillCandidateWindow(output->mutable_candidate_window());
++    if (AsteriaIsThinking()) {
++      AsteriaFillThinkingRow(output->mutable_candidate_window());
++    }
 +    if (output->candidate_window().candidate_size() == 0) output->clear_candidate_window();
    }
 -
    // All candidate words
    if (CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      FillAllCandidateWords(output->mutable_all_candidate_words());
-@@ -1315,10 +2391,71 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +2424,103 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -26300,6 +26336,38 @@ index fd03a6c0c..1b6490ba2 100644
 +  }
 +}
 +
++bool EngineConverter::AsteriaIsThinking() const {
++  return asteria_thinking_ && !kotori_suggestion_hidden_ && CheckState(SUGGESTION);
++}
++
++void EngineConverter::AsteriaSetThinking(bool waiting) {
++  const bool thinking = waiting && CheckState(SUGGESTION) &&
++                        KotoriCompletionsOnly() && KotoriConversionFirst() &&
++                        config_->asteria_show_predictions();
++  if (thinking == asteria_thinking_) return;
++  asteria_thinking_ = thinking;
++  if (CheckState(SUGGESTION)) UpdateCandidateList();
++}
++
++void EngineConverter::AsteriaFillThinkingRow(commands::CandidateWindow* window) const {
++  if (window->candidate_size() == 0) {
++    window->set_size(0);
++    window->set_position(0);
++    window->set_category(commands::SUGGESTION);
++    window->set_display_type(commands::MAIN);
++  }
++  // 選べる候補ではないので、番号(id)は付けない。続きの予測は 1 行ずつ下げる。
++  for (auto& row : *window->mutable_candidate()) row.set_index(row.index() + 1);
++  auto* thinking = window->add_candidate();
++  thinking->set_index(0);
++  thinking->set_value("思考中...");
++  thinking->mutable_annotation()->set_asteria_thinking(true);
++  for (int i = window->candidate_size() - 1; i > 0; --i) {
++    window->mutable_candidate()->SwapElements(i, i - 1);
++  }
++  window->set_size(window->size() + 1);
++}
++
  EngineConverter* EngineConverter::Clone() const {
    EngineConverter* engine_converter =
        new EngineConverter(converter_, request_, config_);
@@ -26311,11 +26379,12 @@ index fd03a6c0c..1b6490ba2 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,9 +2470,24 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +2535,25 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
 +  kotori_awaiting_ai_ = false;
++  asteria_thinking_ = false;
 +  kotori_prepared_conversion_.reset();
 +  kotori_live_key_.clear();
 +  kotori_live_value_.clear();
@@ -26336,7 +26405,7 @@ index fd03a6c0c..1b6490ba2 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1542,6 +2694,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
+@@ -1542,6 +2760,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
  }
  }  // namespace
  
@@ -26355,7 +26424,7 @@ index fd03a6c0c..1b6490ba2 100644
  void EngineConverter::AppendCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
  
-@@ -1562,15 +2726,56 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,15 +2792,60 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -26382,6 +26451,9 @@ index fd03a6c0c..1b6490ba2 100644
 +      break;
 +    }
 +  }
++  // Asteria: 答えを待っている間は、辞書の変換と、それを直した形は並べない(#481)。見えない候補はキーでも選べない。
++  const bool thinking = completions_only && asteria_thinking_;
++  if (thinking) conversion_id = segment.candidates_size();
 +  size_t completions = 0;
    for (size_t i = candidate_list_.next_available_id();
         i < segment.candidates_size(); ++i) {
@@ -26389,6 +26461,7 @@ index fd03a6c0c..1b6490ba2 100644
 +    if (completions_only) {
 +      if (!AsteriaHasTypedEnglish(c.value)) continue;
 +      // 間違いを直した形(AsteriaOfferRightFormInRows)は、出している行の隣にあるので、いつも出す。
++      if (thinking && !KotoriIsVisibleSuggestion(c, segment.key())) continue;
 +      if (i == conversion_id || c.asteria_right_form) {
 +        candidate_list_.AddCandidate(i, get_candidate_dedup_key(c));
 +        continue;
@@ -26414,7 +26487,7 @@ index fd03a6c0c..1b6490ba2 100644
        candidate_list_visible_ = true;
      }
    }
-@@ -1621,6 +2826,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +2896,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -26430,7 +26503,7 @@ index fd03a6c0c..1b6490ba2 100644
    AppendCandidateList();
  }
  
-@@ -1630,6 +2844,16 @@ int EngineConverter::GetCandidateIndexForConverter(
+@@ -1630,6 +2914,16 @@ int EngineConverter::GetCandidateIndexForConverter(
    // If segment_index does not point to the focused segment, the value
    // should be always zero.
    if (segment_index != segment_index_) {
@@ -26447,7 +26520,7 @@ index fd03a6c0c..1b6490ba2 100644
      return 0;
    }
    return candidate_list_.focused_id();
-@@ -1675,8 +2899,14 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
+@@ -1675,8 +2969,14 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
  
  void EngineConverter::FillConversion(commands::Preedit* preedit) const {
    DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -26463,7 +26536,7 @@ index fd03a6c0c..1b6490ba2 100644
  }
  
  void EngineConverter::FillResult(commands::Result* result) const {
-@@ -1708,10 +2938,51 @@ void EngineConverter::FillCandidateWindow(
+@@ -1708,10 +3008,51 @@ void EngineConverter::FillCandidateWindow(
      return;
    }
  
@@ -26518,7 +26591,7 @@ index fd03a6c0c..1b6490ba2 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1800,6 +3071,16 @@ void EngineConverter::FillAllCandidateWords(
+@@ -1800,6 +3141,16 @@ void EngineConverter::FillAllCandidateWords(
                   << ", segments_size: " << segments_.conversion_segments_size();
      return;
    }
@@ -26535,7 +26608,7 @@ index fd03a6c0c..1b6490ba2 100644
    const Segment& segment = segments_.conversion_segment(segment_index_);
    output::FillAllCandidateWords(segment, candidate_list_, category, candidates);
  }
-@@ -1820,15 +3101,525 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,15 +3171,525 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -27061,7 +27134,7 @@ index fd03a6c0c..1b6490ba2 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +3627,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +3697,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -27070,7 +27143,7 @@ index fd03a6c0c..1b6490ba2 100644
    if (context.has_revision()) {
      revision_changed = (context.revision() != client_revision_);
 diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
-index 6d061cfca..1c287ce8d 100644
+index 6d061cfca..cb4064af0 100644
 --- a/src/engine/engine_converter.h
 +++ b/src/engine/engine_converter.h
 @@ -32,18 +32,22 @@
@@ -27273,7 +27346,7 @@ index 6d061cfca..1c287ce8d 100644
    // Handles selected_indices for usage stats.
    void InitializeSelectedCandidateIndices();
    void UpdateSelectedCandidateIndex();
-@@ -424,6 +549,55 @@ class EngineConverter : public EngineConverterInterface {
+@@ -424,6 +549,62 @@ class EngineConverter : public EngineConverterInterface {
    int32_t client_revision_;
  
    bool candidate_list_visible_;
@@ -27287,6 +27360,13 @@ index 6d061cfca..1c287ce8d 100644
 +  bool KotoriIsVisibleSuggestion(const converter::Candidate& candidate,
 +                                 absl::string_view key) const;
 +  void KotoriUpdateSuggestionVisibility();
++  // Asteria: 入力中の窓の 1 番目が、まだ決まっていない(#481、docs/adr/0122)。Space で出る文と違うかもしれない
++  // 辞書の変換は出さず、「思考中...」の行を出す。
++  bool AsteriaIsThinking() const;
++  // 1 番目の答えを待っているかを変え、一覧を作り直す。`waiting` は、AI の答えが後で届くか。
++  void AsteriaSetThinking(bool waiting);
++  void AsteriaFillThinkingRow(commands::CandidateWindow* window) const;
++  bool asteria_thinking_ = false;
 +  bool kotori_suggestion_hidden_ = false;
 +  // Asteria: Tab を押したときに入力中の窓に出ていた候補の番号(並び順のまま。飛び飛びになる)(#309)。
 +  std::vector<int> kotori_visible_prediction_ids_;
@@ -27442,10 +27522,10 @@ index f8e3b43ec..968dc9185 100644
        config::Config::SelectionShortcut selection_shortcut) = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..03a8a6d9c 100644
+index 808058c64..7a7b89710 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
-@@ -43,12 +43,17 @@
+@@ -43,12 +43,18 @@
  #include <optional>
  #include <set>
  #include <string>
@@ -27458,12 +27538,13 @@ index 808058c64..03a8a6d9c 100644
 +#include "absl/time/time.h"
  #include "absl/types/span.h"
 +#include "base/clock_mock.h"
++#include "base/kotori_live.h"
  #include "base/util.h"
 +#include "config/character_form_manager.h"
  #include "composer/composer.h"
  #include "composer/table.h"
  #include "converter/attribute.h"
-@@ -58,6 +63,7 @@
+@@ -58,6 +64,7 @@
  #include "converter/segments.h"
  #include "converter/segments_matchers.h"
  #include "data_manager/testing/mock_data_manager.h"
@@ -27471,7 +27552,7 @@ index 808058c64..03a8a6d9c 100644
  #include "engine/candidate_list.h"
  #include "engine/engine_converter_interface.h"
  #include "protocol/candidate_window.pb.h"
-@@ -80,6 +86,7 @@ using ::mozc::commands::Request;
+@@ -80,6 +87,7 @@ using ::mozc::commands::Request;
  using ::mozc::config::Config;
  using ::testing::_;
  using ::testing::DoAll;
@@ -27479,7 +27560,7 @@ index 808058c64..03a8a6d9c 100644
  using ::testing::Eq;
  using ::testing::Mock;
  using ::testing::Pointee;
-@@ -109,8 +116,17 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
+@@ -109,8 +117,17 @@ void AddSegmentWithSingleCandidate(Segments* segments, absl::string_view key,
  class EngineConverterTest : public testing::TestWithTempUserProfile {
   protected:
    void SetUp() override {
@@ -27497,7 +27578,7 @@ index 808058c64..03a8a6d9c 100644
      request_ = std::make_shared<Request>();
  
      table_ = std::make_shared<composer::Table>();
-@@ -124,6 +140,22 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
+@@ -124,6 +141,22 @@ class EngineConverterTest : public testing::TestWithTempUserProfile {
      composer_.reset();
    }
  
@@ -27520,7 +27601,7 @@ index 808058c64..03a8a6d9c 100644
    static void GetSegments(const EngineConverter& converter, Segments* dest) {
      CHECK(dest);
      *dest = converter.segments_;
-@@ -2472,6 +2504,31 @@ TEST_F(EngineConverterTest, AppendCandidateList) {
+@@ -2472,6 +2505,31 @@ TEST_F(EngineConverterTest, AppendCandidateList) {
    }
  }
  
@@ -27552,7 +27633,7 @@ index 808058c64..03a8a6d9c 100644
  TEST_F(EngineConverterTest, AppendCandidateListForRequestTypes) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3970,6 +4027,614 @@ TEST_F(EngineConverterTest, PredictWithContext) {
+@@ -3970,6 +4028,710 @@ TEST_F(EngineConverterTest, PredictWithContext) {
    EXPECT_TRUE(converter.Predict(*composer_, context));
  }
  
@@ -27828,6 +27909,95 @@ index 808058c64..03a8a6d9c 100644
 +  EXPECT_TRUE(shown().empty());
 +}
 +
++// Asteria: 入力中の窓の 1 番目は、いつも Space で出る文と同じにする(#481、docs/adr/0122)。まだ決まっていない間は、
++// 辞書の変換を出さず、「思考中...」と出す。
++TEST_F(EngineConverterTest, AsteriaSuggestionThinksUntilTheAnswerIsReady) {
++  config_->set_kotori_suggest_completions_only(true);
++  config_->set_kotori_lm_enabled(true);
++  config_->set_use_realtime_conversion(true);
++  auto mock = std::make_shared<MockConverter>();
++  EngineConverter converter(mock, request_, config_);
++  Segments suggestion;
++  Segment* segment = suggestion.add_segment();
++  segment->set_key("きょうは");
++  auto add = [&](absl::string_view key, absl::string_view value, uint32_t attributes) {
++    converter::Candidate* c = segment->add_candidate();
++    c->key = c->content_key = std::string(key);
++    c->value = c->content_value = std::string(value);
++    c->attributes = attributes;
++  };
++  add("きょうは", "強は", converter::Attribute::REALTIME_CONVERSION);
++  add("きょうはやすみ", "今日は休み", converter::Attribute::USER_HISTORY_PREDICTION);
++  suggestion.set_kotori_ai_status(Segments::KotoriAiStatus::kPending);
++  EXPECT_CALL(*mock, StartPrediction(_, _))
++      .WillRepeatedly(DoAll(SetArgPointee<1>(suggestion), Return(true)));
++  Segments converted;
++  AddSegmentWithSingleCandidate(&converted, "きょうは", "今日は");
++  auto status = Segments::KotoriAiStatus::kPending;
++  EXPECT_CALL(*mock, StartConversion(_, _))
++      .WillRepeatedly([&](const ConversionRequest&, Segments* segments) {
++        *segments = converted;
++        segments->mutable_conversion_segment(0)->mutable_candidate(0)->kotori_ai_evaluated =
++            status == Segments::KotoriAiStatus::kReady;
++        segments->set_kotori_ai_status(status);
++        return true;
++      });
++  composer_->InsertCharacterPreedit("きょうは");
++  auto shown = [&] {
++    commands::Output output;
++    converter.FillOutput(*composer_, &output);
++    std::vector<std::string> values;
++    for (const auto& c : output.candidate_window().candidate()) values.push_back(c.value());
++    EXPECT_EQ(output.candidate_window().size(), values.size());
++    for (int i = 0; i < output.candidate_window().candidate_size(); ++i) {
++      EXPECT_EQ(output.candidate_window().candidate(i).index(), i);
++    }
++    return values;
++  };
++  using Values = std::vector<std::string>;
++  // 待っている間。
++  ASSERT_TRUE(converter.Suggest(*composer_, commands::Context()));
++  EXPECT_EQ(shown(), (Values{"思考中...", "今日は休み"}));
++  EXPECT_FALSE(converter.KotoriPreviewConversion(*composer_, commands::Context()));
++  EXPECT_EQ(shown(), (Values{"思考中...", "今日は休み"}));
++  // AI が選んだ。
++  status = Segments::KotoriAiStatus::kReady;
++  EXPECT_TRUE(converter.KotoriPreviewConversion(*composer_, commands::Context()));
++  EXPECT_EQ(shown(), (Values{"今日は", "今日は休み"}));
++  // AI が選ばない読みでも、Space で出る文にする。
++  ASSERT_TRUE(converter.Suggest(*composer_, commands::Context()));
++  EXPECT_EQ(shown(), (Values{"思考中...", "今日は休み"}));
++  status = Segments::KotoriAiStatus::kUnavailable;
++  EXPECT_TRUE(converter.KotoriPreviewConversion(*composer_, commands::Context()));
++  EXPECT_EQ(shown(), (Values{"今日は", "今日は休み"}));
++  // 続きの予測がなくても出す。選べる候補はないので、キーは窓がないときと同じ。
++  config_->set_use_history_suggest(false);
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_EQ(shown(), (Values{"思考中..."}));
++  EXPECT_FALSE(converter.KotoriSuggestionVisible());
++  // GPU のない PC では、AI は少し後の取り直しで選び始める。それまでも待っている間に入る。
++  suggestion.set_kotori_ai_status(Segments::KotoriAiStatus::kUnavailable);
++  EXPECT_CALL(*mock, StartPrediction(_, _))
++      .WillRepeatedly(DoAll(SetArgPointee<1>(suggestion), Return(true)));
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_EQ(shown(), (Values{"強は"}));
++  kotori::g_live_first_ms = 200;
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_EQ(shown(), (Values{"思考中..."}));
++  // 窓を出さない欄・設定では出さない。
++  converter.KotoriHideSuggestionDisplay();
++  EXPECT_TRUE(shown().empty());
++  config_->set_use_realtime_conversion(false);
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_TRUE(shown().empty());
++  config_->set_use_realtime_conversion(true);
++  // AI を使わない設定では、辞書の変換がそのまま答え。
++  config_->set_kotori_lm_enabled(false);
++  converter.Suggest(*composer_, commands::Context());
++  EXPECT_EQ(shown(), (Values{"強は"}));
++  kotori::g_live_first_ms = 0;
++}
++
 +// Asteria: Tab で選ぶ候補は、入力中の窓に出ていた候補と同じものが同じ順に並ぶ(#309)。
 +TEST_F(EngineConverterTest, KotoriTabPreservesVisibleCompletionIdsAndOrder) {
 +  config_->set_kotori_suggest_completions_only(true);
@@ -27870,7 +28040,14 @@ index 808058c64..03a8a6d9c 100644
 +    commands::Output output;
 +    conv.FillOutput(*composer_, &output);
 +    ASSERT_TRUE(output.has_candidate_window());
-+    const auto& window = output.candidate_window();
++    commands::CandidateWindow window = output.candidate_window();
++    if (focused < 0) {
++      // 変換の答えを待っている間は、「思考中...」の下に並ぶ(#481)。
++      ASSERT_EQ(window.candidate_size(), 4);
++      EXPECT_TRUE(window.candidate(0).annotation().asteria_thinking());
++      EXPECT_FALSE(window.candidate(0).has_id());
++      window.mutable_candidate()->DeleteSubrange(0, 1);
++    }
 +    ASSERT_EQ(window.candidate_size(), 3);
 +    for (int i = 0; i < 3; ++i) {
 +      EXPECT_EQ(window.candidate(i).value(), values[i]);
@@ -28167,7 +28344,7 @@ index 808058c64..03a8a6d9c 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5487,1593 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5584,1593 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -38551,10 +38728,10 @@ index 200ef7201..e10ef0823 100644
    } else if (absl::GetFlag(FLAGS_mode) == "dictionary_tool") {
      return RunDictionaryTool(argc, argv);
 diff --git a/src/protocol/candidate_window.proto b/src/protocol/candidate_window.proto
-index 5e0979f98..519f7a687 100644
+index 5e0979f98..c674b67d8 100644
 --- a/src/protocol/candidate_window.proto
 +++ b/src/protocol/candidate_window.proto
-@@ -101,6 +101,16 @@ message Annotation {
+@@ -101,6 +101,18 @@ message Annotation {
    // Actual value to be displayed. Uses it to encode meta information
    // in the value. e.g., puts "_" to clarify the unrecognizable white spaces.
    optional string display_value = 7;
@@ -38568,10 +38745,12 @@ index 5e0979f98..519f7a687 100644
 +    required uint32 length = 2;
 +  }
 +  repeated AsteriaChange asteria_change = 101;
++  // Asteria: 1 番目の答えがまだ決まっていないときの「思考中...」の行(#481、docs/adr/0122)。選べる候補ではない。
++  optional bool asteria_thinking = 102;
  }
  
  // Additional information to a candidate word.  This message is
-@@ -232,6 +242,8 @@ message CandidateWindow {
+@@ -232,6 +244,8 @@ message CandidateWindow {
      optional int32 id = 9;  // Unique number specifing the candidate.
      optional Annotation annotation = 7;
      optional int32 information_id = 10;
@@ -38580,7 +38759,7 @@ index 5e0979f98..519f7a687 100644
    }
    // The position on the composition in character counted by Util::CharsLen.
    // The number represents the left edge of the candidate window.  For example,
-@@ -274,4 +286,7 @@ message CandidateWindow {
+@@ -274,4 +288,7 @@ message CandidateWindow {
  
    // The number of candidates per page.
    optional uint32 page_size = 18 [default = 9];
@@ -39211,7 +39390,7 @@ index 17723c3b7..2c48d8eb3 100644
 +    deps = [":win32_dpi_util", "//protocol:renderer_cc_proto", "//renderer:renderer_style_handler", "//bazel/win32:user32", "//testing:gunit_main", "@com_google_absl//absl/cleanup"],
 +)
 diff --git a/src/renderer/win32/candidate_window.cc b/src/renderer/win32/candidate_window.cc
-index d50162f2b..5588bca34 100644
+index d50162f2b..1e62bd301 100644
 --- a/src/renderer/win32/candidate_window.cc
 +++ b/src/renderer/win32/candidate_window.cc
 @@ -35,14 +35,20 @@
@@ -39235,7 +39414,18 @@ index d50162f2b..5588bca34 100644
  #include "base/win32/wide_char.h"
  #include "client/client_interface.h"
  #include "protocol/candidate_window.pb.h"
-@@ -234,6 +240,7 @@ CandidateWindow::CandidateWindow()
+@@ -61,6 +67,10 @@ namespace {
+ // layout size constants in pixel unit in the default DPI.
+ constexpr int kIndicatorWidthInDefaultDPI = 4;
+ 
++// Asteria: 「思考中...」の点を描き直す間隔。
++constexpr UINT_PTR kThinkingTimerId = 1;
++constexpr UINT kThinkingIntervalMs = 40;
++
+ // usage type for each column.
+ enum COLUMN_TYPE {
+   COLUMN_SHORTCUT = 0,  // show shortcut key
+@@ -234,6 +244,7 @@ CandidateWindow::CandidateWindow()
  CandidateWindow::~CandidateWindow() = default;
  
  void CandidateWindow::UpdateDpiDependentResources() {
@@ -39243,7 +39433,7 @@ index d50162f2b..5588bca34 100644
    GetScaledRendererStyle(&style_, dpi_);
    const double scale_factor = GetDPIScalingFactor(dpi_);
    double image_scale_factor = 1.0;
-@@ -270,6 +277,18 @@ void CandidateWindow::UpdateDpiDependentResources() {
+@@ -270,6 +281,18 @@ void CandidateWindow::UpdateDpiDependentResources() {
  
  LRESULT CandidateWindow::OnCreate(LPCREATESTRUCT create_struct) {
    EnableOrDisableWindowForWorkaround();
@@ -39262,7 +39452,25 @@ index d50162f2b..5588bca34 100644
    return 0;
  }
  
-@@ -381,14 +400,22 @@ void CandidateWindow::OnPaint(HDC dc) {
+@@ -278,6 +301,7 @@ void CandidateWindow::UpdateDpi(uint32_t dpi) {
+     return;
+   }
+   dpi_ = dpi;
++  suggestion_width_ = 0;
+   UpdateDpiDependentResources();
+   text_renderer_->OnDpiChanged(dpi_);
+ }
+@@ -328,6 +352,9 @@ void CandidateWindow::HandleMouseEvent(UINT nFlags, const CPoint& point,
+     const commands::CandidateWindow::Candidate& candidate =
+         candidate_window_->candidate(i);
+ 
++    // Asteria: 「思考中...」は候補ではない。
++    if (candidate.annotation().asteria_thinking()) continue;
++
+     const CRect rect = ToCRect(table_layout_->GetRowRect(i));
+     if (rect.PtInRect(point)) {
+       commands::SessionCommand command;
+@@ -381,14 +408,22 @@ void CandidateWindow::OnPaint(HDC dc) {
    HDC target_dc = paint_dc.is_valid() ? paint_dc.get() : dc;
  
    // Render to offline bitmap first to avoid tearing.
@@ -39293,15 +39501,26 @@ index d50162f2b..5588bca34 100644
  }
  
  void CandidateWindow::OnPrintClient(HDC dc, UINT uFlags) { OnPaint(dc); }
-@@ -417,6 +444,7 @@ void CandidateWindow::DoPaint(HDC dc) {
+@@ -417,7 +452,9 @@ void CandidateWindow::DoPaint(HDC dc) {
    DrawBackground(dc);
    DrawShortcutBackground(dc);
    DrawSelectedRect(dc);
 +  DrawMistakeSeparator(dc);
    DrawCells(dc);
++  DrawThinking(dc);
    DrawInformationIcon(dc);
    DrawVScrollBar(dc);
-@@ -454,6 +482,12 @@ void CandidateWindow::UpdateLayout(
+   DrawFooter(dc);
+@@ -447,13 +484,21 @@ void CandidateWindow::OnSettingChange(UINT uFlags, LPCTSTR /*lpszSection*/) {
+ 
+ void CandidateWindow::UpdateLayout(
+     const commands::CandidateWindow& candidates) {
++  const bool was_thinking = IsThinking();
+   *candidate_window_ = candidates;
++  UpdateThinking(was_thinking);
+ 
+   // If we detect any change of font parameters, update text renderer
+   if (metrics_changed_) {
      text_renderer_->OnThemeChanged();
      metrics_changed_ = false;
    }
@@ -39314,7 +39533,7 @@ index d50162f2b..5588bca34 100644
  
    switch (candidate_window_->category()) {
      case commands::CONVERSION:
-@@ -549,6 +583,11 @@ void CandidateWindow::UpdateLayout(
+@@ -549,6 +594,11 @@ void CandidateWindow::UpdateLayout(
    }
  
    table_layout_->SetRowRectPadding(style_.row_rect_padding());
@@ -39326,7 +39545,7 @@ index d50162f2b..5588bca34 100644
  
    // put a padding in COLUMN_GAP1.
    // the width is determined to be equal to the width of " ".
-@@ -569,22 +608,22 @@ void CandidateWindow::UpdateLayout(
+@@ -569,22 +619,22 @@ void CandidateWindow::UpdateLayout(
      const std::wstring candidate_string =
          GetDisplayStringByColumn(candidate, COLUMN_CANDIDATE);
  
@@ -39359,7 +39578,7 @@ index d50162f2b..5588bca34 100644
        table_layout_->EnsureCellSize(COLUMN_CANDIDATE, rendering_size);
      }
  
-@@ -592,8 +631,10 @@ void CandidateWindow::UpdateLayout(
+@@ -592,14 +642,25 @@ void CandidateWindow::UpdateLayout(
        std::wstring text;
        text.append(description);
        text.push_back(L' ');  // put a space for padding
@@ -39371,7 +39590,22 @@ index d50162f2b..5588bca34 100644
        table_layout_->EnsureCellSize(COLUMN_DESCRIPTION, rendering_size);
  
        description_found = true;
-@@ -607,6 +648,15 @@ void CandidateWindow::UpdateLayout(
+     }
+   }
+ 
++  if (IsThinking()) {
++    // 点は太字で描くので、測った幅に少し足す。
++    const Size text = text_renderer_->MeasureString(
++        TextRenderer::FONTSET_DESCRIPTION, GetThinkingText());
++    table_layout_->EnsureCellSize(
++        COLUMN_CANDIDATE,
++        Size(std::max(suggestion_width_, text.width + text.width / 8), 1));
++  }
++
+   // Put a padding in COLUMN_GAP2.
+   // We use wide padding if there is any description column.
+   const wchar_t* gap2_string = (description_found ? L"   " : L" ");
+@@ -607,7 +668,89 @@ void CandidateWindow::UpdateLayout(
        TextRenderer::FONTSET_CANDIDATE, gap2_string);
    table_layout_->EnsureCellSize(COLUMN_GAP2, gap2_size);
  
@@ -39385,9 +39619,83 @@ index d50162f2b..5588bca34 100644
 +  }
 +
    table_layout_->FreezeLayout();
++  suggestion_width_ =
++      candidate_window_->category() == commands::SUGGESTION &&
++              candidate_window_->candidate_size() > 0
++          ? table_layout_->GetCellRect(0, COLUMN_CANDIDATE).Width()
++          : 0;
++}
++
++bool CandidateWindow::IsThinking() const {
++  return candidate_window_->candidate_size() > 0 &&
++         candidate_window_->candidate(0).annotation().asteria_thinking();
++}
++
++void CandidateWindow::UpdateThinking(bool was_thinking) {
++  const bool visible = ::IsWindowVisible(m_hWnd);
++  if (!visible) suggestion_width_ = 0;
++  if (!IsThinking()) {
++    if (thinking_timer_) ::KillTimer(m_hWnd, kThinkingTimerId);
++    thinking_timer_ = false;
++    return;
++  }
++  // 打ち進めても、点の動きは続ける。
++  if (!was_thinking || !visible) thinking_since_ = ::GetTickCount64();
++  // Windows の設定で動きを切っている人には、動かさない。
++  BOOL animates = TRUE;
++  ::SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, &animates, 0);
++  if (animates && !thinking_timer_) {
++    thinking_timer_ =
++        ::SetTimer(m_hWnd, kThinkingTimerId, kThinkingIntervalMs, nullptr) != 0;
++  }
++}
++
++void CandidateWindow::OnTimer(UINT_PTR event_id) {
++  if (event_id != kThinkingTimerId) return;
++  if (!IsThinking() || !::IsWindowVisible(m_hWnd)) {
++    ::KillTimer(m_hWnd, kThinkingTimerId);
++    thinking_timer_ = false;
++    return;
++  }
++  if (!table_layout_->IsLayoutFrozen()) return;
++  const CRect row = ToCRect(table_layout_->GetRowRect(0));
++  ::InvalidateRect(m_hWnd, &row, FALSE);
++}
++
++// Asteria: 文字の「...」では動きが見えないので、丸い点にする。
++std::wstring CandidateWindow::GetThinkingText() const {
++  std::wstring text =
++      mozc::win32::Utf8ToWide(candidate_window_->candidate(0).value());
++  if (const size_t dots = text.rfind(L"..."); dots != std::wstring::npos) {
++    text.replace(dots, 3, L"\u2009\u2022\u2022\u2022");
++  }
++  return text;
++}
++
++// Asteria: 「思考中...」は、候補ではないと分かるように説明の文字の色で書き、点を虹色で順に明るくする。
++void CandidateWindow::DrawThinking(HDC dc) {
++  if (!IsThinking()) return;
++  const COLORREF background =
++      ToColorRef(style_.candidate_style().background_color());
++  const std::wstring text = GetThinkingText();
++  TextRenderingInfo info(text, table_layout_->GetCellRect(0, COLUMN_CANDIDATE));
++  constexpr size_t kDots = 3;
++  // ハイコントラストでは、Windows の配色のまま。
++  if (ToColorRef(style_.focused_background_color()) != background &&
++      text.size() > kDots) {
++    const double seconds =
++        thinking_timer_ ? (::GetTickCount64() - thinking_since_) / 1000.0 : 0.3;
++    for (size_t i = 0; i < kDots; ++i) {
++      info.markers.push_back({text.size() - kDots + i, 1,
++                              GetThinkingDotColor(static_cast<int>(i), seconds,
++                                                  background)});
++    }
++  }
++  text_renderer_->RenderTextList(dc, {info}, TextRenderer::FONTSET_DESCRIPTION);
  }
  
-@@ -649,11 +699,68 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
+ void CandidateWindow::SetSendCommandInterface(
+@@ -649,11 +792,68 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
    return table_layout_->GetRowRect(0);
  }
  
@@ -39460,7 +39768,12 @@ index d50162f2b..5588bca34 100644
                                            TextRenderer::FONTSET_DESCRIPTION};
  
    DCHECK_EQ(std::size(kColumnTypes), std::size(kFontTypes));
-@@ -670,6 +777,9 @@ void CandidateWindow::DrawCells(HDC dc) {
+@@ -666,10 +866,14 @@ void CandidateWindow::DrawCells(HDC dc) {
+     for (size_t i = 0; i < candidate_window_->candidate_size(); ++i) {
+       const commands::CandidateWindow::Candidate& candidate =
+           candidate_window_->candidate(i);
++      if (candidate.annotation().asteria_thinking()) continue;
+       const std::wstring display_string =
            GetDisplayStringByColumn(candidate, column_type);
        const Rect text_rect = table_layout_->GetCellRect(i, column_type);
        display_list.push_back(TextRenderingInfo(display_string, text_rect));
@@ -39470,7 +39783,7 @@ index d50162f2b..5588bca34 100644
      }
      text_renderer_->RenderTextList(dc, display_list, font_type);
    }
-@@ -699,6 +809,8 @@ void CandidateWindow::DrawVScrollBar(HDC dc) {
+@@ -699,6 +903,8 @@ void CandidateWindow::DrawVScrollBar(HDC dc) {
  }
  
  void CandidateWindow::DrawShortcutBackground(HDC dc) {
@@ -39479,7 +39792,7 @@ index d50162f2b..5588bca34 100644
    if (table_layout_->number_of_columns() > 0) {
      Rect shortcut_colmun_rect = table_layout_->GetColumnRect(0);
      if (!shortcut_colmun_rect.IsRectEmpty()) {
-@@ -835,14 +947,40 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
+@@ -835,14 +1041,40 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
        focused_array_index < candidate_window_->candidate_size()) {
      (void)candidate_window_->candidate(focused_array_index);
  
@@ -39528,7 +39841,7 @@ index d50162f2b..5588bca34 100644
  }
  
 diff --git a/src/renderer/win32/candidate_window.h b/src/renderer/win32/candidate_window.h
-index 9b41931a8..754572f19 100644
+index 9b41931a8..4fc2e3602 100644
 --- a/src/renderer/win32/candidate_window.h
 +++ b/src/renderer/win32/candidate_window.h
 @@ -38,6 +38,7 @@
@@ -39539,18 +39852,51 @@ index 9b41931a8..754572f19 100644
  
  #include "base/const.h"
  #include "base/coordinates.h"
-@@ -121,6 +122,10 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -82,6 +83,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+   MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
+   MESSAGE_HANDLER(WM_PAINT, OnPaint)
+   MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
++  MESSAGE_HANDLER(WM_TIMER, OnTimer)
+   END_MSG_MAP()
+ 
+   CandidateWindow();
+@@ -98,6 +100,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+   void OnPaint(HDC dc);
+   void OnPrintClient(HDC dc, UINT uFlags);
+   void OnSettingChange(UINT uFlags, LPCTSTR lpszSection);
++  void OnTimer(UINT_PTR event_id);
+ 
+   void set_mouse_moving(bool moving);
+ 
+@@ -121,6 +124,15 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    void DoPaint(HDC dc);
  
    void DrawCells(HDC dc);
 +  std::vector<TextRenderingInfo::Marker> GetChangeMarkers(
 +      const commands::CandidateWindow::Candidate& candidate) const;
 +  int GetMistakeRows() const;
++  // Asteria: 1 行目が「思考中...」か(#481)。
++  bool IsThinking() const;
++  void UpdateThinking(bool was_thinking);
++  std::wstring GetThinkingText() const;
++  void DrawThinking(HDC dc);
 +  void DrawMistakeSeparator(HDC dc);
    void DrawVScrollBar(HDC dc);
    void DrawShortcutBackground(HDC dc);
    void DrawFooter(HDC dc);
-@@ -198,6 +203,12 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -185,6 +197,11 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+                     reinterpret_cast<LPCTSTR>(lparam));
+     return 0;
+   }
++  inline LRESULT OnTimer(UINT msg_id, WPARAM wparam, LPARAM lparam,
++                         BOOL& handled) {
++    OnTimer(static_cast<UINT_PTR>(wparam));
++    return 0;
++  }
+   inline LRESULT OnPaint(UINT msg_id, WPARAM wparam, LPARAM lparam,
+                          BOOL& handled) {
+     OnPaint(reinterpret_cast<HDC>(wparam));
+@@ -198,6 +215,12 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
  
    std::unique_ptr<commands::CandidateWindow> candidate_window_;
    wil::unique_hbitmap footer_logo_;
@@ -39563,21 +39909,26 @@ index 9b41931a8..754572f19 100644
    Size footer_logo_display_size_;
    client::SendCommandInterface* send_command_interface_;
    std::unique_ptr<TableLayout> table_layout_;
-@@ -206,6 +217,8 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -206,6 +229,13 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    int indicator_width_;
    bool metrics_changed_;
    bool mouse_moving_;
 +  // Asteria: 今の色を作ったときの配色(暗いか)。設定が変わったら色を作り直す(issue #353)。
 +  bool palette_dark_ = true;
++  // Asteria: 「思考中...」の点を動かすタイマー(#481)と、待ち始めた時刻。
++  bool thinking_timer_ = false;
++  uint64_t thinking_since_ = 0;
++  // 前に出した入力中の窓の、候補の列の幅。待っている間に窓が縮んで、答えが出るとまた広がるのを防ぐ。
++  int suggestion_width_ = 0;
    RendererStyle style_;
  };
  
 diff --git a/src/renderer/win32/kotori_candidate_snapshot.cc b/src/renderer/win32/kotori_candidate_snapshot.cc
 new file mode 100644
-index 000000000..7bf11221f
+index 000000000..32295d7ed
 --- /dev/null
 +++ b/src/renderer/win32/kotori_candidate_snapshot.cc
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,205 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Kotori: 実際の候補描画を、非表示の専用ウィンドウで BMP に出す確認用ツール。
 +// 実行中の IME や入力先アプリには接続しない。
@@ -39618,12 +39969,15 @@ index 000000000..7bf11221f
 +}  // namespace
 +
 +// 使い方: kotori_candidate_snapshot <出力 BMP> <DPI>
-+//             [conversion|suggestion|mistake1|mistake2|mistake-word|mistake-day|mistake-two]
-+//             [light|dark]
++//             [conversion|suggestion|mistake1|mistake2|mistake-word|mistake-day|mistake-two|
++//              thinking|thinking-only|answer|english]
++//             [light|dark] [待つ ms]
++// thinking・thinking-only・answer: 答えを待っているところ(続きの予測あり・なし)と、答えが出たところ。
++// english: カタカナ語を変換して、英語の綴りを選んだところ。
 +// mistake1・mistake2: 言葉の間違いのある文で、1 回目・2 回目の Space を押したところ。
 +// mistake-word・mistake-day・mistake-two: 言い回し・曜日・2 か所の間違い。
 +int main(int argc, char** argv) {
-+  if (argc < 3 || argc > 5) return 1;
++  if (argc < 3 || argc > 6) return 1;
 +  const int dpi = std::atoi(argv[2]);
 +  if (dpi < 96 || dpi > 384) return 1;
 +  const std::string scenario = argc >= 4 ? argv[3] : "conversion";
@@ -39661,6 +40015,34 @@ index 000000000..7bf11221f
 +    add("ありがとう", "");
 +    candidates.set_size(3);
 +    candidates.mutable_footer()->set_label("Tabキーで選択");
++  } else if (scenario == "thinking" || scenario == "thinking-only" ||
++             scenario == "answer") {
++    candidates.set_category(mozc::commands::SUGGESTION);
++    if (scenario == "answer") {
++      add("お世話になっております", "");
++    } else {
++      add("思考中...", "");
++      candidates.mutable_candidate(0)->clear_id();
++      candidates.mutable_candidate(0)->mutable_annotation()->set_asteria_thinking(true);
++    }
++    if (scenario != "thinking-only") {
++      add("お世話になっております。", "");
++      add("お世話になっております、", "");
++    }
++    candidates.set_size(index);
++  } else if (scenario == "english") {
++    candidates.set_category(mozc::commands::CONVERSION);
++    add("マルチタイプ", "");
++    add("multitype", "");
++    add("MultiType", "");
++    add("丸地タイプ", "");
++    add("マル地タイプ", "");
++    add("丸ちタイプ", "");
++    add("マルチType", "");
++    candidates.set_size(12);
++    candidates.set_focused_index(1);
++    candidates.mutable_footer()->set_index_visible(true);
++    candidates.mutable_footer()->set_logo_visible(true);
 +  } else if (scenario == "mistake1" || scenario == "mistake2") {
 +    candidates.set_category(mozc::commands::CONVERSION);
 +    add("食べれた", "");
@@ -39740,6 +40122,8 @@ index 000000000..7bf11221f
 +                                   &pixels, nullptr, 0);
 +  if (!bitmap || !dc) return 4;
 +  HGDIOBJ old = SelectObject(dc, bitmap);
++  // 点の動きの途中を見る。
++  if (argc >= 6) Sleep(std::atoi(argv[5]));
 +  window.OnPrintClient(dc, PRF_CLIENT);
 +  GdiFlush();
 +  const bool ok = WriteBitmap(argv[1], size.width, size.height, pixels);
@@ -39752,10 +40136,10 @@ index 000000000..7bf11221f
 +}
 diff --git a/src/renderer/win32/kotori_palette_test.cc b/src/renderer/win32/kotori_palette_test.cc
 new file mode 100644
-index 000000000..6c11843f1
+index 000000000..8ceca7043
 --- /dev/null
 +++ b/src/renderer/win32/kotori_palette_test.cc
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,126 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include <windows.h>
 +#include <algorithm>
@@ -39848,6 +40232,31 @@ index 000000000..6c11843f1
 +    }
 +  }
 +}
++// Asteria: 「思考中...」の点(#481)は、順に明るくなり、消えはしない。
++TEST(KotoriPaletteTest, ThinkingDotsBrightenInOrder) {
++  for (const COLORREF background : {RGB(32, 32, 32), RGB(255, 255, 255)}) {
++    const auto distance = [&](COLORREF c) {
++      return std::abs(GetRValue(c) - GetRValue(background)) +
++             std::abs(GetGValue(c) - GetGValue(background)) +
++             std::abs(GetBValue(c) - GetBValue(background));
++    };
++    double brightest_at[3] = {};
++    for (int dot = 0; dot < 3; ++dot) {
++      int brightest = 0;
++      for (int ms = 1200; ms < 2400; ms += 10) {
++        const int d = distance(GetThinkingDotColor(dot, ms / 1000.0, background));
++        EXPECT_GT(d, 40) << dot << " " << ms;
++        if (d > brightest) {
++          brightest = d;
++          brightest_at[dot] = ms;
++        }
++      }
++    }
++    EXPECT_LT(brightest_at[0], brightest_at[1]);
++    EXPECT_LT(brightest_at[1], brightest_at[2]);
++  }
++}
++
 +TEST(KotoriPaletteTest, ScalesSpacingAt100150200Percent) {
 +  for (const auto dpi : {96, 144, 192}) {
 +    RendererStyle style;
@@ -40112,15 +40521,16 @@ index 9b59b729a..d0a7469ba 100644
    virtual void RenderText(HDC dc, std::wstring_view text, const Rect& rect,
                            FONT_TYPE font_type) const = 0;
 diff --git a/src/renderer/win32/win32_dpi_util.cc b/src/renderer/win32/win32_dpi_util.cc
-index 92000261e..ef1088008 100644
+index 92000261e..ff8f9600f 100644
 --- a/src/renderer/win32/win32_dpi_util.cc
 +++ b/src/renderer/win32/win32_dpi_util.cc
-@@ -32,8 +32,17 @@
+@@ -32,8 +32,18 @@
  #include <shellscalingapi.h>
  #include <windows.h>
  
 +#include <atomic>
 +#include <chrono>
++#include <cmath>
 +#include <cstddef>
 +#include <cstdlib>
 +#include <iterator>
@@ -40133,7 +40543,7 @@ index 92000261e..ef1088008 100644
  #include "protocol/renderer_style.pb.h"
  #include "renderer/renderer_style_handler.h"
  
-@@ -65,12 +74,145 @@ uint32_t GetDpiForPoint(int x, int y) {
+@@ -65,12 +75,161 @@ uint32_t GetDpiForPoint(int x, int y) {
    return dpi_x;
  }
  
@@ -40212,7 +40622,9 @@ index 92000261e..ef1088008 100644
 +  return dark ? RGB(255, 170, 60) : RGB(200, 92, 0);
 +}
 +
-+COLORREF GetSelectedRowColor(double position, COLORREF background, bool dark) {
++namespace {
++// 虹色(青→紫→桃)の `position`(0〜1)の色を、`background` に `alpha` の濃さで重ねる。
++COLORREF MixRainbow(double position, COLORREF background, double alpha) {
 +  struct Stop {
 +    double at;
 +    int r, g, b;
@@ -40221,8 +40633,6 @@ index 92000261e..ef1088008 100644
 +                                    {0.38, 142, 123, 255},
 +                                    {0.62, 191, 90, 242},
 +                                    {1.0, 255, 55, 95}};
-+  // 上の橙と説明の文字が読める濃さ(kotori_palette_test で確かめている)。
-+  const double alpha = dark ? 0.34 : 0.24;
 +  size_t i = 0;
 +  while (i + 2 < std::size(kStops) && position > kStops[i + 1].at) ++i;
 +  const Stop& a = kStops[i];
@@ -40235,6 +40645,22 @@ index 92000261e..ef1088008 100644
 +  return RGB(mix(a.r, b.r, GetRValue(background)),
 +             mix(a.g, b.g, GetGValue(background)),
 +             mix(a.b, b.b, GetBValue(background)));
++}
++}  // namespace
++
++COLORREF GetSelectedRowColor(double position, COLORREF background, bool dark) {
++  // 橙と説明の文字が読める濃さ(kotori_palette_test で確かめている)。
++  return MixRainbow(position, background, dark ? 0.34 : 0.24);
++}
++
++COLORREF GetThinkingDotColor(int dot, double seconds, COLORREF background) {
++  // 1.2 秒で 1 回り。左の点から順に明るくなり、消えはしない。
++  constexpr double kPeriod = 1.2;
++  constexpr double kDelay = 0.2;
++  constexpr double kPi = 3.14159265358979;
++  const double phase = (seconds - dot * kDelay) / kPeriod;
++  const double wave = 0.5 + 0.5 * std::sin(2 * kPi * phase);
++  return MixRainbow(dot / 2.0, background, 0.25 + 0.75 * wave * wave);
 +}
 +
  void GetScaledRendererStyle(::mozc::renderer::RendererStyle* style,
@@ -40280,7 +40706,7 @@ index 92000261e..ef1088008 100644
    style->set_scrollbar_width(style->scrollbar_width() * scale_factor);
    style->set_row_rect_padding(style->row_rect_padding() * scale_factor);
 diff --git a/src/renderer/win32/win32_dpi_util.h b/src/renderer/win32/win32_dpi_util.h
-index ad105b3d3..1a9575eda 100644
+index ad105b3d3..ed23c9aa8 100644
 --- a/src/renderer/win32/win32_dpi_util.h
 +++ b/src/renderer/win32/win32_dpi_util.h
 @@ -30,6 +30,8 @@
@@ -40292,7 +40718,7 @@ index ad105b3d3..1a9575eda 100644
  #include <cstdint>
  
  #include "protocol/renderer_style.pb.h"
-@@ -45,6 +47,23 @@ double GetDPIScalingFactor(uint32_t dpi);
+@@ -45,6 +47,26 @@ double GetDPIScalingFactor(uint32_t dpi);
  // coordinates. Falls back to USER_DEFAULT_SCREEN_DPI on failure.
  uint32_t GetDpiForPoint(int x, int y);
  
@@ -40304,6 +40730,9 @@ index ad105b3d3..1a9575eda 100644
 +
 +// Asteria: 選んでいる行の虹色(青→紫→桃)を、地の色に薄く重ねた色。position は、左の端が 0、右の端が 1。
 +COLORREF GetSelectedRowColor(double position, COLORREF background, bool dark);
++
++// Asteria: 「思考中...」の 3 つの点(#481)の色。`dot` は左から 0〜2、`seconds` は待ち始めてからの秒数。
++COLORREF GetThinkingDotColor(int dot, double seconds, COLORREF background);
 +
 +// Asteria: 設定の配色(config の asteria_candidate_theme)と Windows のアプリの明るさから、
 +// 候補の窓を暗い配色にするかを決める(issue #353)。0 = 暗い(既定)、1 = 明るい、2 = Windows に合わせる。
@@ -40503,7 +40932,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..cb4a15af6 100644
+index 4bbcddeca..e629053f6 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -40539,7 +40968,7 @@ index 4bbcddeca..cb4a15af6 100644
          "//dictionary:pos_matcher",
          "//protocol:commands_cc_proto",
          "//request:conversion_request",
-@@ -663,10 +668,31 @@ mozc_cc_test(
+@@ -663,11 +668,57 @@ mozc_cc_test(
      ],
  )
  
@@ -40564,15 +40993,41 @@ index 4bbcddeca..cb4a15af6 100644
 +    visibility = ["//win32/installer:__pkg__"],
 +)
 +
++# Asteria: カタカナ語から英語の綴りを作る(#482)。
++mozc_cc_library(
++    name = "asteria_katakana_english",
++    srcs = ["asteria_katakana_english.cc"],
++    hdrs = ["asteria_katakana_english.h"],
++    deps = [
++        "//base:util",
++        "@com_google_absl//absl/container:flat_hash_map",
++        "@com_google_absl//absl/container:flat_hash_set",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_test(
++    name = "asteria_katakana_english_test",
++    size = "small",
++    srcs = ["asteria_katakana_english_test.cc"],
++    deps = [
++        ":asteria_katakana_english",
++        "//testing:gunit_main",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
  mozc_cc_library(
      name = "english_variants_rewriter",
      srcs = ["english_variants_rewriter.cc"],
 -    hdrs = ["english_variants_rewriter.h"],
 +    hdrs = ["english_variants_rewriter.h", "kotori_english_dictionary.inc"],
      deps = [
++        ":asteria_katakana_english",
          ":rewriter_interface",
          "//base:util",
-@@ -678,6 +704,7 @@ mozc_cc_library(
+         "//converter:attribute",
+@@ -678,6 +729,7 @@ mozc_cc_library(
          "@com_google_absl//absl/container:flat_hash_set",
          "@com_google_absl//absl/log:check",
          "@com_google_absl//absl/strings",
@@ -40580,7 +41035,7 @@ index 4bbcddeca..cb4a15af6 100644
      ],
      alwayslink = 1,
  )
-@@ -690,10 +717,12 @@ mozc_cc_test(
+@@ -690,10 +742,12 @@ mozc_cc_test(
          ":english_variants_rewriter",
          ":rewriter_interface",
          "//converter:attribute",
@@ -40593,7 +41048,7 @@ index 4bbcddeca..cb4a15af6 100644
          "//request:conversion_request",
          "//testing:gunit_main",
          "//testing:mozctest",
-@@ -1152,6 +1181,7 @@ mozc_cc_library(
+@@ -1152,6 +1206,7 @@ mozc_cc_library(
      hdrs = ["zipcode_rewriter.h"],
      deps = [
          ":rewriter_interface",
@@ -40601,7 +41056,7 @@ index 4bbcddeca..cb4a15af6 100644
          "//converter:attribute",
          "//converter:segments",
          "//dictionary:pos_matcher",
-@@ -1433,6 +1463,8 @@ mozc_cc_library(
+@@ -1433,6 +1488,8 @@ mozc_cc_library(
          "//base/container:serialized_string_array",
          "//converter:attribute",
          "//converter:segments",
@@ -40610,7 +41065,7 @@ index 4bbcddeca..cb4a15af6 100644
          "//engine:modules",
          "//protocol:commands_cc_proto",
          "//protocol:config_cc_proto",
-@@ -1449,18 +1481,24 @@ mozc_cc_test(
+@@ -1449,18 +1506,24 @@ mozc_cc_test(
      deps = [
          ":correction_rewriter",
          ":rewriter_interface",
@@ -40635,7 +41090,7 @@ index 4bbcddeca..cb4a15af6 100644
          "@com_google_absl//absl/container:flat_hash_map",
          "@com_google_absl//absl/strings",
          "@com_google_absl//absl/types:span",
-@@ -1535,7 +1573,11 @@ mozc_cc_library(
+@@ -1535,7 +1598,11 @@ mozc_cc_library(
          ":focus_candidate_rewriter",
          ":fortune_rewriter",
          ":ivs_variants_rewriter",
@@ -40647,7 +41102,7 @@ index 4bbcddeca..cb4a15af6 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1785,448 @@ mozc_cc_test(
+@@ -1743,3 +1810,448 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -41631,6 +42086,485 @@ index 000000000..298979a3c
 +}  // namespace mozc
 +
 +#endif  // MOZC_REWRITER_ASTERIA_ENGINE_CLIENT_H_
+diff --git a/src/rewriter/asteria_katakana_english.cc b/src/rewriter/asteria_katakana_english.cc
+new file mode 100644
+index 000000000..a84df6cd7
+--- /dev/null
++++ b/src/rewriter/asteria_katakana_english.cc
+@@ -0,0 +1,332 @@
++// Asteria: カタカナ語から英語の綴りを作る(#482、docs/adr/0122)。
++#include "rewriter/asteria_katakana_english.h"
++
++#include <algorithm>
++#include <cstddef>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "absl/container/flat_hash_map.h"
++#include "absl/container/flat_hash_set.h"
++#include "absl/strings/ascii.h"
++#include "absl/strings/match.h"
++#include "absl/strings/str_cat.h"
++#include "absl/strings/str_replace.h"
++#include "absl/strings/string_view.h"
++#include "base/util.h"
++
++namespace mozc::asteria {
++namespace {
++
++// 後ろの語と 1 語につなげて書く、語の頭につくもの。
++struct Part {
++  absl::string_view katakana;
++  const char* english;
++};
++constexpr Part kPrefixes[] = {
++    {"マルチ", "multi"},   {"スーパー", "super"}, {"マイクロ", "micro"},
++    {"インター", "inter"}, {"オート", "auto"},    {"セミ", "semi"},
++    {"ミニ", "mini"},      {"メガ", "mega"},      {"ウルトラ", "ultra"},
++    {"ハイパー", "hyper"}, {"トランス", "trans"}, {"サブ", "sub"},
++    {"プレ", "pre"},       {"アンチ", "anti"},    {"ノン", "non"},
++    {"モノ", "mono"},      {"テレ", "tele"},      {"バイオ", "bio"},
++    {"エコ", "eco"},       {"ナノ", "nano"},      {"ギガ", "giga"},
++    {"サイバー", "cyber"}, {"メタ", "meta"},      {"オーバー", "over"},
++    {"アンダー", "under"},
++};
++
++// 辞書にない短い語と、辞書の 1 番目がふだん使う綴りではない語。
++constexpr Part kWords[] = {
++    {"アウト", "out"},         {"アップ", "up"},
++    {"ウェブ", "web"},         {"エンド", "end"},
++    {"オフ", "off"},           {"オール", "all"},
++    {"カラー", "color"},       {"カード", "card"},
++    {"ガス", "gas"},           {"キー", "key"},
++    {"クエスト", "quest"},     {"クラブ", "club"},
++    {"コード", "code"},        {"サイト", "site"},
++    {"サインイン", "sign in"}, {"スマートホン", "smartphone"},
++    {"センター", "center"},    {"ゼロ", "zero"},
++    {"タイム", "time"},        {"ダウン", "down"},
++    {"ツール", "tool"},        {"テンプレート", "template"},
++    {"デスク", "desk"},        {"データ", "data"},
++    {"トップ", "top"},         {"ドア", "door"},
++    {"ウイルス", "virus"},     {"ナイト", "night"},
++    {"ニュー", "new"},
++    {"ネット", "net"},         {"ハイ", "high"},
++    {"ハード", "hard"},        {"バス", "bus"},
++    {"バック", "back"},        {"バー", "bar"},
++    {"ファースト", "first"},   {"フォン", "phone"},
++    {"フル", "full"},          {"フロー", "flow"},
++    {"プレイヤー", "player"},  {"プレーヤー", "player"},
++    {"ページ", "page"},        {"ベスト", "best"},
++    {"ベース", "base"},        {"ホン", "phone"},
++    {"ボール", "ball"},        {"マウス", "mouse"},
++    {"マネージャ", "manager"}, {"マネージャー", "manager"},
++    {"メール", "mail"},        {"ライト", "light"},
++    {"ライン", "line"},        {"ラスト", "last"},
++    {"リンク", "link"},        {"レイン", "rain"},
++    {"レベル", "level"},       {"ロング", "long"},
++    {"ロード", "road"},        {"ロー", "low"},
++    {"ワン", "one"},
++};
++
++template <size_t N>
++const char* FindPart(const Part (&parts)[N], absl::string_view katakana) {
++  for (const Part& part : parts) {
++    if (part.katakana == katakana) return part.english;
++  }
++  return nullptr;
++}
++
++// 音の骨組み。母音とのばす音・小さい「ッ」は、日本語と英語で違いが大きいので見ない。
++enum Sound : char {
++  kK = 'K',     // カ・ガ行、c・k・q・g
++  kG = 'G',     // g の後ろが e・i・y(ガ行かジャ行か、綴りだけでは決まらない)
++  kS = 'S',     // サ・ザ行、s・z・j・sh・th
++  kT = 'T',     // タ・ダ行、t・d
++  kC = 'C',     // チ・ヂ、ch
++  kN = 'N',     // ナ・マ行・ン、n・m
++  kF = 'F',     // ハ行、f・h・ph
++  kB = 'B',     // バ行・ヴ、b・v
++  kP = 'P',     // パ行、p
++  kR = 'R',     // ラ行、l・r
++};
++
++char KatakanaSound(absl::string_view c) {
++  static const auto* const kSounds = [] {
++    auto* sounds = new absl::flat_hash_map<std::string, char>();
++    constexpr std::pair<absl::string_view, Sound> kRows[] = {
++        {"カキクケコガギグゲゴ", kK}, {"サシスセソザジズゼゾ", kS},
++        {"タテトダデドツヅ", kT},     {"チヂ", kC},
++        {"ナニヌネノマミムメモン", kN}, {"ハヒフヘホ", kF},
++        {"バビブベボヴ", kB},         {"パピプペポ", kP},
++        {"ラリルレロ", kR},
++    };
++    for (const auto& [row, sound] : kRows) {
++      for (const std::string& one : Util::SplitStringToUtf8Chars(row)) {
++        (*sounds)[one] = sound;
++      }
++    }
++    return sounds;
++  }();
++  const auto it = kSounds->find(c);
++  return it == kSounds->end() ? 0 : it->second;
++}
++
++struct EnglishSound {
++  char sound;
++  // カタカナに現れなくても、おかしくない度合い(小さいほど、現れなくてよい)。
++  double weight;
++};
++
++bool IsVowel(char c) { return absl::StrContains("aeiouy", c); }
++
++std::vector<EnglishSound> EnglishSounds(absl::string_view english) {
++  const std::string w = absl::AsciiStrToLower(english);
++  std::vector<EnglishSound> sounds;
++  const auto starts = [&](size_t i, absl::string_view s) {
++    return absl::StartsWith(absl::string_view(w).substr(i), s);
++  };
++  for (size_t i = 0; i < w.size(); ++i) {
++    const char c = w[i];
++    const char next = i + 1 < w.size() ? w[i + 1] : '\0';
++    if (starts(i, "ph")) {
++      sounds.push_back({kF, 1}), ++i;
++    } else if (starts(i, "gh")) {
++      sounds.push_back({kK, 0.2}), ++i;
++    } else if (starts(i, "sh") || starts(i, "th")) {
++      sounds.push_back({kS, 1}), ++i;
++    } else if (starts(i, "ch")) {
++      sounds.push_back({kC, 1}), ++i;
++    } else if (starts(i, "ck")) {
++      sounds.push_back({kK, 1}), ++i;
++    } else if (starts(i, "wh")) {
++      sounds.push_back({kF, 0.2}), ++i;
++    } else if (i == 0 && (starts(i, "kn") || starts(i, "wr") || starts(i, "ps"))) {
++      continue;  // 頭の k・w・p は読まない。
++    } else if (c == next && !IsVowel(c)) {
++      continue;  // 重ねた字は 1 つ。
++    } else if ((c == 'c' || c == 'g') && next != '\0' && absl::StrContains("eiy", next)) {
++      sounds.push_back({c == 'c' ? kS : kG, 1});
++    } else if (absl::StrContains("kcqg", c)) {
++      sounds.push_back({kK, 1});
++    } else if (c == 'x') {
++      sounds.push_back({kK, 0.5});
++      sounds.push_back({kS, 1});
++    } else if (absl::StrContains("szj", c)) {
++      // 「ツ」は ts の 1 音(nuts → ナッツ)。
++      const bool in_tsu = i > 0 && w[i - 1] == 't' && next == '\0';
++      sounds.push_back({kS, in_tsu ? 0.3 : 1});
++    } else if (c == 't' || c == 'd') {
++      // beads・catchy・widget の d・t は、次の音に入る。
++      const bool joins_next = next == 's' || starts(i, "dg") || starts(i, "tch");
++      sounds.push_back({kT, joins_next ? 0.2 : next != '\0' ? 1 : 0.6});
++    } else if (c == 'n' || c == 'm') {
++      sounds.push_back({kN, 1});
++    } else if (c == 'b' || c == 'v') {
++      sounds.push_back({kB, 1});
++    } else if (c == 'p') {
++      sounds.push_back({kP, 1});
++    } else if (c == 'f') {
++      sounds.push_back({kF, 1});
++    } else if (c == 'h') {
++      sounds.push_back({kF, 0.3});
++    } else if (c == 'l') {
++      sounds.push_back({kR, 0.8});
++    } else if (c == 'r') {
++      // 母音の前でない r は、カタカナではのばす音になる(server → サーバー)。
++      const bool read = next != '\0' && IsVowel(next) &&
++                        absl::string_view(w).substr(i) != "re";
++      sounds.push_back({kR, read ? 1 : 0.1});
++    }
++  }
++  return sounds;
++}
++
++double SoundDifference(char a, char b) {
++  if (a == b) return 0;
++  if (a > b) std::swap(a, b);
++  const auto is = [&](char x, char y) {
++    return (a == x && b == y) || (a == y && b == x);
++  };
++  if (is(kG, kK) || is(kG, kS)) return 0;
++  if (is(kC, kS) || is(kC, kT) || is(kS, kT) || is(kC, kK) || is(kC, kG) ||
++      is(kB, kP) || is(kB, kF) || is(kF, kP)) {
++    return 0.5;
++  }
++  return 1.3;
++}
++
++// 英単語を 1 つ。辞書にふだん使う綴りがなければ空。
++std::string FindWord(absl::string_view katakana,
++                     const KatakanaEnglishLookup& lookup) {
++  if (const char* word = FindPart(kWords, katakana)) return word;
++  for (const std::string& english : lookup(katakana)) {
++    if (!absl::StrContains(english, ' ') && IsKatakanaSpelling(katakana, english)) {
++      return english;
++    }
++  }
++  return "";
++}
++
++struct Compound {
++  std::vector<std::string> words;
++  bool joined = false;  // 1 番目が、つなげて書くもの(multi など)
++};
++
++// `chars[begin..]` を、`count` 語に区切る。前の語が長い区切りを先に試す。
++bool Split(const std::vector<std::string>& chars, size_t begin, int count,
++           const KatakanaEnglishLookup& lookup, Compound* compound) {
++  constexpr size_t kMinChars = 2;
++  if (count == 1) {
++    std::string rest;
++    for (size_t i = begin; i < chars.size(); ++i) rest += chars[i];
++    std::string word = FindWord(rest, lookup);
++    if (word.empty()) return false;
++    compound->words.push_back(std::move(word));
++    return true;
++  }
++  for (size_t end = chars.size() - kMinChars; end >= begin + kMinChars; --end) {
++    // 語の頭にならない字の前では区切らない。
++    if (absl::StrContains("ーッャュョァィゥェォン", chars[end])) continue;
++    std::string head;
++    for (size_t i = begin; i < end; ++i) head += chars[i];
++    const char* prefix = begin == 0 ? FindPart(kPrefixes, head) : nullptr;
++    std::string word = prefix ? prefix : FindWord(head, lookup);
++    if (word.empty()) continue;
++    const size_t size = compound->words.size();
++    compound->words.push_back(std::move(word));
++    if (Split(chars, end, count - 1, lookup, compound)) {
++      if (prefix) compound->joined = true;
++      return true;
++    }
++    compound->words.resize(size);
++  }
++  return false;
++}
++
++std::string Capitalized(absl::string_view word) {
++  std::string result(word);
++  // iPhone・CNAP のように決まった書き方のある語は変えない。
++  if (word == absl::AsciiStrToLower(word)) Util::CapitalizeString(&result);
++  return result;
++}
++
++}  // namespace
++
++bool IsKatakanaSpelling(absl::string_view katakana, absl::string_view english) {
++  std::string a;
++  for (const std::string& c : Util::SplitStringToUtf8Chars(katakana)) {
++    if (const char sound = KatakanaSound(c)) a.push_back(sound);
++  }
++  const std::vector<EnglishSound> b = EnglishSounds(english);
++  std::vector<double> row(b.size() + 1, 0);
++  for (size_t j = 0; j < b.size(); ++j) row[j + 1] = row[j] + b[j].weight;
++  for (size_t i = 0; i < a.size(); ++i) {
++    double diagonal = row[0];
++    row[0] += 1;
++    for (size_t j = 0; j < b.size(); ++j) {
++      const double cost = std::min({row[j + 1] + 1, row[j] + b[j].weight,
++                                    diagonal + SoundDifference(a[i], b[j].sound)});
++      diagonal = row[j + 1];
++      row[j + 1] = cost;
++    }
++  }
++  // 音 1 つあたりの違い。辞書の 20,927 組で、綴りと訳語が分かれるところ。
++  return row.back() <= 0.42 * std::max<double>(a.size(), 1.5);
++}
++
++KatakanaEnglish FindKatakanaEnglish(absl::string_view katakana,
++                                    const KatakanaEnglishLookup& lookup) {
++  KatakanaEnglish result;
++  absl::flat_hash_set<std::string> seen;
++  const auto add = [&](std::string english) {
++    if (seen.insert(english).second) result.spellings.push_back(std::move(english));
++  };
++  std::vector<std::string> words;
++  if (const char* word = FindPart(kWords, katakana)) words.push_back(word);
++  for (std::string& english : lookup(katakana)) {
++    // 空白を含むのは、綴りではなく訳語(dark gray、talkative person など)なので出さない。
++    if (absl::StrContains(english, ' ')) continue;
++    if (!IsKatakanaSpelling(katakana, english)) {
++      result.others.push_back(std::move(english));
++    } else if (std::find(words.begin(), words.end(), english) == words.end()) {
++      words.push_back(std::move(english));
++    }
++  }
++  if (!words.empty()) {
++    const std::string first = words.front();
++    // multi-media のように区切った綴りは、つなげた形も出す。
++    if (absl::StrContains(first, '-')) add(absl::StrReplaceAll(first, {{"-", ""}}));
++    add(first);
++    add(Capitalized(first));
++    for (size_t i = 1; i < words.size(); ++i) add(std::move(words[i]));
++    return result;
++  }
++
++  const std::vector<std::string> chars = Util::SplitStringToUtf8Chars(katakana);
++  if (chars.size() < 5) return result;
++  Compound compound;
++  for (const int count : {2, 3}) {
++    if (chars.size() < 2 * static_cast<size_t>(count)) break;
++    if (Split(chars, 0, count, lookup, &compound)) break;
++  }
++  if (compound.words.empty()) return result;
++  std::string spaced, titled, camel;
++  for (size_t i = 0; i < compound.words.size(); ++i) {
++    const std::string& word = compound.words[i];
++    const absl::string_view space =
++        i == 0 || (i == 1 && compound.joined) ? "" : " ";
++    absl::StrAppend(&spaced, space, word);
++    absl::StrAppend(&titled, space,
++                    i == 1 && compound.joined ? word : Capitalized(word));
++    absl::StrAppend(&camel, Capitalized(word));
++  }
++  add(std::move(spaced));
++  if (!compound.joined) add(std::move(titled));
++  add(std::move(camel));
++  return result;
++}
++
++}  // namespace mozc::asteria
+diff --git a/src/rewriter/asteria_katakana_english.h b/src/rewriter/asteria_katakana_english.h
+new file mode 100644
+index 000000000..5f4f2d80a
+--- /dev/null
++++ b/src/rewriter/asteria_katakana_english.h
+@@ -0,0 +1,34 @@
++// Asteria: カタカナ語から英語の綴りを作る(#482、docs/adr/0122)。辞書の引き方は呼び出し側が渡す。
++#ifndef MOZC_REWRITER_ASTERIA_KATAKANA_ENGLISH_H_
++#define MOZC_REWRITER_ASTERIA_KATAKANA_ENGLISH_H_
++
++#include <functional>
++#include <string>
++#include <vector>
++
++#include "absl/strings/string_view.h"
++
++namespace mozc::asteria {
++
++// カタカナ語の英語表記を、辞書の順に返す。
++using KatakanaEnglishLookup =
++    std::function<std::vector<std::string>(absl::string_view katakana)>;
++
++// `english` が `katakana` を英語で綴ったものなら true(タイプ → type)。訳語(タイプ → kind)は false。
++bool IsKatakanaSpelling(absl::string_view katakana, absl::string_view english);
++
++struct KatakanaEnglish {
++  // 綴り。使う人が探しているものとして、上に出す(create・Create)。
++  std::vector<std::string> spellings;
++  // 訳語など、音の違うもの。一覧の後ろに出す。
++  std::vector<std::string> others;
++};
++
++// カタカナ語の英語表記。辞書にない語は、2〜3 語に区切ってつなぐ(マルチタイプ → multitype・MultiType、
++// クラウドサービス → cloud service・Cloud Service・CloudService)。区切れなければ空。
++KatakanaEnglish FindKatakanaEnglish(absl::string_view katakana,
++                                    const KatakanaEnglishLookup& lookup);
++
++}  // namespace mozc::asteria
++
++#endif  // MOZC_REWRITER_ASTERIA_KATAKANA_ENGLISH_H_
+diff --git a/src/rewriter/asteria_katakana_english_test.cc b/src/rewriter/asteria_katakana_english_test.cc
+new file mode 100644
+index 000000000..7c7fad192
+--- /dev/null
++++ b/src/rewriter/asteria_katakana_english_test.cc
+@@ -0,0 +1,95 @@
++// Asteria: カタカナ語から英語の綴りを作る(#482)。
++#include "rewriter/asteria_katakana_english.h"
++
++#include <map>
++#include <string>
++#include <vector>
++
++#include "absl/strings/string_view.h"
++#include "testing/gmock.h"
++#include "testing/gunit.h"
++
++namespace mozc::asteria {
++namespace {
++
++using ::testing::ElementsAre;
++using ::testing::IsEmpty;
++
++std::vector<std::string> Lookup(absl::string_view katakana) {
++  static const auto* const kEntries =
++      new std::map<std::string, std::vector<std::string>, std::less<>>({
++          {"クリエイト", {"create"}},
++          {"クリエイター", {"creator", "inventor", "developer"}},
++          {"タイプ", {"type", "kind", "sort", "style"}},
++          {"マルチメディア", {"multi-media"}},
++          {"クラウド", {"cloud", "crowd"}},
++          {"サービス", {"service", "support system"}},
++          {"アイフォン", {"iPhone"}},
++          {"ケース", {"case"}},
++          {"キリン", {"giraffe"}},
++          {"ビール", {"beer"}},
++          {"テンプレート", {"temperate", "template"}},
++          {"ダークグレー", {"dark gray"}},
++          {"サイエンス", {"science"}},
++          {"スクール", {"school"}},
++      });
++  const auto it = kEntries->find(katakana);
++  return it == kEntries->end() ? std::vector<std::string>() : it->second;
++}
++
++TEST(AsteriaKatakanaEnglishTest, TellsSpellingsFromTranslations) {
++  for (const auto& [katakana, english] :
++       std::vector<std::pair<absl::string_view, absl::string_view>>{
++           {"タイプ", "type"}, {"サーバー", "server"}, {"ナイト", "knight"},
++           {"ライト", "right"}, {"レビュー", "review"}, {"テクスチャー", "texture"},
++           {"ナッツ", "nuts"}, {"ウィジェット", "widget"}, {"ジュエリー", "jewellery"}}) {
++    EXPECT_TRUE(IsKatakanaSpelling(katakana, english)) << katakana << " " << english;
++  }
++  for (const auto& [katakana, english] :
++       std::vector<std::pair<absl::string_view, absl::string_view>>{
++           {"タイプ", "kind"}, {"タイプ", "style"}, {"クリエイター", "inventor"},
++           {"スーパー", "supermarket"}, {"メリット", "advantage"}, {"キリン", "giraffe"},
++           {"アンケート", "questionnaire"}}) {
++    EXPECT_FALSE(IsKatakanaSpelling(katakana, english)) << katakana << " " << english;
++  }
++}
++
++TEST(AsteriaKatakanaEnglishTest, WordsInTheDictionary) {
++  EXPECT_THAT(FindKatakanaEnglish("クリエイト", Lookup).spellings,
++              ElementsAre("create", "Create"));
++  const KatakanaEnglish creator = FindKatakanaEnglish("クリエイター", Lookup);
++  EXPECT_THAT(creator.spellings, ElementsAre("creator", "Creator"));
++  EXPECT_THAT(creator.others, ElementsAre("inventor", "developer"));
++  // 決まった書き方のある語は、そのまま。
++  EXPECT_THAT(FindKatakanaEnglish("アイフォン", Lookup).spellings, ElementsAre("iPhone"));
++  EXPECT_THAT(FindKatakanaEnglish("マルチメディア", Lookup).spellings,
++              ElementsAre("multimedia", "multi-media", "Multi-media"));
++  // ふだん使う綴りを先に。
++  EXPECT_THAT(FindKatakanaEnglish("テンプレート", Lookup).spellings,
++              ElementsAre("template", "Template", "temperate"));
++  EXPECT_THAT(FindKatakanaEnglish("ダークグレー", Lookup).spellings, IsEmpty());
++}
++
++TEST(AsteriaKatakanaEnglishTest, JoinsWords) {
++  EXPECT_THAT(FindKatakanaEnglish("マルチタイプ", Lookup).spellings,
++              ElementsAre("multitype", "MultiType"));
++  EXPECT_THAT(FindKatakanaEnglish("クラウドサービス", Lookup).spellings,
++              ElementsAre("cloud service", "Cloud Service", "CloudService"));
++  EXPECT_THAT(FindKatakanaEnglish("アイフォンケース", Lookup).spellings,
++              ElementsAre("iPhone case", "iPhone Case", "iPhoneCase"));
++  EXPECT_THAT(FindKatakanaEnglish("サイエンスハイスクール", Lookup).spellings,
++              ElementsAre("science high school", "Science High School",
++                          "ScienceHighSchool"));
++}
++
++TEST(AsteriaKatakanaEnglishTest, DoesNotInventWords) {
++  // 訳語はつながない(giraffe beer)。
++  EXPECT_THAT(FindKatakanaEnglish("キリンビール", Lookup).spellings, IsEmpty());
++  // 片方でも分からなければ作らない。短い語も区切らない。
++  EXPECT_THAT(FindKatakanaEnglish("クラウドフレア", Lookup).spellings, IsEmpty());
++  EXPECT_THAT(FindKatakanaEnglish("ハイハイ", Lookup).spellings, IsEmpty());
++  EXPECT_THAT(FindKatakanaEnglish("", Lookup).spellings, IsEmpty());
++}
++
++}  // namespace
++}  // namespace mozc::asteria
 diff --git a/src/rewriter/asteria_typed_english_rewriter.cc b/src/rewriter/asteria_typed_english_rewriter.cc
 new file mode 100644
 index 000000000..1f5afbb90
@@ -44550,10 +45484,10 @@ index 45562b0a6..978aa14ca 100644
    auto table = std::make_shared<composer::Table>();
    const commands::Request request;
 diff --git a/src/rewriter/english_variants_rewriter.cc b/src/rewriter/english_variants_rewriter.cc
-index b75c03feb..db620a00a 100644
+index b75c03feb..708569096 100644
 --- a/src/rewriter/english_variants_rewriter.cc
 +++ b/src/rewriter/english_variants_rewriter.cc
-@@ -29,16 +29,20 @@
+@@ -29,26 +29,98 @@
  
  #include "rewriter/english_variants_rewriter.h"
  
@@ -44569,12 +45503,17 @@ index b75c03feb..db620a00a 100644
 +#include "absl/strings/ascii.h"
  #include "absl/strings/match.h"
  #include "absl/strings/str_cat.h"
++#include "absl/strings/str_replace.h"
  #include "absl/strings/string_view.h"
 +#include "absl/types/span.h"
  #include "base/util.h"
  #include "converter/attribute.h"
  #include "converter/candidate.h"
-@@ -49,6 +53,35 @@
+ #include "converter/segments.h"
+ #include "protocol/commands.pb.h"
+ #include "request/conversion_request.h"
++#include "rewriter/asteria_katakana_english.h"
+ #include "rewriter/rewriter_interface.h"
  
  namespace mozc {
  
@@ -44605,12 +45544,49 @@ index b75c03feb..db620a00a 100644
 +  return {first, static_cast<size_t>(last - first)};
 +}
 +
++std::vector<std::string> LookUpKatakanaEnglish(absl::string_view katakana) {
++  std::vector<std::string> result;
++  for (const KatakanaEnglishEntry& entry : KatakanaEnglishVariants(katakana)) {
++    result.push_back(entry.english);
++  }
++  return result;
++}
++
++// Asteria: カタカナと、漢字・ひらがな・英字の混ざった候補(栗エイト、マルチType)。外来語を打っているときは、
++// 別の言葉に区切り間違えたもの。
++bool IsPatchedKatakana(absl::string_view value) {
++  bool katakana = false, other = false;
++  for (const char32_t c : Util::Utf8ToUtf32(value)) {
++    if (c == U'・' || c == U'ー') continue;
++    (Util::GetScriptType(c) == Util::KATAKANA ? katakana : other) = true;
++  }
++  return katakana && other;
++}
++
++// 2 番目以降にある、`value` と同じ候補の位置。なければ 0。
++size_t FindValue(const Segment& segment, absl::string_view value) {
++  for (size_t i = 1; i < segment.candidates_size(); ++i) {
++    if (segment.candidate(i).value == value) return i;
++  }
++  return 0;
++}
++
++// 1 番目がカタカナ語のとき、英語の綴りを入れる位置。珈琲のような別の書き方は上に残す。
++size_t FindEnglishPosition(const Segment& segment) {
++  const size_t end =
++      std::min<size_t>(segment.candidates_size(), kKotoriTopKatakanaEnglishPosition);
++  for (size_t i = 1; i < end; ++i) {
++    if (IsPatchedKatakana(segment.candidate(i).value)) return i;
++  }
++  return end;
++}
++
 +}  // namespace
 +
  // Add space-prefixed variants to enable Space-joined English words conversion.
  // 'Google Japan' consists of 'ぐーぐる': 'Google', and 'じゃぱん': 'Japan'
  // Therefore, when a user types 'ぐーぐるじゃぱん', it will be 'GoogleJapan'
-@@ -141,28 +174,79 @@ bool EnglishVariantsRewriter::IsEnglishCandidate(
+@@ -141,28 +213,106 @@ bool EnglishVariantsRewriter::IsEnglishCandidate(
  }
  
  bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
@@ -44641,42 +45617,69 @@ index b75c03feb..db620a00a 100644
 +        original_candidate->content_value.empty()
 +            ? absl::string_view(original_candidate->value)
 +            : absl::string_view(original_candidate->content_value);
-+    const auto variants = katakana_english ? KatakanaEnglishVariants(katakana)
-+                                           : absl::Span<const KatakanaEnglishEntry>();
-+    if (!variants.empty()) {
-+      // Asteria: 英語表記は一覧の後ろに置く(Issue #208)。カタカナのすぐ下に入れると、「ないと」で
-+      // night・knight が「ないと」「無いと」より上に来た。同じ読みの優先順を保ち、同じ値を重複挿入しない。
-+      // ただし 1 番目がそのカタカナ(ヨット)なら、利用者は外来語を打っているので、英語表記(yacht)を
-+      // 最初のページの 5 番目に出す(Google 日本語入力と同じく見つけられるように)。
-+      size_t next_pos = seg->candidates_size();
-+      if (i == 0 && Util::IsScriptType(katakana, Util::KATAKANA)) {
-+        next_pos = std::min<size_t>(next_pos, kKotoriTopKatakanaEnglishPosition);
-+      }
-+      for (const auto& variant : variants) {
-+        const char* english = variant.english;
-+        // 空白を含むのは外来語の綴りではなく訳語(dark gray、talkative person など)なので出さない。
-+        if (absl::StrContains(english, ' ')) continue;
++    // Asteria: カタカナ語の英語表記(#482、docs/adr/0122)。1 番目がそのカタカナなら、利用者は外来語を
++    // 打っているので、綴り(create)は、カタカナと漢字の混ざった候補(栗エイト)より上に出す。訳語
++    // (クリエイター → inventor)と、1 番目でないカタカナの英語は、一覧の後ろに置く(Issue #208。「ないと」で
++    // night・knight が「ないと」「無いと」より上に来ないように)。
++    const bool is_katakana = Util::IsScriptType(
++        absl::StrReplaceAll(katakana, {{"・", ""}}), Util::KATAKANA);
++    const asteria::KatakanaEnglish english =
++        katakana_english && is_katakana
++            ? asteria::FindKatakanaEnglish(katakana, LookUpKatakanaEnglish)
++            : asteria::KatakanaEnglish();
++    if (!english.spellings.empty() || !english.others.empty()) {
++      const bool at_top = i == 0 && expand_case;
++      const auto insert = [&](absl::string_view word, size_t position) {
 +        const std::string new_value =
-+            absl::StrCat(english, original_candidate->content_value.empty()
-+                                     ? absl::string_view()
-+                                     : original_candidate->functional_value());
-+        if (original_english_spellings.contains(absl::AsciiStrToLower(english))) {
++            absl::StrCat(word, original_candidate->content_value.empty()
++                                   ? absl::string_view()
++                                   : original_candidate->functional_value());
++        if (original_english_spellings.contains(absl::AsciiStrToLower(word)) ||
++            !original_candidates.insert(new_value).second) {
++          return false;
++        }
++        modified = true;
++        converter::Candidate* new_candidate = seg->insert_candidate(position);
++        DCHECK(new_candidate);
++        // 挿入で動くことがあるので、もとの候補は引き直す。
++        *new_candidate = seg->candidate(i);
++        new_candidate->value = new_value;
++        new_candidate->content_value = std::string(word);
++        new_candidate->inner_segment_boundary.clear();
++        new_candidate->description.clear();
++        new_candidate->kotori_ai_evaluated = false;
++        new_candidate->kotori_corrected_reading.clear();
++        new_candidate->kotori_confident_prediction = false;
++        new_candidate->attributes |= converter::Attribute::NO_VARIANTS_EXPANSION;
++        return true;
++      };
++      size_t next_pos = at_top ? FindEnglishPosition(*seg) : seg->candidates_size();
++      absl::flat_hash_set<std::string> letters;
++      for (const std::string& word : english.spellings) {
++        // 大文字・空白だけが違う綴り(Create、CloudService)は、上に出すときだけ並べる。
++        const bool first = letters
++                               .insert(absl::StrReplaceAll(
++                                   absl::AsciiStrToLower(word), {{" ", ""}}))
++                               .second;
++        if (!first && !at_top) continue;
++        // すでに下の方にある綴りは、ここまで上げる。上にあるものは動かさない。
++        if (const size_t found = at_top ? FindValue(*seg, word) : 0; found > 0) {
++          if (found > next_pos) {
++            seg->move_candidate(found, next_pos);
++            modified = true;
++          }
++          if (found >= next_pos) ++next_pos;
 +          continue;
 +        }
-+        if (original_candidates.insert(new_value).second) {
-+          modified = true;
-+          converter::Candidate* new_candidate = seg->insert_candidate(next_pos++);
-+          DCHECK(new_candidate);
-+          *new_candidate = *original_candidate;
-+          new_candidate->value = new_value;
-+          new_candidate->content_value = english;
-+          new_candidate->inner_segment_boundary.clear();
-+          new_candidate->description.clear();
-+          new_candidate->kotori_ai_evaluated = false;
-+          new_candidate->kotori_corrected_reading.clear();
-+          new_candidate->kotori_confident_prediction = false;
-+          new_candidate->attributes |= converter::Attribute::NO_VARIANTS_EXPANSION;
-+        }
++        if (insert(word, next_pos)) ++next_pos;
++      }
++      // 綴りが分からない語(ヨット → yacht)は、最初のページの 5 番目に出す。
++      size_t others_pos = seg->candidates_size();
++      if (at_top && english.spellings.empty()) {
++        others_pos = std::min<size_t>(others_pos, kKotoriTopKatakanaEnglishPosition);
++      }
++      for (const std::string& word : english.others) {
++        if (insert(word, others_pos)) ++others_pos;
 +      }
 +      continue;
 +    }
@@ -44697,7 +45700,7 @@ index b75c03feb..db620a00a 100644
        continue;
      }
  
-@@ -246,10 +330,7 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
+@@ -246,10 +396,7 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
  
  int EnglishVariantsRewriter::capability(
      const ConversionRequest& request) const {
@@ -44709,7 +45712,7 @@ index b75c03feb..db620a00a 100644
  }
  
  bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
-@@ -266,7 +347,12 @@ bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
+@@ -266,7 +413,12 @@ bool EnglishVariantsRewriter::Rewrite(const ConversionRequest& request,
      // need_space_prefix = true
      const bool need_space_prefix =
          enable_space_insersion && is_previous_candidate_english;
@@ -44740,7 +45743,7 @@ index 07e114229..959559d9e 100644
    const dictionary::PosMatcher pos_matcher_;
  };
 diff --git a/src/rewriter/english_variants_rewriter_test.cc b/src/rewriter/english_variants_rewriter_test.cc
-index 9c9f95e8f..a59434129 100644
+index 9c9f95e8f..76c4b19af 100644
 --- a/src/rewriter/english_variants_rewriter_test.cc
 +++ b/src/rewriter/english_variants_rewriter_test.cc
 @@ -32,15 +32,18 @@
@@ -44792,7 +45795,7 @@ index 9c9f95e8f..a59434129 100644
    // T13N
    {
      Segments segments;
-@@ -343,6 +369,196 @@ TEST_F(EnglishVariantsRewriterTest, RewriteTest) {
+@@ -343,6 +369,235 @@ TEST_F(EnglishVariantsRewriterTest, RewriteTest) {
    }
  }
  
@@ -44820,7 +45823,9 @@ index 9c9f95e8f..a59434129 100644
 +      candidate->kotori_confident_prediction = true;
 +    }
 +    EXPECT_TRUE(rewriter_->Rewrite(request, &segments));
-+    ASSERT_EQ(seg->candidates_size(), 5);
++    // 変換では、頭を大文字にした綴り(Indexの)も並べる(#482)。
++    const int size = type == ConversionRequest::CONVERSION ? 6 : 5;
++    ASSERT_EQ(seg->candidates_size(), size);
 +    EXPECT_EQ(seg->candidate(0).value, "インデックスの");
 +    int rank = -1;
 +    ASSERT_TRUE(GetRankFromValue(*seg, "indexの", &rank));
@@ -44831,7 +45836,7 @@ index 9c9f95e8f..a59434129 100644
 +    EXPECT_FALSE(english.kotori_ai_evaluated);
 +    EXPECT_FALSE(english.kotori_confident_prediction);
 +    EXPECT_FALSE(rewriter_->Rewrite(request, &segments));
-+    EXPECT_EQ(seg->candidates_size(), 5);
++    EXPECT_EQ(seg->candidates_size(), size);
 +  }
 +}
 +
@@ -44953,6 +45958,43 @@ index 9c9f95e8f..a59434129 100644
 +  EXPECT_EQ(seg->candidate(4).value, "yacht");
 +}
 +
++// Asteria: カタカナ語の綴りは、カタカナと漢字の混ざった候補より上に出す(#482)。訳語は後ろ。
++TEST_F(EnglishVariantsRewriterTest, SpellingComesBeforePatchedKatakana) {
++  const auto rewrite = [&](const std::vector<std::string>& values) {
++    Segments segments;
++    auto* seg = segments.push_back_segment();
++    for (const std::string& value : values) {
++      auto* candidate = seg->add_candidate();
++      candidate->value = value;
++      candidate->content_value = value;
++    }
++    const auto request = ConversionRequestBuilder()
++                             .SetRequestType(ConversionRequest::CONVERSION)
++                             .Build();
++    rewriter_->Rewrite(request, &segments);
++    std::vector<std::string> result;
++    for (size_t i = 0; i < seg->candidates_size(); ++i) {
++      result.push_back(seg->candidate(i).value);
++    }
++    return result;
++  };
++  using Values = std::vector<std::string>;
++  EXPECT_EQ(rewrite({"クリエイト", "繰りエイト", "栗エイト"}),
++            (Values{"クリエイト", "create", "Create", "繰りエイト", "栗エイト"}));
++  EXPECT_EQ(rewrite({"クリエイター", "区リエイター"}),
++            (Values{"クリエイター", "creator", "Creator", "区リエイター", "inventor",
++                    "developer"}));
++  // 辞書にない語は、区切ってつなぐ。
++  EXPECT_EQ(rewrite({"マルチタイプ", "丸地タイプ", "マルチType"}),
++            (Values{"マルチタイプ", "multitype", "MultiType", "丸地タイプ", "マルチType"}));
++  // すでに一覧の下にある綴りは、混ざった候補より上へ動かす。
++  EXPECT_EQ(rewrite({"タイプ", "多イプ", "Type", "type"}),
++            (Values{"タイプ", "type", "Type", "多イプ", "kind", "sort", "style"}));
++  // 別の書き方(珈琲)は上に残す。
++  EXPECT_EQ(rewrite({"コーヒー", "珈琲", "コーヒ居"}),
++            (Values{"コーヒー", "珈琲", "coffee", "Coffee", "コーヒ居"}));
++}
++
 +// Asteria: 設定「カタカナ語を英語に」(use_t13n_conversion)をオフにすると、英語表記を足さない(Issue #208)。
 +TEST_F(EnglishVariantsRewriterTest, KatakanaEnglishFollowsTheSetting) {
 +  Segments segments;
@@ -44989,7 +46031,7 @@ index 9c9f95e8f..a59434129 100644
  TEST_F(EnglishVariantsRewriterTest, Regression3242753) {
    Segments segments;
    const ConversionRequest request;
-@@ -604,7 +820,7 @@ TEST_F(EnglishVariantsRewriterTest, MobileEnvironmentTest) {
+@@ -604,7 +859,7 @@ TEST_F(EnglishVariantsRewriterTest, MobileEnvironmentTest) {
      request.set_mixed_conversion(false);
      const ConversionRequest convreq =
          ConversionRequestBuilder().SetRequest(request).Build();
@@ -64225,7 +65267,7 @@ index 000000000..b07588a38
 +}  // namespace
 +}  // namespace mozc::session
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 8186b0a8d..e2964c423 100644
+index 8186b0a8d..cc12d0b42 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -41,13 +41,17 @@
@@ -64504,15 +65546,17 @@ index 8186b0a8d..e2964c423 100644
          result = CompositionModeHalfASCII(command);
          break;
        case commands::FULL_ASCII:
-@@ -318,6 +538,7 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -317,7 +537,9 @@ bool Session::SendCommand(commands::Command* command) {
+         LOG(ERROR) << "Unknown mode: " << session_command.composition_mode();
          break;
      }
++    AsteriaFollowThinking(command);
      MaybeSetUndoStatus(command);
 +    KotoriNoteCommitted(command->output());
      return result;
    }
  
-@@ -386,6 +607,9 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -386,6 +608,9 @@ bool Session::SendCommand(commands::Command* command) {
      case commands::SessionCommand::UPDATE_COMPOSITION:
        result = UpdateComposition(command);
        break;
@@ -64522,9 +65566,11 @@ index 8186b0a8d..e2964c423 100644
      case commands::SessionCommand::REQUEST_NWP: {
        ConversionPreferences conversion_preferences =
            context_->converter().conversion_preferences();
-@@ -408,10 +632,13 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -407,11 +632,15 @@ bool Session::SendCommand(commands::Command* command) {
+       result = DoNothing(command);
        break;
    }
++  AsteriaFollowThinking(command);
    MaybeSetUndoStatus(command);
 +  KotoriNoteCommitted(command->output());
    return result;
@@ -64536,7 +65582,7 @@ index 8186b0a8d..e2964c423 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -436,6 +663,7 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -436,6 +665,7 @@ bool Session::TestSendKey(commands::Command* command) {
      keymap::DirectInputState::Commands key_command;
      if (!keymap->GetCommandDirect(key, &key_command) ||
          key_command == keymap::DirectInputState::NONE) {
@@ -64544,7 +65590,7 @@ index 8186b0a8d..e2964c423 100644
        return EchoBack(command);
      }
      return DoNothing(command);
-@@ -444,8 +672,7 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -444,8 +674,7 @@ bool Session::TestSendKey(commands::Command* command) {
    // Precomposition
    if (state == ImeContext::PRECOMPOSITION) {
      keymap::PrecompositionState::Commands key_command;
@@ -64554,7 +65600,7 @@ index 8186b0a8d..e2964c423 100644
      const bool result =
          is_suggestion ? keymap->GetCommandZeroQuerySuggestion(key, &key_command)
                        : keymap->GetCommandPrecomposition(key, &key_command);
-@@ -465,6 +692,10 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -465,6 +694,10 @@ bool Session::TestSendKey(commands::Command* command) {
        return EchoBack(command);
      }
  
@@ -64565,7 +65611,7 @@ index 8186b0a8d..e2964c423 100644
      // TODO(komatsu): This is a hack to work around the problem with
      // the inconsistency between TestSendKey and SendKey.
      switch (key_command) {
-@@ -503,11 +734,64 @@ bool Session::TestSendKey(commands::Command* command) {
+@@ -503,11 +736,64 @@ bool Session::TestSendKey(commands::Command* command) {
      return DoNothing(command);
    }
  
@@ -64630,7 +65676,7 @@ index 8186b0a8d..e2964c423 100644
    UpdateTime();
    UpdatePreferences(command);
    TransformInput(command->mutable_input());
-@@ -538,10 +822,257 @@ bool Session::SendKey(commands::Command* command) {
+@@ -538,10 +824,266 @@ bool Session::SendKey(commands::Command* command) {
        break;
    }
  
@@ -64685,6 +65731,15 @@ index 8186b0a8d..e2964c423 100644
 +      commands::SessionCommand::KOTORI_REFRESH_SUGGESTION);
 +  callback->set_delay_millisec(delay);
 +  // Kotori: 読みの編集を続けながら、同じ入力世代のAI結果を待つ。
++}
++
++void Session::AsteriaFollowThinking(commands::Command* command) {
++  const auto& window = command->output().candidate_window();
++  if (window.candidate_size() == 0 ||
++      !window.candidate(0).annotation().asteria_thinking()) {
++    return;
++  }
++  KotoriScheduleRefresh(command, 0, context_->converter().KotoriIsAwaitingAi());
 +}
 +
 +bool Session::KotoriShowsSuggestion() const {
@@ -64888,7 +65943,7 @@ index 8186b0a8d..e2964c423 100644
  bool Session::UpdateCompositionInternal(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
-@@ -594,8 +1125,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
+@@ -594,8 +1136,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
  
    switch (key_command) {
      case keymap::DirectInputState::IME_ON:
@@ -64900,7 +65955,7 @@ index 8186b0a8d..e2964c423 100644
        return CompositionModeHiragana(command);
      case keymap::DirectInputState::COMPOSITION_MODE_FULL_KATAKANA:
        return CompositionModeFullKatakana(command);
-@@ -604,8 +1138,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
+@@ -604,8 +1149,11 @@ bool Session::SendKeyDirectInputState(commands::Command* command) {
      case keymap::DirectInputState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::DirectInputState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -64913,7 +65968,7 @@ index 8186b0a8d..e2964c423 100644
        return EchoBackAndClearUndoContext(command);
      case keymap::DirectInputState::RECONVERT:
        return RequestConvertReverse(command);
-@@ -617,7 +1154,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -617,7 +1165,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    keymap::PrecompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -64922,7 +65977,7 @@ index 8186b0a8d..e2964c423 100644
            ? keymap->GetCommandZeroQuerySuggestion(command->input().key(),
                                                    &key_command)
            : keymap->GetCommandPrecomposition(command->input().key(),
-@@ -631,10 +1168,19 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -631,10 +1179,19 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
    // context is updated only here. In other words, we will stop updating the
    // client context once a conversion starts (mainly for performance reasons).
    if (command->has_input() && command->input().has_context()) {
@@ -64942,7 +65997,7 @@ index 8186b0a8d..e2964c423 100644
  
    switch (key_command) {
      case keymap::PrecompositionState::INSERT_CHARACTER:
-@@ -648,17 +1194,24 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -648,17 +1205,24 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::INSERT_FULL_SPACE:
        return InsertSpaceFullWidth(command);
      case keymap::PrecompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -64970,7 +66025,7 @@ index 8186b0a8d..e2964c423 100644
        return CompositionModeHiragana(command);
      case keymap::PrecompositionState::COMPOSITION_MODE_FULL_KATAKANA:
        return CompositionModeFullKatakana(command);
-@@ -667,7 +1220,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
+@@ -667,7 +1231,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
      case keymap::PrecompositionState::COMPOSITION_MODE_FULL_ALPHANUMERIC:
        return CompositionModeFullASCII(command);
      case keymap::PrecompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -64981,7 +66036,7 @@ index 8186b0a8d..e2964c423 100644
      case keymap::PrecompositionState::COMPOSITION_MODE_SWITCH_KANA_TYPE:
        return CompositionModeSwitchKanaType(command);
  
-@@ -709,14 +1264,46 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -709,14 +1275,46 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
    keymap::CompositionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
@@ -65029,7 +66084,7 @@ index 8186b0a8d..e2964c423 100644
    switch (key_command) {
      case keymap::CompositionState::INSERT_CHARACTER:
        return InsertCharacter(command);
-@@ -821,7 +1408,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -821,7 +1419,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::CompositionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -65040,7 +66095,7 @@ index 8186b0a8d..e2964c423 100644
  
      case keymap::CompositionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -836,7 +1425,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -836,7 +1436,9 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
        return CompositionModeFullASCII(command);
  
      case keymap::CompositionState::COMPOSITION_MODE_HALF_ALPHANUMERIC:
@@ -65051,7 +66106,7 @@ index 8186b0a8d..e2964c423 100644
  
      case keymap::CompositionState::NONE:
        return DoNothing(command);
-@@ -844,7 +1435,27 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
+@@ -844,7 +1446,27 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
    return false;
  }
  
@@ -65079,7 +66134,7 @@ index 8186b0a8d..e2964c423 100644
    keymap::ConversionState::Commands key_command;
    const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
    const bool result =
-@@ -966,7 +1577,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
+@@ -966,7 +1588,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
        return TranslateHalfASCII(command);
  
      case keymap::ConversionState::TOGGLE_ALPHANUMERIC_MODE:
@@ -65090,7 +66145,7 @@ index 8186b0a8d..e2964c423 100644
  
      case keymap::ConversionState::COMPOSITION_MODE_HIRAGANA:
        return CompositionModeHiragana(command);
-@@ -1026,7 +1639,8 @@ bool Session::IMEOn(commands::Command* command) {
+@@ -1026,7 +1650,8 @@ bool Session::IMEOn(commands::Command* command) {
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
    if (command->input().has_key() && command->input().key().has_mode()) {
@@ -65100,7 +66155,7 @@ index 8186b0a8d..e2964c423 100644
                           context_->mutable_composer());
    }
    OutputMode(command);
-@@ -1062,8 +1676,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
+@@ -1062,8 +1687,10 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -65113,7 +66168,7 @@ index 8186b0a8d..e2964c423 100644
    }
    OutputMode(command);
    return true;
-@@ -1087,14 +1703,17 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
+@@ -1087,14 +1714,17 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
    }
    if (command->input().has_command() &&
        command->input().command().has_composition_mode()) {
@@ -65133,7 +66188,7 @@ index 8186b0a8d..e2964c423 100644
    command->mutable_output()->set_consumed(false);
    context_->mutable_converter()->Reset();
    OutputKey(command);
-@@ -1248,8 +1867,11 @@ bool Session::ConvertReverse(commands::Command* command) {
+@@ -1248,8 +1878,11 @@ bool Session::ConvertReverse(commands::Command* command) {
    std::vector<std::string> reading_characters;
    composer->InsertCharacterPreedit(reading);
    composer->set_source_text(composition);
@@ -65146,7 +66201,7 @@ index 8186b0a8d..e2964c423 100644
      LOG(ERROR) << "Failed to start conversion for reverse conversion";
      return false;
    }
-@@ -1388,9 +2010,11 @@ bool Session::CommitCandidate(commands::Command* command) {
+@@ -1388,9 +2021,11 @@ bool Session::CommitCandidate(commands::Command* command) {
    } else {
      // No candidate is focused.
      size_t consumed_key_size = 0;
@@ -65158,7 +66213,7 @@ index 8186b0a8d..e2964c423 100644
        if (consumed_key_size < context_->composer().GetLength()) {
          // partial suggestion was committed.
          context_->mutable_composer()->DeleteRange(0, consumed_key_size);
-@@ -1523,6 +2147,10 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1523,6 +2158,10 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    const std::string composition = context_->composer().GetQueryForConversion();
    bool should_commit = (context_->state() == ImeContext::CONVERSION);
@@ -65169,7 +66224,7 @@ index 8186b0a8d..e2964c423 100644
  
    if (context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
-@@ -1534,6 +2162,7 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1534,6 +2173,7 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    if (should_commit) {
      CommitNotTriggeringZeroQuerySuggest(command);
@@ -65177,7 +66232,7 @@ index 8186b0a8d..e2964c423 100644
      if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
        // Do ClearUndoContext() because it is a direct input.
        ClearUndoContext();
-@@ -1556,7 +2185,8 @@ bool Session::InsertCharacter(commands::Command* command) {
+@@ -1556,7 +2196,8 @@ bool Session::InsertCharacter(commands::Command* command) {
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
    if (CanStartAutoConversion(key)) {
@@ -65187,7 +66242,7 @@ index 8186b0a8d..e2964c423 100644
    }
  
    if (Suggest(command->input())) {
-@@ -1628,6 +2258,18 @@ bool Session::IsFullWidthInsertSpace(const commands::Input& input) const {
+@@ -1628,6 +2269,18 @@ bool Session::IsFullWidthInsertSpace(const commands::Input& input) const {
  }
  
  bool Session::InsertSpace(commands::Command* command) {
@@ -65206,7 +66261,7 @@ index 8186b0a8d..e2964c423 100644
    if (IsFullWidthInsertSpace(command->input())) {
      return InsertSpaceFullWidth(command);
    } else {
-@@ -1780,10 +2422,30 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1780,10 +2433,30 @@ bool Session::CommitInternal(commands::Command* command,
  
    PushUndoContext();
  
@@ -65237,7 +66292,7 @@ index 8186b0a8d..e2964c423 100644
      context_->mutable_converter()->Commit(context_->composer(),
                                            command->input().context());
    }
-@@ -1795,6 +2457,16 @@ bool Session::CommitInternal(commands::Command* command,
+@@ -1795,6 +2468,16 @@ bool Session::CommitInternal(commands::Command* command,
    }
  
    Output(command);
@@ -65254,7 +66309,7 @@ index 8186b0a8d..e2964c423 100644
    // Copy the previous output for Undo.
    *context_->mutable_output() = command->output();
    return true;
-@@ -1827,6 +2499,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
+@@ -1827,6 +2510,25 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
    return true;
  }
  
@@ -65280,7 +66335,7 @@ index 8186b0a8d..e2964c423 100644
  bool Session::CommitFirstSuggestion(commands::Command* command) {
    if (!(context_->state() == ImeContext::COMPOSITION ||
          context_->state() == ImeContext::PRECOMPOSITION)) {
-@@ -1841,9 +2532,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
+@@ -1841,9 +2543,11 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
  
    constexpr int kFirstIndex = 0;
    size_t committed_key_size = 0;
@@ -65292,7 +66347,7 @@ index 8186b0a8d..e2964c423 100644
  
    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
  
-@@ -1973,9 +2666,22 @@ bool SuppressSuggestion(const commands::Input& input) {
+@@ -1973,9 +2677,22 @@ bool SuppressSuggestion(const commands::Input& input) {
  }  // namespace
  
  bool Session::Suggest(const commands::Input& input) {
@@ -65316,7 +66371,7 @@ index 8186b0a8d..e2964c423 100644
  
    // |request_suggestion| is not supposed to always ensure suppressing
    // suggestion since this field is used for performance improvement
-@@ -2158,6 +2864,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
+@@ -2158,6 +2875,25 @@ bool Session::CompositionModeHalfASCII(commands::Command* command) {
    return true;
  }
  
@@ -65342,7 +66397,7 @@ index 8186b0a8d..e2964c423 100644
  bool Session::CompositionModeSwitchKanaType(commands::Command* command) {
    if (context_->state() != ImeContext::PRECOMPOSITION) {
      return DoNothing(command);
-@@ -2332,9 +3057,38 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+@@ -2332,9 +3068,38 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
  }
  
  bool Session::Convert(commands::Command* command) {
@@ -65381,7 +66436,7 @@ index 8186b0a8d..e2964c423 100644
    // TODO(komatsu): Make a function like ConvertOrSpace.
    // Handle a space key on the ASCII composition mode.
    if (context_->state() == ImeContext::COMPOSITION &&
-@@ -2371,14 +3125,63 @@ bool Session::Convert(commands::Command* command) {
+@@ -2371,14 +3136,63 @@ bool Session::Convert(commands::Command* command) {
      }
    }
  
@@ -65449,7 +66504,7 @@ index 8186b0a8d..e2964c423 100644
    Output(command);
    return true;
  }
-@@ -2389,16 +3192,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
+@@ -2389,16 +3203,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
    ConversionPreferences preferences =
        context_->converter().conversion_preferences();
    preferences.use_history = false;
@@ -65468,7 +66523,7 @@ index 8186b0a8d..e2964c423 100644
  }
  
  bool Session::CommitIfPassword(commands::Command* command) {
-@@ -2561,7 +3356,14 @@ bool Session::Delete(commands::Command* command) {
+@@ -2561,7 +3367,14 @@ bool Session::Delete(commands::Command* command) {
  
  bool Session::Backspace(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
@@ -65484,7 +66539,7 @@ index 8186b0a8d..e2964c423 100644
    ClearUndoContext();
    if (context_->mutable_composer()->Empty()) {
      SetStateToPredompositionAndCancel(context_.get());
-@@ -2676,7 +3478,7 @@ bool Session::ConvertCancel(commands::Command* command) {
+@@ -2676,7 +3489,7 @@ bool Session::ConvertCancel(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -65493,7 +66548,7 @@ index 8186b0a8d..e2964c423 100644
    if (Suggest(command->input())) {
      Output(command);
    } else {
-@@ -2691,8 +3493,25 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2691,8 +3504,25 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
  
    command->mutable_output()->set_consumed(true);
@@ -65521,7 +66576,7 @@ index 8186b0a8d..e2964c423 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2738,6 +3557,15 @@ void Session::OutputComposition(commands::Command* command) const {
+@@ -2738,6 +3568,15 @@ void Session::OutputComposition(commands::Command* command) const {
    OutputMode(command);
    context_->converter().FillPreedit(
        context_->composer(), command->mutable_output()->mutable_preedit());
@@ -65537,7 +66592,7 @@ index 8186b0a8d..e2964c423 100644
  }
  
  void Session::OutputKey(commands::Command* command) const {
-@@ -2865,8 +3693,26 @@ void Session::TransformInput(commands::Input* input) {
+@@ -2865,8 +3704,26 @@ void Session::TransformInput(commands::Input* input) {
    }
  }
  
@@ -65565,7 +66620,7 @@ index 8186b0a8d..e2964c423 100644
        command->input().context().input_field_type());
    Output(command);
 diff --git a/src/session/session.h b/src/session/session.h
-index a9903ecd3..81726e181 100644
+index a9903ecd3..6e2e39c45 100644
 --- a/src/session/session.h
 +++ b/src/session/session.h
 @@ -35,6 +35,7 @@
@@ -65619,7 +66674,7 @@ index a9903ecd3..81726e181 100644
  
    // Let client launch config dialog
    bool LaunchConfigDialog(mozc::commands::Command* command);
-@@ -275,6 +291,79 @@ class Session {
+@@ -275,6 +291,82 @@ class Session {
   private:
    friend class SessionTestPeer;
  
@@ -65627,6 +66682,9 @@ index a9903ecd3..81726e181 100644
 +  // (Output.callback)。count は、この打鍵の後に取り直した回数。
 +  void KotoriScheduleRefresh(mozc::commands::Command* command, int count,
 +                             bool waiting = false);
++  // Asteria: キー以外の操作(打っている途中の入力モードの切り替えなど)の後も、答えを取りに行く。「思考中...」の
++  // まま残さない(#481)。
++  void AsteriaFollowThinking(commands::Command* command);
 +  int kotori_refresh_count_ = 0;
 +  // Asteria: Chrome と Edge は、確定した直後の一瞬だけ、カーソルの前の文を確定する前の読みのまま返す
 +  // (「大阪、京都」が「大阪、きょうと」になる。20 回に 1 回ほど)。確定した語を覚えておき、次の語を打ち始めるときに直す。
@@ -65699,7 +66757,7 @@ index a9903ecd3..81726e181 100644
    std::unique_ptr<ImeContext> context_;
  
    // Undo stack. *begin is the oldest, and *back is the newest.
-@@ -364,6 +453,8 @@ class Session {
+@@ -364,6 +456,8 @@ class Session {
    bool SendKeyPrecompositionState(mozc::commands::Command* command);
    bool SendKeyCompositionState(mozc::commands::Command* command);
    bool SendKeyConversionState(mozc::commands::Command* command);
@@ -66182,7 +67240,7 @@ index 4d3669e06..d436673f7 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..5ea268617 100644
+index 012d822a5..665eb29b5 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -27,8 +27,12 @@
@@ -66787,7 +67845,7 @@ index 012d822a5..5ea268617 100644
  TEST_F(SessionTest, MakeSureIMEOn) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -10494,5 +10796,1846 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
+@@ -10494,5 +10796,1889 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
              "わたしのなまえはなかのです");
  }
  
@@ -67104,16 +68162,59 @@ index 012d822a5..5ea268617 100644
 +    EXPECT_CALL(*converter, StartConversion(_, _)).WillRepeatedly(Return(false));
 +    commands::Command command;
 +    InsertCharacterChars("aiueo", &session, &command);
-+    ASSERT_EQ(command.output().has_candidate_window(), has_completion);
++    // 1 番目は、答えが出るまで「思考中...」(#481)。
++    ASSERT_EQ(command.output().candidate_window().candidate_size(), has_completion ? 2 : 1);
++    EXPECT_TRUE(command.output().candidate_window().candidate(0).annotation().asteria_thinking());
 +    if (has_completion) {
-+      ASSERT_EQ(command.output().candidate_window().candidate_size(), 1);
-+      EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "あいうえお柿くけこ");
++      EXPECT_EQ(command.output().candidate_window().candidate(1).value(), "あいうえお柿くけこ");
 +    }
 +    // Shift+Enter は、予測が見えていれば 1 番目の予測で確定し、見えていなければ何もしない。
 +    ASSERT_TRUE(SendKey("Shift Enter", &session, &command));
 +    ASSERT_EQ(command.output().has_result(), has_completion);
 +    if (has_completion) EXPECT_EQ(command.output().result().value(), "あいうえお柿くけこ");
 +  }
++}
++
++// Asteria: 「思考中...」を出したときは、必ず答えを取りに行く(#481)。キー以外の操作の後も。
++TEST_F(SessionTest, AsteriaThinkingRowIsAlwaysFollowedByRefresh) {
++  MockEngine engine;
++  auto converter = CreateEngineConverterMock(&engine);
++  Session session(engine);
++  InitSessionToPrecomposition(&session);
++  session.SetConfig(config::ConfigHandler::DefaultConfig());
++  Segments suggestion;
++  suggestion.add_segment()->set_key("あいうえお");
++  AddCandidate("あいうえお", "阿伊宇江於", suggestion.mutable_segment(0));
++  EXPECT_CALL(*converter, StartPrediction(_, _))
++      .WillRepeatedly(DoAll(SetArgPointee<1>(suggestion), Return(true)));
++  // 変換が作れなくても、待ち続けない。
++  EXPECT_CALL(*converter, StartConversion(_, _)).WillRepeatedly(Return(false));
++  kotori::g_live_first_ms = 200;
++  kotori::g_live_next_ms = 0;
++  const auto thinking = [](const commands::Command& command) {
++    const auto& window = command.output().candidate_window();
++    return window.candidate_size() > 0 && window.candidate(0).annotation().asteria_thinking();
++  };
++  commands::Command command;
++  InsertCharacterChars("aiueo", &session, &command);
++  EXPECT_TRUE(thinking(command));
++  command.Clear();
++  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
++  command.mutable_input()->mutable_command()->set_type(
++      commands::SessionCommand::SWITCH_COMPOSITION_MODE);
++  command.mutable_input()->mutable_command()->set_composition_mode(commands::FULL_KATAKANA);
++  ASSERT_TRUE(session.SendCommand(&command));
++  EXPECT_TRUE(thinking(command));
++  EXPECT_EQ(command.output().callback().session_command().type(),
++            commands::SessionCommand::KOTORI_REFRESH_SUGGESTION);
++  EXPECT_GT(command.output().callback().delay_millisec(), 0);
++  command.Clear();
++  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
++  command.mutable_input()->mutable_command()->set_type(
++      commands::SessionCommand::KOTORI_REFRESH_SUGGESTION);
++  ASSERT_TRUE(session.SendCommand(&command));
++  EXPECT_FALSE(thinking(command));
++  kotori::g_live_first_ms = 0;
 +}
 +
 +TEST_F(SessionTest, KotoriRefreshDisabledOrPrivate) {

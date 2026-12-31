@@ -1,6 +1,10 @@
 # 現在の引き継ぎ(2026-12-31、公開版は v5.21.0)
 
 **次にやること**:
+- **入力中の窓の 1 番目を、いつも Space で出る文にし、カタカナ語の英語を 2 番目から出すようにした**([481 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/481)・
+  [482 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/482)、[ADR 0122](adr/0122-first-row-is-the-answer.md)、[記録](verification/first-row-and-english-20261231.md))。
+  答えが決まるまでは「思考中...」と出す。1 番目の文は変えていない。まだ公開していない。次の版で出す。
+- **次は、GPU のない PC の精度を上げる**(利用者の方針、12/31)。打ち間違いのある文が 70.8% で、公開ベンチの TEKITO は 75.7%。「明日の三時」が「朝の3時」になる、も直す。
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
 - **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
   始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
