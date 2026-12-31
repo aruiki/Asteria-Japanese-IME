@@ -3,7 +3,8 @@
 **次にやること**:
 - **入力中の窓の 1 番目を、いつも Space で出る文にし、カタカナ語の英語を 2 番目から出すようにした**([481 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/481)・
   [482 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/482)、[ADR 0122](adr/0122-first-row-is-the-answer.md)、[記録](verification/first-row-and-english-20261231.md))。
-  答えが決まるまでは「思考中...」と出す。1 番目の文は変えていない。まだ公開していない。次の版で出す。
+  答えが決まるまでは、前の答えに、後から打った分をかなのまま足して出す(利用者の指摘で、「思考中...」は 1 秒以上かかるときだけにした)。
+  1 番目の文は変えていない。まだ公開していない。次の版で出す。
 - **入力中の窓から続きの予測をなくし、Tab を押したときだけ、ほかの候補と続きの文を作るようにした**([485 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/485)、
   [ADR 0123](adr/0123-tab-makes-answers.md)、[記録](verification/tab-makes-answers-20270101.md))。作っている間は「生成中...」と出す。上の件と同じ PR 484。見た目を利用者に見せてから取り込む。
   README の設定画面の絵は、公開のときに新しい「打っている間」「Tab キー」に替える(利用者に見せてから)。
