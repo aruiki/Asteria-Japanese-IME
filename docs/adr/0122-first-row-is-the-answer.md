@@ -1,6 +1,6 @@
 # 0122. 入力中の窓の 1 番目は、いつも Space で出る文にする
 
-- 状態: 採用
+- 状態: 採用。続きの予測を窓に出すことは [0123](0123-tab-makes-answers.md) でやめた
 - 日付: 2026-12-31
 - 関係: #481(REQ-9-15)、#482(REQ-9-16)、[0067](0067-ai-first-candidate-publication.md)、[0081](0081-hide-suggestion-window.md)、
   [0095](0095-google-like-candidate-window.md)(要件 5 を変える)

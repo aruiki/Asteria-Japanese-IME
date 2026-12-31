@@ -1,7 +1,6 @@
-"""セッションの経路での乱打試験(2026-11-03、docs/adr/0081)。
-落ちないことと、入力中の窓が要件どおりに出ることを確かめる: 予測の元を両方切ったら窓を出さない、候補数は
-suggestions_size 以下、読みが kotori_suggest_min_chars 文字より短いときは出さない(kotori_suggest_completions_only=false
-は Mozc と同じ出し方なので窓の検査をしない)。
+"""セッションの経路での乱打試験(2026-11-03、docs/adr/0081、0123)。
+落ちないことと、入力中の窓が要件どおりに出ることを確かめる: 変換の 1 行だけを出す(間違いを直した形は、その下に出てよい)、
+窓を切ったら Tab の「生成中...」のほかは出さない(kotori_suggest_completions_only=false は Mozc と同じ出し方なので窓の検査をしない)。
 使い方: python mozc/tools/session_fuzz.py <session_handler_main> <models> <回数> <乱数の種> [設定 名前=値 ...]"""
 import os, queue, random, re, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -9,9 +8,7 @@ exe, models, n, seed = Path(sys.argv[1]).resolve(), sys.argv[2], int(sys.argv[3]
 configs = sys.argv[5:]
 opts = dict(c.split("=", 1) for c in configs)
 check = opts.get("kotori_suggest_completions_only", "true") != "false"
-sources_off = opts.get("use_history_suggest") == "false" and opts.get("use_dictionary_suggest") == "false"
-max_count = int(opts.get("suggestions_size", 3))
-min_chars = int(opts.get("kotori_suggest_min_chars", 3))
+window_off = "false" in (opts.get("asteria_show_predictions"), opts.get("use_realtime_conversion"))
 
 
 def violation(text):
@@ -20,18 +17,13 @@ def violation(text):
         return None
     window = text.split("candidate_window {", 1)[1]
     window = re.split(r"\n\w+ \{", window, maxsplit=1)[0]
-    count = len(re.findall(r"^  candidate \{", window, re.M))
-    preedit = ""
-    if "preedit {" in text:
-        body = re.split(r"\n\w+ \{", text.split("preedit {", 1)[1], maxsplit=1)[0]
-        preedit = "".join(re.findall(r'^\s+value: "([^"\n]*)"', body, re.M))
-    if sources_off:
-        return "予測の元を切っているのに窓が出た"
-    if count > max_count:
-        return f"候補数 {count} > {max_count}"
-    # ライブ変換では未確定の文字が変換した表記(初日)なので、読みの文字数とは比べられない。
-    if opts.get("kotori_live_conversion") != "true" and len(preedit) < min_chars:
-        return f"読み {preedit} が {min_chars} 文字より短いのに窓が出た"
+    rows = re.findall(r"^  Candidate \{\n(.*?)^  \}", window, re.M | re.S)
+    plain = [r for r in rows if "asteria_right_form: true" not in r]
+    if window_off and not any("生成中..." in r for r in rows):
+        return "窓を切っているのに出た"
+    # 間違いを直した形があるときは、打ったとおりの行も並ぶ。
+    if len(plain) > 1 and len(plain) == len(rows):
+        return f"変換のほかの行が出た: {len(rows)} 行"
     return None
 rnd = random.Random(seed)
 syllables = ["a","i","u","e","o","ka","ki","ku","ke","ko","sa","shi","su","se","so","ta","chi","tsu","te","to","na","ni","nu","ne","no",
