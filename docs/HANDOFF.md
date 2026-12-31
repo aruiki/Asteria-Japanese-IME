@@ -9,7 +9,10 @@
 - [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)は、12/30 に閉じた
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
 - [452 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/452)(折り返した文に候補の窓が重なる)を直した。10 種類の入力欄で確かめた
-  ([記録](verification/candidate-below-wrapped-text-20261229.md))。v5.18.2 で出した。12/30 に報告者へ返事をした。直ったと返事が来たら閉じる。
+  ([記録](verification/candidate-below-wrapped-text-20261229.md))。v5.18.2 で出した。**Word ではまだ重なる**と、12/30 に報告者から知らせがあった。Word と Outlook の本文にだけ効く直しを
+  作ったが、Word がないので確かめられない。次の版を出したら、報告者に見てもらう。直ったと返事が来たら閉じる。
+- **選んでいる文節の目印を、青い線と薄い青の背景にした**([394 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/394)の後の要望、[ADR 0118](adr/0118-focus-mark.md)、
+  [記録](verification/focus-mark-20261230.md))。Chrome・Edge・WPF は背景を使わないので、線だけになる。次の版で出す。
 - [459 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/459)(二重敬語の直し方が崩れる)は v5.19.0 で直し、報告者が 84 文すべてで直ったと確かめたので、12/30 に閉じた。
 - **設定画面を Apple 風に作り直した**([ADR 0116](adr/0116-settings-with-evidence.md)、[記録](verification/settings-redesign-20261230.md))。要素ごとに要る・要らないを根拠で決め、虹色と動きを絞って入れた。
   利用者が見た目を見て、12/30 に取り込み([PR 468](https://github.com/aruiki/Asteria-Japanese-IME/pull/468))、v5.20.0 で公開した。

@@ -453,6 +453,15 @@ class Chrome(Web):
     paths = [r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
 
 
+# 暗い背景に白い文字の入力欄。
+DARK = '<textarea class=f style="background:#1e1e1e;color:#f0f0f0;caret-color:#f0f0f0"></textarea>'
+
+
+class ChromeDark(Chrome):
+    field = DARK
+    only = ("focus_mark",)
+
+
 class Firefox(Web):
     paths = [r"C:\Program Files\Mozilla Firefox\firefox.exe"]
 
@@ -468,6 +477,11 @@ class Firefox(Web):
                      "onboarding", "cfr", "message-groups", "messaging-experiments")}}
         (Path(profile) / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
         return ["-no-remote", "-profile", profile]
+
+
+class FirefoxDark(Firefox):
+    field = DARK
+    only = ("focus_mark",)
 
 
 # --- 操作 -------------------------------------------------------------------------------------
@@ -838,6 +852,59 @@ def space_through_sentence(a):
     return second
 
 
+# 未確定の文字の下線に色を付けないアプリ(docs/adr/0106 の「出ないとき」)。
+NO_RED_LINE = ("richedit", "console", "vscode")
+# 選んでいる文節の線と背景(tip_display_attributes.cc の kFocusLineColor・kFocusBackColor)。
+FOCUS_LINE, FOCUS_BACK = (47, 123, 255), (207, 227, 255)
+
+
+def focus_area(a):
+    """選んでいる文節の青い線の (左, 上, 右, 下) と、線の上に背景の色が付いているか、読める文字の点の数。線がなければ None。"""
+    from PIL import ImageGrab
+    image = ImageGrab.grab(a.d.rect(a.hwnd)).convert("RGB")
+    dots, width = list(image.getdata()), image.width
+    rows = [y for y in range(image.height) if dots[y * width:(y + 1) * width].count(FOCUS_LINE) >= 20]
+    if not rows:
+        return None
+    line = dots[rows[0] * width:(rows[0] + 1) * width]
+    left, right = line.index(FOCUS_LINE), width - line[::-1].index(FOCUS_LINE)
+    text = image.crop((left, rows[0] - 24, right, rows[0] - 1))
+    # 同じ色だけを数える。Chrome のタブの色(211, 227, 253)が、とても近い。
+    return (left, rows[0], right, rows[-1] + 1), list(text.getdata()).count(FOCUS_BACK) >= 100, text_under(text)
+
+
+def focus_mark(a):
+    """文節が 2 つ以上あるとき、選んでいる文節に青い線と背景が付き、文字が読める。1 語だけのときは付かない(docs/adr/0118)"""
+    shows = a.name not in NO_RED_LINE
+    a.d.type("hashi")
+    a.d.press("space", gap=2.0)
+    shot(a.out / f"{a.name}-focus-word.png")
+    need(not shows or not focus_area(a), "1 語だけの変換に、青い線が付いている")
+    a.clear()
+    a.d.type("kokonosobayanohasihakitanai", gap=0.01)
+    a.d.press("space", gap=1.0)
+    if shows:
+        wait(lambda: focus_area(a), 20)
+    else:
+        time.sleep(4)
+    time.sleep(0.5)
+    shot(a.out / f"{a.name}-focus-sentence.png")
+    if shows:
+        found = focus_area(a)
+        need(found, "選んでいる文節に、青い線が付かない")
+        line, back, letters = found
+        print(f"    青い線 {line}、背景 {'あり' if back else 'なし'}、読める文字の点 {letters}", flush=True)
+        # Chrome と Edge と WPF は、変換中の文字の背景の色を使わない(docs/adr/0118)。
+        need(back != isinstance(a, (Chrome, Edge, Wpf)), f"背景の色が、{'付いている' if back else '付かない'}")
+        need(letters >= 20, f"選んでいる文節の文字が読めない(点 {letters})")
+    a.d.press("enter", gap=0.5)
+    a.flush()
+    wait(lambda: a.text().strip(), 4)
+    t = a.settled()
+    need(t.startswith("ここの"), f"変換した文のはず: {t!r}")
+    return t
+
+
 def mode_per_app(a):
     """このアプリで切っても別のアプリはオンのまま、戻っても切れたまま"""
     a.ime(False)
@@ -924,10 +991,6 @@ def tab_prediction(a):
     need(got.startswith(("ありがとう", "有難う", "有り難う")) and got.count("ご") <= 1 and len(got) <= 16, f"候補が 1 つだけ入るはず: {got!r}")
     need(not isinstance(a, Web) or got == seen, f"見えていた {seen!r} と違うものが入った: {got!r}")
     return got
-
-
-# 未確定の文字の下線に色を付けないアプリ(docs/adr/0106 の「出ないとき」)。
-NO_RED_LINE = ("richedit", "console", "vscode")
 
 
 def red_line(a):
@@ -1366,12 +1429,13 @@ OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
          switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, window_below_lines,
+         toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
+         window_below_lines,
          katakana_key, tab_prediction, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
-            firefox=Firefox, vscode=VSCode, console=Console)
+            chrome_dark=ChromeDark, firefox=Firefox, firefox_dark=FirefoxDark, vscode=VSCode, console=Console)
 
 
 # --- 動かす -----------------------------------------------------------------------------------
