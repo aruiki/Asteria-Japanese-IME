@@ -136,6 +136,10 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 前の形の `update.txt` は二度と置かない(v5.13.0〜v5.15.0 が、画面なしで入れてしまう)。通しの試験は `mozc/tools/sandbox_update_notice_test.ps1`。
 秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
 
+winget に載せる情報(docs/adr/0139)は、公開した `Asteria-Setup.exe` から作る。
+`python mozc/tools/winget.py v<版> Asteria-Setup.exe --out <空のフォルダー> --change "変わったところ"` の後、`winget validate --manifest <できたフォルダー>` で確かめる。
+microsoft/winget-pkgs に出すのは、メンテナが中身を見て認めてから。
+
 
 ### 1.6 手元の置き場(リポジトリの外)
 
@@ -159,6 +163,30 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 - `~/mz`: Mozc の作業ツリー(ビルドの出力を含めて数 GB)。
 - `~/asteria-dev/`: 評価用のモデル(`models/`)、llama.cpp の公式ビルド(`tools/`)、変換用の Python 環境。
   中身は同じフォルダの README。
+
+### 1.7 Mac 版(作業中。docs/adr/0128、カード 111)
+
+Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を当て、その上に `mozc/patches/mac/0004` を当てる。
+
+1. 環境: Xcode 16 以降(入れた後に `sudo xcode-select -s /Applications/Xcode.app`、`sudo xcodebuild -license accept`、
+   `sudo xcodebuild -runFirstLaunch`)、`brew install cmake bazelisk python@3.12`、Rust(stable)。
+2. `mozc/tools/mac/setup_mozc_tree.sh` で、作業ツリー(既定は `~/mz`)・Qt・辞書・AI のモデル・dylib をそろえる。途中で止まったら、そのまま実行し直す。
+   作業ツリーがあるとパッチは当て直さないので、`main` の 0001〜0003 が変わったら、別の場所に作り直す(`setup_mozc_tree.sh ~/mz-new`)。
+3. `cd ~/mz/src && bazelisk build --config release_build --define=asteria_name_lexicon=true package` で `bazel-bin/mac/Asteria.pkg` ができる。署名は付かない。
+   AI のモデルを除いた更新用は、`//mac:update_package` で `bazel-bin/mac/Asteria-update.pkg` ができる。
+   **ヘッダー(`.h`)か `version.bzl` を変えたら、先に `bazelisk clean` する。** Bazel 9.0.2 と Xcode 27.3 では、読んだヘッダーの記録が
+   空になり、ヘッダーだけの変更では作り直されない(版を変えても、中のプログラムが古い版のままだった。2027-01-01)。`--disk_cache` を付ければ、
+   消した後でも 2〜3 分で作れる。
+4. テスト: CI(`mozc-windows.yml`)の「テストする」の一覧から `//win32`・`//renderer/win32` を除き(`//win32/tip:asteria_refresh_test` は残す)、`//mac:mozc_imk_input_controller_test`・
+   `//mac:keycode_map_test`・`//mac:renderer_receiver_test`・`//mac:asteria_text_area_test`・`//renderer:asteria_window_position_macos_test`・
+   `//renderer:candidate_view_macos_test`・`//gui/asteria_mac/settings_ui:settings_model_test` を足す。`//gui/asteria_mac` の `settings_test` と `settings_service_test` は、
+   Qt の部品を探す場所の都合で `bazelisk test` では始まらない。`bazelisk build` してから、できたファイルを直接動かす(`QT_QPA_PLATFORM=offscreen`)。
+5. 評価: `KOTORI_MODEL_DIR` と `KOTORI_RUNTIME_DIR` を `~/mz/src/data/asteria_mac` に、`ASTERIA_ENGINE_DLL` をその中の `asteria_engine.dylib` に、`ASTERIA_ENGINE_DICT` を
+   `asteria_system.dict` に向ける。`eval_baseline.py` は `KOTORI_LM_PRELOAD=0` を付ける(付けないと AI なしの点になる)。道具は Python 3.12 で動かす。
+6. Mozc の変更は `mozc/tools/mac/make_patch.sh` で 0004 に書き出す。0004 を手で編集しない。
+
+Bazel が「macOS 10.11 の SDK がない」「XCTest.h がない」と言うのは、Xcode を入れる前の調査結果が残っているとき。`bazelisk shutdown` の後に
+`bazelisk fetch --configure --force` を実行する。
 
 ## 2. Rust: 環境を作る
 
