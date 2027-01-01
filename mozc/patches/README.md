@@ -58,6 +58,7 @@ Mac だけのファイル:
 | --- | --- |
 | `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。セキュア入力の間は学習しない。前の文を最大 256 文字読む |
 | `mac/asteria_text_area.*` | 変換中の文字が何行目まであるかをアプリに聞く(候補の窓を重ねないため) |
+| `mac/asteria_mistake_mark.*`、`mac/asteria_mark_window.*` | 言葉の間違いの点線。場所をアプリに聞き、透明なウィンドウで重ねて描く |
 | `gui/asteria_mac/*` | SwiftUI の設定画面(`settings_ui/`)と、その読み書き。Mac の GPU・AI の状態・メモリ。Qt の窓の見た目 |
 | `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
 | `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |

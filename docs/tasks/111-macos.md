@@ -13,6 +13,7 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
 2. Mozc の変換サーバーを Mac でビルドする(`mozc/patches/mac/`、[記録](../verification/macos-converter-20270101.md))
 3. 入力部と pkg([記録](../verification/macos-ime-20270101.md)。導入、アプリでの入力、更新、削除、入れ直しまで確かめた)
 4. Windows 版にあって Mac 版にない機能を足す。間違いの赤い点線、校正、MultiType の順に、1 つずつ PR に分ける
+   ([記録](../verification/macos-mistake-mark-20270101.md)。点線はテキストエディットで確かめた。ほかのアプリでの見え方の確認が残り)
 5. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜4 の後)
 
 ## 今回しないこと

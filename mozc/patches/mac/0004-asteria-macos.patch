@@ -2646,7 +2646,7 @@ index 0000000..8b48e38
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsItems.swift b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
 new file mode 100644
-index 0000000..bb0777b
+index 0000000..e73f7f8
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
 @@ -0,0 +1,383 @@
@@ -2849,10 +2849,10 @@ index 0000000..bb0777b
 +          keywords: "文全体 文節 フォーカス 太い線 スペース 順番 矢印", enabled: usesAi),
 +        SettingItem(
 +          id: "asteria_mistake_action", title: "言葉の間違い",
-+          // Mac の入力部は赤い点線を引かないので、変換したときの動きだけを書く。
 +          note: { state in
 +            let notes = [
-+              "スペースキーで変換したときに、正しい形と理由を候補に出します。", "変換のときに直します。esc キーで戻せます。", "",
++              "赤い点線を引きます。スペースキーで変換すると、正しい形と理由を候補に出します。",
++              "変換のときに直します。esc キーで戻せます。", "",
 +            ]
 +            let action = state.int("asteria_mistake_action")
 +            return notes.indices.contains(action) ? notes[action] : ""
@@ -2860,7 +2860,7 @@ index 0000000..bb0777b
 +          example: "来れますか → 来られますか", keys: ["asteria_mistake_action"],
 +          control: .menu { _ in [Choice(0, "知らせる"), Choice(1, "自動で直す"), Choice(2, "何もしない")] },
 +          get: { $0.int("asteria_mistake_action") }, set: { value, _ in ["asteria_mistake_action": value] },
-+          keywords: "校正 誤用 ら抜き 二重敬語 曜日 スペース 仕事 ビジネス"),
++          keywords: "校正 誤用 ら抜き 二重敬語 曜日 赤い点線 スペース 仕事 ビジネス"),
 +      ]),
 +  ]
 +
@@ -5476,7 +5476,7 @@ index 87aa474..1ebe903 100644
 +"asteriaDoNotActivateLabel" = "後で自分で追加する";
 +"asteriaUpgradeMessage" = "Asteria 日本語入力を更新しました。設定と、覚えた言葉は、そのまま残っています。";
 diff --git a/src/mac/BUILD.bazel b/src/mac/BUILD.bazel
-index 0bb5db9..3acaaf8 100644
+index 0bb5db9..8b15fff 100644
 --- a/src/mac/BUILD.bazel
 +++ b/src/mac/BUILD.bazel
 @@ -30,6 +30,8 @@
@@ -5506,7 +5506,7 @@ index 0bb5db9..3acaaf8 100644
      infoplists = ["Info.plist"],
      resources = [
          "//data/images/mac:direct.tiff",
-@@ -153,6 +155,24 @@ mozc_objc_library(
+@@ -153,6 +155,71 @@ mozc_objc_library(
      ],
  )
  
@@ -5528,18 +5528,67 @@ index 0bb5db9..3acaaf8 100644
 +    ],
 +)
 +
++# Asteria: 言葉の間違いの点線を、どこに引くか。
++mozc_cc_library(
++    name = "asteria_mistake_mark",
++    srcs = ["asteria_mistake_mark.cc"],
++    hdrs = ["asteria_mistake_mark.h"],
++    deps = [
++        "//base:util",
++        "//base/strings:unicode",
++        "//protocol:commands_cc_proto",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_test(
++    name = "asteria_mistake_mark_test",
++    size = "small",
++    srcs = ["asteria_mistake_mark_test.cc"],
++    deps = [
++        ":asteria_mistake_mark",
++        "//protocol:commands_cc_proto",
++        "//testing:gunit_main",
++        "@com_google_absl//absl/strings",
++        "@com_google_absl//absl/time",
++    ],
++)
++
++mozc_objc_library(
++    name = "asteria_mark_window",
++    srcs = ["asteria_mark_window.mm"],
++    hdrs = ["asteria_mark_window.h"],
++    sdk_frameworks = ["Cocoa"],
++    tags = ["manual"],
++    deps = [":asteria_mistake_mark"],
++)
++
++mozc_objc_test(
++    name = "asteria_mark_window_test",
++    size = "small",
++    srcs = ["asteria_mark_window_test.mm"],
++    sdk_frameworks = ["AppKit"],
++    deps = [
++        ":asteria_mark_window",
++        ":asteria_mistake_mark",
++        "//testing:gunit_main_objc",
++    ],
++)
++
  mozc_objc_library(
      name = "mozc_imk_input_controller",
      srcs = ["mozc_imk_input_controller.mm"],
-@@ -168,6 +188,7 @@ mozc_objc_library(
+@@ -168,6 +235,9 @@ mozc_objc_library(
      ],
      tags = ["manual"],
      deps = [
++        ":asteria_mark_window",
++        ":asteria_mistake_mark",
 +        ":asteria_text_area",
          ":common",
          ":keycode_map",
          ":renderer_receiver",
-@@ -185,8 +206,10 @@ mozc_objc_library(
+@@ -185,8 +255,10 @@ mozc_objc_library(
          "//protocol:renderer_cc_proto",
          "//renderer:renderer_client",
          "//renderer:renderer_interface",
@@ -5550,7 +5599,7 @@ index 0bb5db9..3acaaf8 100644
      ],
  )
  
-@@ -197,6 +220,7 @@ mozc_objc_test(
+@@ -197,6 +269,7 @@ mozc_objc_test(
      deps = [
          ":keycode_map",
          ":mozc_imk_input_controller",
@@ -5558,7 +5607,7 @@ index 0bb5db9..3acaaf8 100644
          "//base/mac:mac_util",
          "//client:client_mock",
          "//protocol:candidate_window_cc_proto",
-@@ -392,7 +416,7 @@ mozc_macos_application(
+@@ -392,7 +465,7 @@ mozc_macos_application(
      bundle_name = "Uninstall" +
                    mozc_select(
                        default = "GoogleJapaneseInput",
@@ -5567,7 +5616,7 @@ index 0bb5db9..3acaaf8 100644
                        prod = "GoogleJapaneseInput",
                    ),
      infoplists = ["Uninstaller/Info.plist"],
-@@ -506,9 +530,16 @@ mozc_py_binary(
+@@ -506,9 +579,16 @@ mozc_py_binary(
  # Create a zip file for package. The files in the zip file are codesigned.
  genrule(
      name = "package_files",
@@ -5586,7 +5635,7 @@ index 0bb5db9..3acaaf8 100644
            " --output $@" +
            mozc_select(
                default = " --noqt",
-@@ -556,10 +587,44 @@ mozc_py_binary(
+@@ -556,10 +636,44 @@ mozc_py_binary(
  
  genrule(
      name = "package",
@@ -5633,7 +5682,7 @@ index 0bb5db9..3acaaf8 100644
            ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
            ' --keychain "' + KEYCHAIN_INSTALLER_SELECT + '"' +
            mozc_select(
-@@ -585,7 +650,7 @@ genrule(
+@@ -585,7 +699,7 @@ genrule(
          ":keystone_install",
          ":package",
      ],
@@ -5642,7 +5691,7 @@ index 0bb5db9..3acaaf8 100644
      cmd = " ".join([
          "$(location //build_tools:build_diskimage_mac)",
          "--output $@",
-@@ -594,7 +659,7 @@ genrule(
+@@ -594,7 +708,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -5651,7 +5700,7 @@ index 0bb5db9..3acaaf8 100644
          prod = " --volname GoogleJapaneseInput",
      ),
      exec_compatible_with = ["@platforms//os:macos"],
-@@ -608,7 +673,7 @@ genrule(
+@@ -608,7 +722,7 @@ genrule(
  genrule(
      name = "diskimage_signed",
      srcs = [":diskimage"],
@@ -5660,7 +5709,7 @@ index 0bb5db9..3acaaf8 100644
      cmd = " ".join([
          "cp $(location :diskimage) $@ &&",
          "chmod u+w $@ &&",
-@@ -620,7 +685,7 @@ genrule(
+@@ -620,7 +734,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -6100,6 +6149,946 @@ index 3f827b2..bd82996 100644
  
    return 0;
  }
+diff --git a/src/mac/asteria_mark_window.h b/src/mac/asteria_mark_window.h
+new file mode 100644
+index 0000000..0742345
+--- /dev/null
++++ b/src/mac/asteria_mark_window.h
+@@ -0,0 +1,35 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 言葉の間違いの点線を、アプリの文字の下に重ねて描く透明なウィンドウ(docs/adr/0128)。
++//
++// 候補のウィンドウ(AsteriaRenderer)ではなく、入力部のプロセスに置く。場所を聞くのは入力部なので、聞いた場所をその場で描け、
++// 入力部が終わればウィンドウも消える。
++
++#ifndef MOZC_MAC_ASTERIA_MARK_WINDOW_H_
++#define MOZC_MAC_ASTERIA_MARK_WINDOW_H_
++
++#import <Cocoa/Cocoa.h>
++
++#include <vector>
++
++#include "mac/asteria_mistake_mark.h"
++
++namespace mozc {
++namespace mac {
++
++// 点線を描くビュー。|lines| は画面の座標のまま渡す。
++NSView *NewAsteriaMarkView(const std::vector<AsteriaMarkLine> &lines);
++
++// |lines| の点線が全部入る、画面の座標の四角。
++NSRect AsteriaMarkFrame(const std::vector<AsteriaMarkLine> &lines);
++
++// クリックもフォーカスも受け取らない、透明なウィンドウ。まだ画面には出さない。
++NSPanel *NewAsteriaMarkPanel();
++
++// 点線を出す、動かす、消す(|lines| が空)。画面に出るのは、最後に出した |owner|(入力欄ごとの controller)の線だけ。
++// ほかの |owner| が後から消しても、今の線は残る。メインスレッドから呼ぶ。
++void ShowAsteriaMarks(const void *owner, const std::vector<AsteriaMarkLine> &lines);
++
++}  // namespace mac
++}  // namespace mozc
++
++#endif  // MOZC_MAC_ASTERIA_MARK_WINDOW_H_
+diff --git a/src/mac/asteria_mark_window.mm b/src/mac/asteria_mark_window.mm
+new file mode 100644
+index 0000000..f40201b
+--- /dev/null
++++ b/src/mac/asteria_mark_window.mm
+@@ -0,0 +1,136 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++#import "mac/asteria_mark_window.h"
++
++#import <Cocoa/Cocoa.h>
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include "mac/asteria_mistake_mark.h"
++
++using mozc::mac::AsteriaMarkLine;
++using mozc::mac::AsteriaMarkRect;
++
++namespace {
++
++// 点の直径。行の高さに合わせるが、小さな字でも見え、大きな字でも太くなりすぎないようにする。
++CGFloat DotSize(const AsteriaMarkRect &rect) {
++  return std::clamp<CGFloat>(rect.height * 0.13, 2.2, 5);
++}
++
++void DrawDots(const AsteriaMarkLine &line, NSPoint origin) {
++  const CGFloat size = DotSize(line.rect);
++  const CGFloat left = line.rect.left - origin.x;
++  // 点の数を先に決め、両端が文字の端にそろうように並べる。
++  const CGFloat room = std::max<CGFloat>(line.rect.width - size, 0);
++  const int gaps = std::max(1, static_cast<int>(std::lround(room / (size * 1.8))));
++  // macOS が引く下線の、すぐ下。
++  const CGFloat bottom = line.rect.bottom - origin.y - size * 0.95;
++  // Windows 版(win32/tip/tip_display_attributes.cc)と同じ赤と橙。
++  NSColor *color = line.fixed
++                       ? [NSColor colorWithSRGBRed:224 / 255.0 green:102 / 255.0 blue:0 alpha:1]
++                       : [NSColor colorWithSRGBRed:232 / 255.0 green:17 / 255.0 blue:35 / 255.0 alpha:1];
++  [color setFill];
++  NSBezierPath *dots = [NSBezierPath bezierPath];
++  for (int i = 0; i <= gaps; ++i) {
++    [dots appendBezierPathWithOvalInRect:NSMakeRect(left + room * i / gaps, bottom, size, size)];
++  }
++  [dots fill];
++}
++
++}  // namespace
++
++@interface AsteriaMarkView : NSView
++- (void)setLines:(const std::vector<AsteriaMarkLine> &)lines;
++@end
++
++@implementation AsteriaMarkView {
++  std::vector<AsteriaMarkLine> lines_;
++}
++
++- (void)setLines:(const std::vector<AsteriaMarkLine> &)lines {
++  lines_ = lines;
++  [self setNeedsDisplay:YES];
++}
++
++- (void)drawRect:(NSRect)dirtyRect {
++  const NSPoint origin = mozc::mac::AsteriaMarkFrame(lines_).origin;
++  for (const AsteriaMarkLine &line : lines_) {
++    DrawDots(line, origin);
++  }
++}
++
++@end
++
++namespace mozc {
++namespace mac {
++
++NSRect AsteriaMarkFrame(const std::vector<AsteriaMarkLine> &lines) {
++  NSRect frame = NSZeroRect;
++  for (const AsteriaMarkLine &line : lines) {
++    const CGFloat size = DotSize(line.rect);
++    frame = NSUnionRect(frame, NSMakeRect(line.rect.left, line.rect.bottom - size,
++                                          std::max<CGFloat>(line.rect.width, size), size * 2));
++  }
++  return NSIntegralRect(frame);
++}
++
++NSView *NewAsteriaMarkView(const std::vector<AsteriaMarkLine> &lines) {
++  const NSSize size = AsteriaMarkFrame(lines).size;
++  AsteriaMarkView *view =
++      [[AsteriaMarkView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
++  [view setLines:lines];
++  return view;
++}
++
++NSPanel *NewAsteriaMarkPanel() {
++  NSPanel *panel = [[NSPanel alloc]
++      initWithContentRect:NSMakeRect(0, 0, 1, 1)
++                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
++                  backing:NSBackingStoreBuffered
++                    defer:YES];
++  [panel setContentView:NewAsteriaMarkView({})];
++  [panel setOpaque:NO];
++  [panel setBackgroundColor:[NSColor clearColor]];
++  [panel setHasShadow:NO];
++  [panel setIgnoresMouseEvents:YES];
++  [panel setAnimationBehavior:NSWindowAnimationBehaviorNone];
++  // 入力部は前面に来ないので、これを切らないと出ない。
++  [panel setHidesOnDeactivate:NO];
++  [panel setReleasedWhenClosed:NO];
++  // アプリの上で、候補のウィンドウとメニュー(NSPopUpMenuWindowLevel)の下。
++  [panel setLevel:NSPopUpMenuWindowLevel - 1];
++  // 出したときの操作スペースに置き、Mission Control には出さない。
++  [panel setCollectionBehavior:NSWindowCollectionBehaviorMoveToActiveSpace |
++                               NSWindowCollectionBehaviorFullScreenAuxiliary |
++                               NSWindowCollectionBehaviorTransient |
++                               NSWindowCollectionBehaviorIgnoresCycle];
++  // 飾りなので、VoiceOver には読ませない。間違いの理由は、候補のウィンドウにある。
++  [panel setAccessibilityElement:NO];
++  return panel;
++}
++
++void ShowAsteriaMarks(const void *owner, const std::vector<AsteriaMarkLine> &lines) {
++  static NSPanel *panel = nil;
++  static const void *shown_owner = nullptr;
++  if (lines.empty()) {
++    if (shown_owner == owner) {
++      [panel orderOut:nil];
++      shown_owner = nullptr;
++    }
++    return;
++  }
++  if (!panel) {
++    panel = NewAsteriaMarkPanel();
++  }
++  [static_cast<AsteriaMarkView *>([panel contentView]) setLines:lines];
++  [panel setFrame:AsteriaMarkFrame(lines) display:YES];
++  if (shown_owner == nullptr) {
++    [panel orderFrontRegardless];
++  }
++  shown_owner = owner;
++}
++
++}  // namespace mac
++}  // namespace mozc
+diff --git a/src/mac/asteria_mark_window_test.mm b/src/mac/asteria_mark_window_test.mm
+new file mode 100644
+index 0000000..50c097b
+--- /dev/null
++++ b/src/mac/asteria_mark_window_test.mm
+@@ -0,0 +1,105 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++#import "mac/asteria_mark_window.h"
++
++#import <Cocoa/Cocoa.h>
++
++#include <vector>
++
++#include "mac/asteria_mistake_mark.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace mac {
++namespace {
++
++// 画面には出さずに、ビューの絵だけを取り出す。
++NSBitmapImageRep *Draw(const std::vector<AsteriaMarkLine> &lines) {
++  NSView *view = NewAsteriaMarkView(lines);
++  const NSRect bounds = [view bounds];
++  NSBitmapImageRep *image =
++      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
++                                              pixelsWide:bounds.size.width * 2
++                                              pixelsHigh:bounds.size.height * 2
++                                           bitsPerSample:8
++                                         samplesPerPixel:4
++                                                hasAlpha:YES
++                                                isPlanar:NO
++                                          colorSpaceName:NSCalibratedRGBColorSpace
++                                             bytesPerRow:0
++                                            bitsPerPixel:0];
++  [image setSize:bounds.size];
++  [view cacheDisplayInRect:bounds toBitmapImageRep:image];
++  return image;
++}
++
++struct Ink {
++  int columns = 0;  // 色のある列
++  int groups = 0;   // 左から見て、途切れながら続く点の数
++  CGFloat red = 0, green = 0;
++};
++
++Ink InkBetween(NSBitmapImageRep *image, NSInteger begin, NSInteger end) {
++  Ink ink;
++  bool previous = false;
++  for (NSInteger x = begin; x < end; ++x) {
++    bool found = false;
++    for (NSInteger y = 0; y < [image pixelsHigh]; ++y) {
++      NSColor *color = [image colorAtX:x y:y];
++      if ([color alphaComponent] < 0.9) continue;
++      found = true;
++      ink.red = [color redComponent];
++      ink.green = [color greenComponent];
++    }
++    ink.columns += found;
++    ink.groups += found && !previous;
++    previous = found;
++  }
++  return ink;
++}
++
++TEST(AsteriaMarkWindowTest, DrawsDottedLines) {
++  // 64 の長さの赤と、少し離れた 32 の橙。
++  NSBitmapImageRep *image =
++      Draw({{{100, 500, 64, 20}, false}, {{200, 500, 32, 20}, true}});
++  ASSERT_GE([image pixelsWide], 264);
++  const Ink red = InkBetween(image, 0, 128);
++  const Ink orange = InkBetween(image, 200, 264);
++  EXPECT_GE(red.groups, 10);
++  EXPECT_GE(orange.groups, 5);
++  // 点と点の間は空いている。
++  EXPECT_LT(red.columns, 100);
++  EXPECT_GT(red.red, 0.8);
++  EXPECT_LT(red.green, 0.25);
++  EXPECT_GT(orange.green, 0.3);
++  // 2 本の間には何も描かない。
++  EXPECT_EQ(InkBetween(image, 132, 198).columns, 0);
++}
++
++TEST(AsteriaMarkWindowTest, FrameHoldsEveryLine) {
++  const NSRect frame =
++      AsteriaMarkFrame({{{300, 500, 32, 20}, false}, {{100, 480, 48, 20}, false}});
++  EXPECT_LE(NSMinX(frame), 100);
++  EXPECT_GE(NSMaxX(frame), 332);
++  EXPECT_LT(NSMinY(frame), 480);
++  EXPECT_GT(NSMaxY(frame), 500);
++  EXPECT_TRUE(NSIsEmptyRect(AsteriaMarkFrame({})));
++}
++
++// 利用者の操作を受け取らず、候補のウィンドウより下にある。
++TEST(AsteriaMarkWindowTest, PanelStaysOutOfTheWay) {
++  NSPanel *panel = NewAsteriaMarkPanel();
++  EXPECT_FALSE([panel isVisible]);
++  EXPECT_TRUE([panel ignoresMouseEvents]);
++  EXPECT_FALSE([panel canBecomeKeyWindow]);
++  EXPECT_FALSE([panel canBecomeMainWindow]);
++  EXPECT_FALSE([panel isOpaque]);
++  EXPECT_FALSE([panel hasShadow]);
++  EXPECT_FALSE([panel hidesOnDeactivate]);
++  EXPECT_FALSE([panel isAccessibilityElement]);
++  EXPECT_LT([panel level], NSPopUpMenuWindowLevel);
++  EXPECT_GT([panel level], NSModalPanelWindowLevel);
++}
++
++}  // namespace
++}  // namespace mac
++}  // namespace mozc
+diff --git a/src/mac/asteria_mistake_mark.cc b/src/mac/asteria_mistake_mark.cc
+new file mode 100644
+index 0000000..1603989
+--- /dev/null
++++ b/src/mac/asteria_mistake_mark.cc
+@@ -0,0 +1,224 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++#include "mac/asteria_mistake_mark.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstddef>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "absl/strings/string_view.h"
++#include "base/strings/unicode.h"
++#include "base/util.h"
++#include "protocol/commands.pb.h"
++
++namespace mozc {
++namespace mac {
++namespace {
++
++using std::chrono::milliseconds;
++
++constexpr milliseconds kInterval(100);
++// 答えないアプリに聞き続ける間隔。スクロールで画面の外に出た文字が、戻ってきたときのため。
++constexpr milliseconds kIntervalWithoutAnswer(1000);
++constexpr int kFailuresToSlowDown = 5;
++
++// 聞くのは打鍵と打鍵の間なので、遅いアプリでは次の打鍵を待たせる。2 回続けて遅ければ、しばらく出さない。
++constexpr milliseconds kSlow(25);
++constexpr milliseconds kVerySlow(100);
++constexpr int kChangesToRest = 15;
++constexpr int kChangesToRestWhenVerySlow = 200;
++
++// 1 回に聞く数の上限。間違いの数と、折り返しの数の合計。
++constexpr int kMaxAsks = 8;
++
++// 文字が変わった直後の答えは、書き直す前の場所のことがある(Chrome で候補のウィンドウの場所がそうなる)。2 回目までは、
++// 違っていても「動いた」とみなさず、新しいほうを使う。
++constexpr int kFreshChecks = 2;
++
++// UTF-8 の文字列の、UTF-16 での長さ。
++int Utf16Length(absl::string_view text) {
++  int length = 0;
++  for (const char c : text) {
++    const unsigned char byte = static_cast<unsigned char>(c);
++    if ((byte & 0xC0) != 0x80) length += byte >= 0xF0 ? 2 : 1;
++  }
++  return length;
++}
++
++// |text| の、UTF-16 で |length| までの部分。
++absl::string_view Utf16Prefix(absl::string_view text, int length) {
++  size_t end = 0;
++  while (end < text.size() && length > 0) {
++    const size_t size = strings::OneCharLen(text[end]);
++    length -= Utf16Length(text.substr(end, size));
++    end += size;
++  }
++  return text.substr(0, end);
++}
++
++bool Near(double a, double b) { return std::abs(a - b) < 0.5; }
++
++bool IsSamePlace(const std::vector<AsteriaMarkLine>& a,
++                 const std::vector<AsteriaMarkLine>& b) {
++  return std::equal(
++      a.begin(), a.end(), b.begin(), b.end(),
++      [](const AsteriaMarkLine& x, const AsteriaMarkLine& y) {
++        return Near(x.rect.left, y.rect.left) &&
++               Near(x.rect.bottom, y.rect.bottom) &&
++               Near(x.rect.width, y.rect.width) &&
++               Near(x.rect.height, y.rect.height) && x.fixed == y.fixed;
++      });
++}
++
++// |chars| 文字が入った四角として、あり得るか。答えられないアプリは、0 や、欄の全体などを返す。
++bool IsUsable(const AsteriaMarkRect& rect, int chars) {
++  return std::isfinite(rect.left) && std::isfinite(rect.bottom) &&
++         std::isfinite(rect.width) && std::isfinite(rect.height) &&
++         rect.height >= 4 && rect.height <= 400 &&
++         rect.width >= rect.height * chars * 0.1 &&
++         rect.width <= rect.height * chars * 3;
++}
++
++// |below| は、|above| から折り返した次の行としてあり得るか。
++bool IsNextLine(const AsteriaMarkRect& above, const AsteriaMarkRect& below) {
++  const double low = std::min(above.height, below.height);
++  const double high = std::max(above.height, below.height);
++  const double step = above.bottom - below.bottom;
++  return high <= low * 4 && step > low / 2 && step <= high * 5;
++}
++
++std::optional<std::vector<AsteriaMarkLine>> Measure(
++    const std::vector<AsteriaMarkRange>& ranges,
++    const AsteriaMistakeMark::Reader& reader) {
++  std::vector<AsteriaMarkLine> lines;
++  int asks = 0;
++  for (const AsteriaMarkRange& range : ranges) {
++    const int end = range.begin + range.length;
++    std::optional<AsteriaMarkRect> above;
++    for (int begin = range.begin; begin < end;) {
++      if (++asks > kMaxAsks) return lines;
++      const std::optional<AsteriaMarkAnswer> answer =
++          reader(begin, end - begin);
++      if (!answer.has_value()) return std::nullopt;
++      const int covered = std::min(answer->end.value_or(end), end);
++      if (covered <= begin || !IsUsable(answer->rect, covered - begin) ||
++          (above.has_value() && !IsNextLine(*above, answer->rect))) {
++        return std::nullopt;
++      }
++      lines.push_back({answer->rect, range.fixed});
++      above = answer->rect;
++      begin = covered;
++    }
++  }
++  return lines;
++}
++
++}  // namespace
++
++std::optional<int> AsteriaHeightsToLower(const AsteriaMarkRect& rect, double x,
++                                         double y) {
++  if (!(std::abs(rect.left - x) <= rect.height * 0.75)) return std::nullopt;
++  for (const int heights : {0, 1}) {
++    const double bottom = rect.bottom - heights * rect.height;
++    if (bottom <= y && y < bottom + rect.height) return heights;
++  }
++  return std::nullopt;
++}
++
++std::vector<AsteriaMarkRange> AsteriaMarkRanges(
++    const commands::Preedit& preedit) {
++  std::vector<AsteriaMarkRange> ranges;
++  int segment_begin = 0;
++  for (const commands::Preedit::Segment& segment : preedit.segment()) {
++    const absl::string_view value = segment.value();
++    const size_t chars = Util::CharsLen(value);
++    // Windows 版(win32/tip/asteria_mistake_text.cc)と同じく、前から順で、重ならないものだけを使う。
++    size_t done = 0;
++    for (const commands::Preedit::Segment::AsteriaMistake& mistake :
++         segment.asteria_mistake()) {
++      if (mistake.begin() < done || mistake.begin() >= chars ||
++          mistake.length() == 0) {
++        continue;
++      }
++      const size_t length =
++          std::min<size_t>(mistake.length(), chars - mistake.begin());
++      done = mistake.begin() + length;
++      const AsteriaMarkRange range = {
++          .begin = segment_begin +
++                   Utf16Length(Util::Utf8SubString(value, 0, mistake.begin())),
++          .length =
++              Utf16Length(Util::Utf8SubString(value, mistake.begin(), length)),
++          .fixed = mistake.fixed()};
++      // 2 つの文節にまたがる言葉(汚名|挽回)は、1 本の線にする。
++      if (!ranges.empty() && ranges.back().fixed == range.fixed &&
++          ranges.back().begin + ranges.back().length == range.begin) {
++        ranges.back().length += range.length;
++      } else {
++        ranges.push_back(range);
++      }
++    }
++    segment_begin += Utf16Length(value);
++  }
++  return ranges;
++}
++
++void AsteriaMistakeMark::SetText(absl::string_view text,
++                                 std::vector<AsteriaMarkRange> ranges) {
++  const bool same_to_the_end_of_marks =
++      !ranges.empty() && ranges == ranges_ &&
++      Utf16Prefix(text, ranges.back().begin + ranges.back().length) ==
++          Utf16Prefix(text_, ranges.back().begin + ranges.back().length);
++  if (!same_to_the_end_of_marks) {
++    lines_.clear();
++  }
++  if (!ranges.empty() && rest_ > 0) {
++    --rest_;
++  }
++  text_ = std::string(text);
++  ranges_ = std::move(ranges);
++  last_.clear();
++  fresh_ = kFreshChecks;
++  failures_ = 0;
++}
++
++milliseconds AsteriaMistakeMark::Check(const Reader& reader) {
++  if (ranges_.empty() || rest_ > 0) {
++    lines_.clear();
++    return milliseconds(0);
++  }
++  const auto start = std::chrono::steady_clock::now();
++  std::optional<std::vector<AsteriaMarkLine>> measured =
++      Measure(ranges_, reader);
++  const auto elapsed = std::chrono::steady_clock::now() - start;
++  slow_ = elapsed > kSlow ? slow_ + 1 : 0;
++  if (elapsed > kVerySlow || slow_ >= 2) {
++    rest_ = elapsed > kVerySlow ? kChangesToRestWhenVerySlow : kChangesToRest;
++    slow_ = 0;
++    lines_.clear();
++    return milliseconds(0);
++  }
++  if (!measured.has_value()) {
++    lines_.clear();
++    last_.clear();
++    return ++failures_ < kFailuresToSlowDown ? kInterval
++                                             : kIntervalWithoutAnswer;
++  }
++  failures_ = 0;
++  if (fresh_ > 0) {
++    --fresh_;
++    lines_ = *measured;
++  } else if (IsSamePlace(*measured, last_)) {
++    lines_ = *measured;
++  } else {
++    lines_.clear();
++  }
++  last_ = *std::move(measured);
++  return kInterval;
++}
++
++}  // namespace mac
++}  // namespace mozc
+diff --git a/src/mac/asteria_mistake_mark.h b/src/mac/asteria_mistake_mark.h
+new file mode 100644
+index 0000000..a8ec847
+--- /dev/null
++++ b/src/mac/asteria_mistake_mark.h
+@@ -0,0 +1,96 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 言葉の間違いの点線(REQ-9-7)を、画面のどこに引くか。
++//
++// macOS の標準の入力欄は、変換中の文字の下線を自分の見た目で描き、色と点線の指定を使わない。そこで、文字の場所をアプリに
++// 聞き、透明なウィンドウ(asteria_mark_window.h)で点線を重ねる。ここでは、聞く範囲と、答えを信じるか、いつ消すかを決める。
++
++#ifndef MOZC_MAC_ASTERIA_MISTAKE_MARK_H_
++#define MOZC_MAC_ASTERIA_MISTAKE_MARK_H_
++
++#include <chrono>
++#include <functional>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "absl/strings/string_view.h"
++#include "protocol/commands.pb.h"
++
++namespace mozc {
++namespace mac {
++
++// 間違いの範囲。変換中の文字の先頭からの UTF-16 の位置。
++struct AsteriaMarkRange {
++  int begin = 0;
++  int length = 0;
++  bool fixed = false;  // 直した所(橙)か
++
++  friend bool operator==(const AsteriaMarkRange&,
++                         const AsteriaMarkRange&) = default;
++};
++
++// 画面の座標(左下が原点)の四角。1 行の中に収まる。
++struct AsteriaMarkRect {
++  double left = 0;
++  double bottom = 0;
++  double width = 0;
++  double height = 0;
++};
++
++// 点線を 1 本引く所。
++struct AsteriaMarkLine {
++  AsteriaMarkRect rect;
++  bool fixed = false;
++};
++
++// アプリの答え。|end| は、|rect| に入っている文字の終わり。折り返していれば、聞いた範囲の途中になる。答えなければ nullopt。
++struct AsteriaMarkAnswer {
++  AsteriaMarkRect rect;
++  std::optional<int> end;
++};
++
++// アプリの答えた四角 |rect| を、高さの何倍だけ下げれば、文字のベースラインの左の端(|x|, |y|。左下が原点)と合うか。
++//
++// 入力部がアプリに聞いた四角は、macOS を通ると、bottom に上の端が入ってくる(macOS 27.2。アプリの中では下の端)。アプリや macOS の版で
++// 変わってもよいように、ベースラインが四角の中に入るほうを選ぶ。どちらにも入らないか、左の端が離れていれば、別の文字の
++// 場所なので nullopt にする。
++std::optional<int> AsteriaHeightsToLower(const AsteriaMarkRect& rect, double x,
++                                         double y);
++
++// 変換サーバーの返事から、点線を引く範囲を取り出す。文字の数で届くので、UTF-16 に直す。
++std::vector<AsteriaMarkRange> AsteriaMarkRanges(
++    const commands::Preedit& preedit);
++
++class AsteriaMistakeMark {
++ public:
++  // 変換中の |begin| から |length| の文字の場所。アプリが答えなければ nullopt。
++  using Reader =
++      std::function<std::optional<AsteriaMarkAnswer>(int begin, int length)>;
++
++  // 変換中の文字が変わったとき。間違いまでの文字が同じなら、線を残す(打つたびに点滅しない)。違えば、場所を聞くまで消す。
++  void SetText(absl::string_view text, std::vector<AsteriaMarkRange> ranges);
++
++  // アプリに場所を聞いて lines() を直し、次に聞くまでの時間を返す。0 なら、文字が変わるまで聞かなくてよい。
++  //
++  // スクロールやウィンドウの移動は入力部に知らされないので、線が出ている間は聞き直す。動いていたら、追いかけずに消し、
++  // 止まってから出す。遅れて付いてくる線は、別の文字の間違いに見える。
++  std::chrono::milliseconds Check(const Reader& reader);
++
++  // 今、引いておく線。
++  const std::vector<AsteriaMarkLine>& lines() const { return lines_; }
++
++ private:
++  std::string text_;
++  std::vector<AsteriaMarkRange> ranges_;
++  std::vector<AsteriaMarkLine> lines_;
++  std::vector<AsteriaMarkLine> last_;  // 前に聞いた場所
++  int fresh_ = 0;     // 文字が変わってから、答えをそのまま信じる残りの回数
++  int failures_ = 0;  // 続けて答えがなかった回数
++  int slow_ = 0;      // 続けて遅かった回数
++  int rest_ = 0;      // 遅いアプリで、あと何回の変化を休むか
++};
++
++}  // namespace mac
++}  // namespace mozc
++
++#endif  // MOZC_MAC_ASTERIA_MISTAKE_MARK_H_
+diff --git a/src/mac/asteria_mistake_mark_test.cc b/src/mac/asteria_mistake_mark_test.cc
+new file mode 100644
+index 0000000..4731319
+--- /dev/null
++++ b/src/mac/asteria_mistake_mark_test.cc
+@@ -0,0 +1,308 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++#include "mac/asteria_mistake_mark.h"
++
++#include <algorithm>
++#include <chrono>
++#include <limits>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "absl/strings/string_view.h"
++#include "absl/time/clock.h"
++#include "absl/time/time.h"
++#include "protocol/commands.pb.h"
++#include "testing/gmock.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace mac {
++namespace {
++
++using ::testing::ElementsAre;
++using ::testing::IsEmpty;
++using Segment = commands::Preedit::Segment;
++using Ranges = std::vector<AsteriaMarkRange>;
++constexpr std::chrono::milliseconds kStop(0);
++
++Segment* AddSegment(absl::string_view value, commands::Preedit* preedit) {
++  Segment* segment = preedit->add_segment();
++  segment->set_annotation(Segment::UNDERLINE);
++  segment->set_value(std::string(value));
++  return segment;
++}
++
++void AddMistake(int begin, int length, Segment* segment, bool fixed = false) {
++  Segment::AsteriaMistake* mistake = segment->add_asteria_mistake();
++  mistake->set_begin(begin);
++  mistake->set_length(length);
++  if (fixed) mistake->set_fixed(true);
++}
++
++TEST(AsteriaMarkRangesTest, CountsInUtf16) {
++  commands::Preedit preedit;
++  // 「𠮷」は UTF-16 で 2 つ。
++  AddMistake(3, 3, AddSegment("𠮷野は来れる", &preedit));
++  AddMistake(1, 2, AddSegment("と𠮷👍", &preedit));
++  EXPECT_THAT(AsteriaMarkRanges(preedit),
++              ElementsAre(AsteriaMarkRange{4, 3}, AsteriaMarkRange{8, 4}));
++}
++
++TEST(AsteriaMarkRangesTest, NothingWithoutMistakes) {
++  commands::Preedit preedit;
++  EXPECT_THAT(AsteriaMarkRanges(preedit), IsEmpty());
++  AddSegment("明日は来られる", &preedit);
++  EXPECT_THAT(AsteriaMarkRanges(preedit), IsEmpty());
++}
++
++TEST(AsteriaMarkRangesTest, JoinsAWordSplitIntoSegments) {
++  commands::Preedit preedit;
++  AddMistake(0, 2, AddSegment("汚名", &preedit));
++  AddMistake(0, 2, AddSegment("挽回の", &preedit));
++  // 直した所は色が違うので、つなげない。
++  AddMistake(0, 3, AddSegment("来られる", &preedit), true);
++  EXPECT_THAT(AsteriaMarkRanges(preedit),
++              ElementsAre(AsteriaMarkRange{0, 4}, AsteriaMarkRange{5, 3, true}));
++}
++
++TEST(AsteriaMarkRangesTest, IgnoresBrokenRanges) {
++  commands::Preedit preedit;
++  Segment* segment = AddSegment("来れると", &preedit);
++  AddMistake(1, 2, segment);
++  AddMistake(2, 1, segment);    // 前と重なる
++  AddMistake(3, 0, segment);    // 空
++  AddMistake(3, 9, segment);    // 終わりを越える
++  AddMistake(100, 1, segment);  // 外
++  EXPECT_THAT(AsteriaMarkRanges(preedit), ElementsAre(AsteriaMarkRange{1, 3}));
++}
++
++// 下の端が 500、ベースラインが 504 の文字。
++TEST(AsteriaHeightsToLowerTest, FindsTheBottom) {
++  // アプリの中と同じ、下の端。
++  EXPECT_EQ(AsteriaHeightsToLower({100, 500, 48, 20}, 100, 504), 0);
++  // macOS を通って、上の端になったもの。
++  EXPECT_EQ(AsteriaHeightsToLower({100, 520, 48, 20}, 100, 504), 1);
++  // 左の端の、字の飾りや丸めによる小さな違い。
++  EXPECT_EQ(AsteriaHeightsToLower({100, 520, 48, 20}, 103, 504), 1);
++}
++
++TEST(AsteriaHeightsToLowerTest, RejectsAnotherPlace) {
++  EXPECT_EQ(AsteriaHeightsToLower({46, 520, 48, 20}, 100, 504), std::nullopt);
++  EXPECT_EQ(AsteriaHeightsToLower({100, 560, 48, 20}, 100, 504), std::nullopt);
++  EXPECT_EQ(AsteriaHeightsToLower({100, 470, 48, 20}, 100, 504), std::nullopt);
++  // ベースラインを答えないアプリ。
++  EXPECT_EQ(AsteriaHeightsToLower({100, 520, 48, 20}, 0, 1169), std::nullopt);
++  const double nan = std::numeric_limits<double>::quiet_NaN();
++  EXPECT_EQ(AsteriaHeightsToLower({nan, 520, 48, 20}, 100, 504), std::nullopt);
++  EXPECT_EQ(AsteriaHeightsToLower({100, 520, 48, nan}, 100, 504), std::nullopt);
++}
++
++// 1 行に |per_line| 文字が入る欄。1 文字は 16x20 で、初めの行の下の端は |bottom|。
++struct TextField {
++  int per_line = 100;
++  double left = 100;
++  double bottom = 500;
++  bool tells_end = true;
++  int asks = 0;
++
++  AsteriaMistakeMark::Reader Reader() {
++    return [this](int begin, int length) -> std::optional<AsteriaMarkAnswer> {
++      ++asks;
++      const int row = begin / per_line;
++      const int end = std::min(begin + length, (row + 1) * per_line);
++      AsteriaMarkAnswer answer = {{.left = left + begin % per_line * 16,
++                                   .bottom = bottom - row * 20,
++                                   .width = (end - begin) * 16.0,
++                                   .height = 20}};
++      if (tells_end) answer.end = end;
++      return answer;
++    };
++  }
++};
++
++std::string Describe(const AsteriaMistakeMark& mark) {
++  std::string text;
++  for (const AsteriaMarkLine& line : mark.lines()) {
++    text += std::to_string(static_cast<int>(line.rect.left)) + "," +
++            std::to_string(static_cast<int>(line.rect.bottom)) + "+" +
++            std::to_string(static_cast<int>(line.rect.width)) +
++            (line.fixed ? "橙 " : " ");
++  }
++  return text;
++}
++
++TEST(AsteriaMistakeMarkTest, DrawsUnderTheWord) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("明日は来れると汚名返上", {{3, 3}, {7, 4, true}});
++  EXPECT_THAT(mark.lines(), IsEmpty());
++  EXPECT_GT(mark.Check(field.Reader()), kStop);
++  EXPECT_EQ(Describe(mark), "148,500+48 212,500+64橙 ");
++  EXPECT_EQ(field.asks, 2);
++}
++
++TEST(AsteriaMistakeMarkTest, WrappedWordHasOneLineForEachRow) {
++  TextField field = {.per_line = 5};
++  AsteriaMistakeMark mark;
++  mark.SetText("明日は来れると", {{3, 4}});
++  mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "148,500+32 100,480+32 ");
++}
++
++TEST(AsteriaMistakeMarkTest, AppThatDoesNotTellTheEnd) {
++  TextField field = {.tells_end = false};
++  AsteriaMistakeMark mark;
++  mark.SetText("明日は来れると", {{3, 3}});
++  mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "148,500+48 ");
++  EXPECT_EQ(field.asks, 1);
++}
++
++// 続きを打っても、線は消えない。前の文字が変わったら、場所を聞くまで消す。
++TEST(AsteriaMistakeMarkTest, StaysWhileTypingOn) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("あしたはこれる", {{4, 3}});
++  mark.Check(field.Reader());
++  mark.SetText("あしたはこれると", {{4, 3}});
++  EXPECT_EQ(Describe(mark), "164,500+48 ");
++  mark.SetText("あさってはこれると", {{5, 3}});
++  EXPECT_THAT(mark.lines(), IsEmpty());
++  mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "180,500+48 ");
++  // 範囲は同じでも、そこまでの文字が違う(変換した)。
++  mark.SetText("明後日まで来れると", {{5, 3}});
++  EXPECT_THAT(mark.lines(), IsEmpty());
++}
++
++TEST(AsteriaMistakeMarkTest, GoesAwayWithTheText) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("来れる", {{0, 3}});
++  mark.Check(field.Reader());
++  ASSERT_EQ(mark.lines().size(), 1);
++  mark.SetText("", {});
++  EXPECT_THAT(mark.lines(), IsEmpty());
++  EXPECT_EQ(mark.Check(field.Reader()), kStop);
++  EXPECT_EQ(field.asks, 1);
++}
++
++// スクロールの間は消し、止まったら新しい場所に出す。
++TEST(AsteriaMistakeMarkTest, HidesWhileMoving) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("来れる", {{0, 3}});
++  for (int i = 0; i < 3; ++i) mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "100,500+48 ");
++  for (int i = 0; i < 3; ++i) {
++    field.bottom += 30;
++    EXPECT_GT(mark.Check(field.Reader()), kStop);
++    EXPECT_THAT(mark.lines(), IsEmpty());
++  }
++  mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "100,590+48 ");
++}
++
++// 文字が変わった直後の 2 回目の答えは、直しとして扱い、消さない。
++TEST(AsteriaMistakeMarkTest, CorrectsTheFirstAnswer) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("来れる", {{0, 3}});
++  mark.Check(field.Reader());
++  field.left = 300;
++  mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "300,500+48 ");
++}
++
++TEST(AsteriaMistakeMarkTest, StrangeAnswersShowNothing) {
++  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
++  const AsteriaMarkAnswer answers[] = {
++      {{0, 0, 0, 0}},                 // 答えられない
++      {{100, 500, 48, 0}},            // 高さがない
++      {{100, 500, -48, 20}},          // 右から左
++      {{100, 500, 600, 20}},          // 欄の全体
++      {{100, 500, 1, 20}},            // カーソルの所だけ
++      {{100, 500, 4800, 2000}},       // 大きすぎる
++      {{kNan, 500, 48, 20}},
++      {{100, 500, 48, 20}, 0},        // 進まない
++  };
++  for (const AsteriaMarkAnswer& answer : answers) {
++    AsteriaMistakeMark mark;
++    mark.SetText("来れる", {{0, 3}});
++    EXPECT_GT(mark.Check([&](int, int) { return answer; }), kStop);
++    EXPECT_EQ(Describe(mark), "");
++  }
++}
++
++// 折り返したと言うのに、次の行が同じ高さや上にある。
++TEST(AsteriaMistakeMarkTest, StrangeWrapShowsNothing) {
++  for (const double bottom : {500.0, 560.0, 100.0}) {
++    AsteriaMistakeMark mark;
++    mark.SetText("来れる", {{0, 3}});
++    mark.Check([&](int begin, int) -> std::optional<AsteriaMarkAnswer> {
++      if (begin == 0) return AsteriaMarkAnswer{{100, 500, 32, 20}, 2};
++      return AsteriaMarkAnswer{{100, bottom, 16, 20}, 3};
++    });
++    EXPECT_EQ(Describe(mark), "") << bottom;
++  }
++}
++
++TEST(AsteriaMistakeMarkTest, AsksLessOftenWithoutAnswers) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  mark.SetText("来れる", {{0, 3}});
++  mark.Check(field.Reader());
++  const auto no_answer = [](int, int) {
++    return std::optional<AsteriaMarkAnswer>();
++  };
++  const auto first = mark.Check(no_answer);
++  EXPECT_THAT(mark.lines(), IsEmpty());
++  auto last = first;
++  for (int i = 0; i < 9; ++i) last = mark.Check(no_answer);
++  EXPECT_GT(last, first);
++  // また答えるようになれば、場所が落ち着いてから出す。
++  for (int i = 0; i < 3; ++i) mark.Check(field.Reader());
++  EXPECT_EQ(Describe(mark), "100,500+48 ");
++}
++
++// 範囲が多くても、聞く数には上限がある。
++TEST(AsteriaMistakeMarkTest, LimitsTheNumberOfQuestions) {
++  TextField field;
++  AsteriaMistakeMark mark;
++  Ranges ranges;
++  for (int i = 0; i < 20; ++i) ranges.push_back({i * 3, 2});
++  mark.SetText(std::string(60, 'a'), ranges);
++  mark.Check(field.Reader());
++  EXPECT_EQ(field.asks, 8);
++  EXPECT_EQ(mark.lines().size(), 8);
++}
++
++// 遅いアプリでは、打鍵を待たせないように、しばらく聞かない。
++TEST(AsteriaMistakeMarkTest, RestsForSlowApps) {
++  TextField field;
++  const AsteriaMistakeMark::Reader read = field.Reader();
++  const auto slow = [&](int begin, int length) {
++    absl::SleepFor(absl::Milliseconds(130));
++    return read(begin, length);
++  };
++  AsteriaMistakeMark mark;
++  mark.SetText("来れる", {{0, 3}});
++  EXPECT_EQ(mark.Check(slow), kStop);
++  EXPECT_THAT(mark.lines(), IsEmpty());
++  field.asks = 0;
++  for (int i = 0; i < 100; ++i) {
++    mark.SetText("来れる" + std::to_string(i), {{0, 3}});
++    EXPECT_EQ(mark.Check(read), kStop);
++  }
++  EXPECT_EQ(field.asks, 0);
++  for (int i = 0; i < 100; ++i) {
++    mark.SetText("来れる" + std::to_string(i), {{0, 3}});
++  }
++  mark.Check(read);
++  EXPECT_EQ(field.asks, 1);
++}
++
++}  // namespace
++}  // namespace mac
++}  // namespace mozc
 diff --git a/src/mac/asteria_text_area.cc b/src/mac/asteria_text_area.cc
 new file mode 100644
 index 0000000..91c5582
@@ -7229,18 +8218,25 @@ index b8bb5c8..668dd4a 100755
 +rm -Rf "/Applications/Asteria"
  /usr/bin/true
 diff --git a/src/mac/mozc_imk_input_controller.h b/src/mac/mozc_imk_input_controller.h
-index b3000a3..e2239df 100644
+index b3000a3..475cebe 100644
 --- a/src/mac/mozc_imk_input_controller.h
 +++ b/src/mac/mozc_imk_input_controller.h
-@@ -40,6 +40,7 @@
+@@ -36,10 +36,14 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <optional>
+ #include <string>
++#include <vector>
  
  // For mozc::commands::CompositionMode
  #include "client/client_interface.h"
++#include "mac/asteria_mistake_mark.h"
 +#include "mac/asteria_text_area.h"
  #include "protocol/commands.pb.h"
  #include "protocol/config.pb.h"
  #include "protocol/renderer_command.pb.h"
-@@ -97,6 +98,30 @@
+@@ -97,6 +101,46 @@
    /** |mozcClient_| manages connection to the mozc server. */
    std::unique_ptr<mozc::client::ClientInterface> mozcClient_;
  
@@ -7268,19 +8264,37 @@ index b3000a3..e2239df 100644
 +  /** Asteria: 変換中の文字が載っている行。候補の窓は、ここに重ねない。 */
 +  mozc::mac::AsteriaTextArea asteriaTextArea_;
 +
++  /** Asteria: 言葉の間違いの点線を引く場所(REQ-9-7)。 */
++  mozc::mac::AsteriaMistakeMark asteriaMarks_;
++
++  /** Asteria: 書いてあった文字を置き換えて始めた変換の、文書の中での始まり。ふつうの変換では NSNotFound。 */
++  NSUInteger asteriaReplacedAt_;
++
++  /** Asteria: 点線の場所の聞き方。変換中の文字が変わるたびに、初めに決める。 */
++  struct AsteriaMarkOrigin {
++    NSUInteger place;     // 変換中の文字の、文書の中での始まり
++    int heights_to_lower;  // 答えた四角を、高さの何倍だけ下げるか
++  };
++  std::optional<AsteriaMarkOrigin> asteriaMarkOrigin_;
++
++  /** Asteria: 点線を画面に出す。ふだんは ShowAsteriaMarks。テストで差し替える。 */
++  void (*asteriaShowMarks_)(const void *owner, const std::vector<mozc::mac::AsteriaMarkLine> &lines);
++
    /** |imkClientForTest_| holds the reference to the client object for unit test. */
    id imkClientForTest_;
  
-@@ -113,6 +138,8 @@
+@@ -113,6 +157,10 @@
  @property(readonly) const mozc::commands::RendererCommand &rendererCommand;
  @property(readwrite, assign) NSRange replacementRange;
  @property(readwrite, retain) id imkClientForTest;
 +@property(readwrite, assign) Boolean (*asteriaIsSecureInput)(void);
 +@property(readwrite, assign) uint64_t (*asteriaWhereUserIs)(void);
++@property(readwrite, assign) void (*asteriaShowMarks)
++    (const void *owner, const std::vector<mozc::mac::AsteriaMarkLine> &lines);
  
  /** Sets the RendererReceiver used by all instances of the controller.
   * the RendererReceiver is a singleton object used as a proxy to receive messages from
-@@ -247,6 +274,8 @@
+@@ -247,6 +295,8 @@
  /** Fills the surrounding context (preceding_text and following_text). Returns false if fails to get
   * the surrounding context from the client.
   *
@@ -7290,7 +8304,7 @@ index b3000a3..e2239df 100644
   * @param client The host application as the source of surrounding context.
   * @return YES if context was filled; NO otherwise.
 diff --git a/src/mac/mozc_imk_input_controller.mm b/src/mac/mozc_imk_input_controller.mm
-index af627f8..86329de 100644
+index af627f8..c4da084 100644
 --- a/src/mac/mozc_imk_input_controller.mm
 +++ b/src/mac/mozc_imk_input_controller.mm
 @@ -36,12 +36,16 @@
@@ -7319,10 +8333,12 @@ index af627f8..86329de 100644
  #include "base/const.h"
  #include "base/mac/mac_process.h"
  #include "base/mac/mac_util.h"
-@@ -58,10 +64,12 @@
+@@ -58,10 +64,14 @@
  #include "base/util.h"
  #include "client/client.h"
  #include "ipc/ipc.h"
++#import "mac/asteria_mark_window.h"
++#include "mac/asteria_mistake_mark.h"
 +#include "mac/asteria_text_area.h"
  #include "protocol/candidate_window.pb.h"
  #include "protocol/commands.pb.h"
@@ -7332,7 +8348,7 @@ index af627f8..86329de 100644
  
  using mozc::kProductNameInEnglish;
  using mozc::MacProcess;
-@@ -85,10 +93,98 @@ RendererReceiver *gRendererReceiver = nil;
+@@ -85,10 +95,113 @@ RendererReceiver *gRendererReceiver = nil;
  //  DoubleClickInterval can be get from NSEvent (MacOSX ver >= 10.6)
  constexpr NSTimeInterval kDoubleTapInterval = 0.5;
  
@@ -7402,6 +8418,21 @@ index af627f8..86329de 100644
 +// Asteria: 座標の原点になる画面(メニューバーのある画面)の高さ。
 +CGFloat AsteriaBaseScreenHeight() { return NSMaxY([[[NSScreen screens] firstObject] frame]); }
 +
++// Asteria: 間違いの点線の場所を聞き直す間隔。スクロールもウィンドウの移動も利用者の操作で起きるので、手が止まったら減らす。
++constexpr CFTimeInterval kAsteriaIdle = 5;
++constexpr NSTimeInterval kAsteriaMarkIntervalWhenIdle = 0.5;
++
++// Asteria: |rect| が、どれかの画面に掛かっているか。
++bool AsteriaIsOnScreen(NSRect rect) {
++  NSArray<NSScreen *> *screens = [NSScreen screens];
++  for (NSScreen *screen in screens) {
++    if (NSIntersectsRect([screen frame], rect)) {
++      return true;
++    }
++  }
++  return [screens count] == 0;
++}
++
 +// Asteria: アプリの答えを、変換中の文字が載っている行にする。
 +mozc::mac::AsteriaTextLines AsteriaLinesFromAttributes(NSDictionary *attributes, NSRect lineRect) {
 +  // IMKBaseline: 文字のベースラインの左の端。左上が原点。答えられないアプリでは (0, 0) になる。
@@ -7435,50 +8466,83 @@ index af627f8..86329de 100644
  
  constexpr absl::string_view kRomanModeId = "com.apple.inputmethod.Roman";
  constexpr absl::string_view kKatakanaModeId = "com.apple.inputmethod.Japanese.Katakana";
-@@ -186,6 +282,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -186,6 +299,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  @synthesize rendererCommand = rendererCommand_;
  @synthesize replacementRange = replacementRange_;
  @synthesize imkClientForTest = imkClientForTest_;
 +@synthesize asteriaIsSecureInput = asteriaIsSecureInput_;
 +@synthesize asteriaWhereUserIs = asteriaWhereUserIs_;
++@synthesize asteriaShowMarks = asteriaShowMarks_;
  - (mozc::client::ClientInterface *)mozcClient {
    return mozcClient_.get();
  }
-@@ -227,6 +325,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -217,6 +333,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+   }
+   keyCodeMap_ = [[KeyCodeMap alloc] init];
+   replacementRange_ = NSMakeRange(NSNotFound, 0);
++  asteriaReplacedAt_ = NSNotFound;
+   originalString_ = [[NSMutableString alloc] init];
+   composedString_ = [[NSMutableAttributedString alloc] init];
+   cursorPosition_ = -1;
+@@ -227,6 +344,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    mozcClient_ = mozc::client::ClientFactory::NewClient();
    lastKeyDownTime_ = 0;
    lastKeyCode_ = 0;
 +  asteriaRefreshScheduled_ = NO;
 +  asteriaIsSecureInput_ = &IsSecureEventInputEnabled;
 +  asteriaWhereUserIs_ = &AsteriaWhereUserIs;
++  asteriaShowMarks_ = &mozc::mac::ShowAsteriaMarks;
 +  asteriaFinishing_ = NO;
 +  asteriaPrecedingLength_ = kAsteriaLongRead;
 +  asteriaReadsToSkip_ = 0;
  
    // We don't check the return value of NSBundle because it fails during tests.
    [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
-@@ -289,6 +393,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -253,6 +377,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+ }
+ 
+ - (void)dealloc {
++  asteriaShowMarks_((__bridge const void *)self, {});
+   keyCodeMap_ = nil;
+   originalString_ = nil;
+   composedString_ = nil;
+@@ -289,6 +414,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      mozcRenderer_->ExecCommand(rendererCommand_);
    }
    [self handleConfig];
 +  // Asteria: 変換の途中で離れていたら、戻ったときに続きを取りに行く。
 +  if ([composedString_ length] > 0) {
 +    [self asteriaScheduleRefresh:0];
++    [self asteriaUpdateMarks:&asteriaShown_.preedit()];
 +  }
  
    // Sets this controller as the active controller to receive messages from the renderer process.
    [gRendererReceiver setCurrentController:self];
-@@ -305,6 +413,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -305,6 +435,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (void)deactivateServer:(id)sender {
 +  [self asteriaFinishCommitBeforeLeaving:sender];
-+  // Asteria: 離れた入力欄に、後から届いた答えを書かない。
++  // Asteria: 離れた入力欄に、後から届いた答えを書かない。間違いの点線も、ほかのアプリの上に残さない。
 +  [self asteriaCancelRefresh];
++  [self asteriaUpdateMarks:nullptr];
    if (imkClientForTest_) {
      return;
    }
-@@ -396,7 +507,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -321,6 +455,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+   [super deactivateServer:sender];
+ }
+ 
++// Asteria: 入力欄が閉じる。点線の場所を聞き直す予約は controller を生かし続けるので、ここで止める。
++- (void)inputControllerWillClose {
++  [self asteriaUpdateMarks:nullptr];
++  [super inputControllerWillClose];
++}
++
+ - (NSUInteger)recognizedEvents:(id)sender {
+   // Because we want to handle single Shift key pressing later, now I
+   // turned on NSFlagsChanged also.
+@@ -396,7 +536,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    KeyEvent keyEvent;
    Output output;
    keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -7487,7 +8551,7 @@ index af627f8..86329de 100644
    if (output.has_result()) {
      [self commitText:output.result().value().c_str() client:sender];
    }
-@@ -417,7 +528,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -417,7 +557,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -7496,7 +8560,7 @@ index af627f8..86329de 100644
      if (output.has_result()) {
        [self commitText:output.result().value().c_str() client:sender];
      }
-@@ -435,7 +546,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -435,7 +575,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::ON);
@@ -7505,7 +8569,7 @@ index af627f8..86329de 100644
    }
  
    // Switch composition mode.
-@@ -444,7 +555,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -444,7 +584,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    command.set_type(mozc::commands::SessionCommand::SWITCH_COMPOSITION_MODE);
    command.set_composition_mode(new_mode);
    Output output;
@@ -7514,7 +8578,15 @@ index af627f8..86329de 100644
    mode_ = new_mode;
  }
  
-@@ -512,7 +623,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -464,6 +604,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+ 
+   [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
+   replacementRange_ = NSMakeRange(NSNotFound, 0);
++  asteriaReplacedAt_ = NSNotFound;
+ }
+ 
+ - (void)launchWordRegisterTool:(id)client {
+@@ -512,7 +653,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      sending_command.set_text([text UTF8String]);
    }
  
@@ -7523,7 +8595,7 @@ index af627f8..86329de 100644
      replacementRange_ = selectedRange;
      [self processOutput:&output client:sender];
    }
-@@ -536,7 +647,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -536,7 +677,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    SessionCommand command;
    Output output;
    command.set_type(SessionCommand::UNDO);
@@ -7532,7 +8604,7 @@ index af627f8..86329de 100644
      [self processOutput:&output client:sender];
    }
  }
-@@ -550,6 +661,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -550,6 +691,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    }
  
    DLOG(INFO) << output->Utf8DebugString();
@@ -7540,7 +8612,7 @@ index af627f8..86329de 100644
    if (output->has_url()) {
      NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
      [self openLink:[NSURL URLWithString:url]];
-@@ -618,6 +730,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -618,6 +760,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      }
    }
  
@@ -7554,7 +8626,7 @@ index af627f8..86329de 100644
    // Handle callbacks.
    if (output->has_callback() && output->callback().has_session_command()) {
      const SessionCommand &callback_command = output->callback().session_command();
-@@ -627,13 +746,171 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -627,13 +776,171 @@ bool CanSurroundingText(absl::string_view bundle_id) {
        [self invokeUndo:sender];
      } else {
        Output output_for_callback;
@@ -7727,7 +8799,29 @@ index af627f8..86329de 100644
  #pragma mark Mozc Server methods
  
  #pragma mark IMKServerInput Protocol
-@@ -688,6 +965,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -658,6 +965,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+     return;
+   }
+ 
++  if ([composedString_ length] == 0) {
++    asteriaReplacedAt_ = NSNotFound;
++  }
+   [composedString_ deleteCharactersInRange:NSMakeRange(0, [composedString_ length])];
+   cursorPosition_ = -1;
+   if (preedit != nullptr) {
+@@ -681,13 +991,20 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+     replacementRange_ = NSMakeRange(NSNotFound, 0);
+   }
+ 
++  if (replacementRange_.location != NSNotFound) {
++    asteriaReplacedAt_ = replacementRange_.location;
++  }
++
+   // Update the composed string of the client applications.
+   [[self client] setMarkedText:composedString_
+                 selectionRange:[self selectionRange]
+               replacementRange:replacementRange_];
++  [self asteriaUpdateMarks:preedit];
  }
  
  - (void)commitComposition:(id)sender {
@@ -7736,7 +8830,7 @@ index af627f8..86329de 100644
    if ([composedString_ length] == 0) {
      DLOG(INFO) << "Nothing is committed.";
      return;
-@@ -697,7 +976,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -697,7 +1014,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    SessionCommand command;
    Output output;
    command.set_type(SessionCommand::SUBMIT);
@@ -7745,7 +8839,7 @@ index af627f8..86329de 100644
    [self clearCandidates];
    [self updateComposedString:nullptr];
  }
-@@ -747,44 +1026,71 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -747,44 +1064,187 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    //    cursor position correctly.  The candidate window moves
    //    frequently with those application, which irritates users.
    //  - Kotoeri does this too.
@@ -7767,31 +8861,9 @@ index af627f8..86329de 100644
 +  [self asteriaSetTextLines];
 +  mozcRenderer_->ExecCommand(rendererCommand_);
 +}
- 
--  NSRect preeditRect = NSZeroRect;
--  const int32_t position = rendererCommand_.output().candidate_window().position();
--  // Some applications throws error when we call attributesForCharacterIndex.
--  DLOG(INFO) << "attributesForCharacterIndex: " << position;
--  @try {
--    NSDictionary *clientData = [[self client] attributesForCharacterIndex:position
--                                                      lineHeightRectangle:&preeditRect];
--
--    // IMKBaseline: Left-bottom of the composition.
--    NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
--    // IMKTextOrientation: 0: vertical writing, 1: horizontal writing.
--    // IMKLineHeight: Height of the composition (in horizontal writing).
--    // NSFont: Font information of the composition.
--    // IMKLineAscent: Not sure. A float number. (e.g. 9.240234)
--
--    const int right_offset = preeditRect.size.width;
--    const int top_offset = -preeditRect.size.height;
++
 +#pragma mark Asteria: 候補の窓を出す場所
- 
--    RendererCommand::Rectangle *rect = rendererCommand_.mutable_preedit_rectangle();
--    rect->set_left(baseline.x);
--    rect->set_right(baseline.x + right_offset);
--    rect->set_top(baseline.y + top_offset);
--    rect->set_bottom(baseline.y);
++
 +/** 注目している文節の先頭。候補の窓の position は文字の数なので、アプリに渡す UTF-16 の位置に直す。 */
 +- (int)asteriaFocusedIndex {
 +  const NSUInteger position = rendererCommand_.output().candidate_window().position();
@@ -7806,23 +8878,27 @@ index af627f8..86329de 100644
 +  return static_cast<int>(index);
 +}
  
+-  NSRect preeditRect = NSZeroRect;
+-  const int32_t position = rendererCommand_.output().candidate_window().position();
 +/** 変換中の |index| 文字目が載っている行を、アプリに聞く。 */
 +- (std::optional<mozc::mac::AsteriaTextLines>)asteriaLinesAt:(int)index {
-+  // Some applications throws error when we call attributesForCharacterIndex.
+   // Some applications throws error when we call attributesForCharacterIndex.
+-  DLOG(INFO) << "attributesForCharacterIndex: " << position;
 +  DLOG(INFO) << "attributesForCharacterIndex: " << index;
-+  @try {
+   @try {
+-    NSDictionary *clientData = [[self client] attributesForCharacterIndex:position
+-                                                      lineHeightRectangle:&preeditRect];
 +    NSRect lineRect = NSZeroRect;
 +    NSDictionary *attributes = [[self client] attributesForCharacterIndex:index
 +                                                      lineHeightRectangle:&lineRect];
 +    return AsteriaLinesFromAttributes(attributes, lineRect);
-   } @catch (NSException *exception) {
-     LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
-                << "," << [[exception reason] UTF8String];
-   }
++  } @catch (NSException *exception) {
++    LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
++               << "," << [[exception reason] UTF8String];
++  }
 +  return std::nullopt;
 +}
- 
--  mozcRenderer_->ExecCommand(rendererCommand_);
++
 +/** 窓が重なってはいけない範囲を、窓を描くプロセスに渡す形にする。 */
 +- (void)asteriaSetTextLines {
 +  const std::optional<mozc::mac::AsteriaTextLines> &lines = asteriaTextArea_.lines();
@@ -7837,10 +8913,143 @@ index af627f8..86329de 100644
 +  // 何行にもまたがる範囲の形からは、縦書きかどうかが分からない。
 +  rendererCommand_.mutable_application_info()->mutable_composition_target()->set_vertical_writing(
 +      lines->vertical);
++}
+ 
+-    // IMKBaseline: Left-bottom of the composition.
+-    NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
+-    // IMKTextOrientation: 0: vertical writing, 1: horizontal writing.
+-    // IMKLineHeight: Height of the composition (in horizontal writing).
+-    // NSFont: Font information of the composition.
+-    // IMKLineAscent: Not sure. A float number. (e.g. 9.240234)
++#pragma mark Asteria: 言葉の間違いの点線
+ 
+-    const int right_offset = preeditRect.size.width;
+-    const int top_offset = -preeditRect.size.height;
++// 変換中の文字が変わるたびに呼ぶ。|preedit| がないか、間違いがなければ、点線を消す。
++//
++// 下線そのものには色を付けない。標準の入力欄は色を使わず、色を使うアプリでは、赤い線と点線が二重に見える。
++- (void)asteriaUpdateMarks:(const Preedit *)preedit {
++  std::vector<mozc::mac::AsteriaMarkRange> ranges;
++  if (preedit != nullptr) {
++    ranges = mozc::mac::AsteriaMarkRanges(*preedit);
++  }
++  const bool hasMarks = !ranges.empty();
++  const char *text = [[composedString_ string] UTF8String];
++  asteriaMarks_.SetText(text != nullptr ? text : "", std::move(ranges));
++  asteriaMarkOrigin_.reset();
++  asteriaShowMarks_((__bridge const void *)self, asteriaMarks_.lines());
++  [NSObject cancelPreviousPerformRequestsWithTarget:self
++                                           selector:@selector(asteriaCheckMarks)
++                                             object:nil];
++  if (hasMarks) {
++    // 書き直した直後は、古い場所を答えるアプリがある(delayedUpdateCandidates と同じ)。
++    [self asteriaScheduleMarkCheck:0];
++  }
++}
+ 
+-    RendererCommand::Rectangle *rect = rendererCommand_.mutable_preedit_rectangle();
+-    rect->set_left(baseline.x);
+-    rect->set_right(baseline.x + right_offset);
+-    rect->set_top(baseline.y + top_offset);
+-    rect->set_bottom(baseline.y);
++- (void)asteriaScheduleMarkCheck:(NSTimeInterval)delay {
++  [self performSelector:@selector(asteriaCheckMarks)
++             withObject:nil
++             afterDelay:delay
++                inModes:@[ NSRunLoopCommonModes ]];
++}
+ 
+-  } @catch (NSException *exception) {
+-    LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
+-               << "," << [[exception reason] UTF8String];
++- (void)asteriaCheckMarks {
++  const std::chrono::milliseconds next = asteriaMarks_.Check([&](int begin, int length) {
++    return [self asteriaMarkAt:begin length:length];
++  });
++  asteriaShowMarks_((__bridge const void *)self, asteriaMarks_.lines());
++  if (next.count() > 0) {
++    const bool idle = ::CGEventSourceSecondsSinceLastEventType(
++                          kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType) >
++                      kAsteriaIdle;
++    [self asteriaScheduleMarkCheck:std::max(next.count() / 1000.0,
++                                            idle ? kAsteriaMarkIntervalWhenIdle : 0.0)];
+   }
++}
+ 
+-  mozcRenderer_->ExecCommand(rendererCommand_);
++/**
++ * 点線の場所の聞き方を決める。|begin| は、初めの間違いの位置。引けないアプリや欄では nullopt。
++ *
++ * 1 文字の場所(attributesForCharacterIndex)は、どこから始めた変換でも正しいが、macOS は文字が変わるまで同じ答えを返す。
++ * ウィンドウが動いた後は古くなるので、聞き方を決めるときにだけ使う。
++ */
++- (std::optional<AsteriaMarkOrigin>)asteriaFindMarkOrigin:(int)begin length:(int)length {
++  const NSRange marked = [[self client] markedRange];
++  // 長さが違えば、アプリはまだ書き直していないか、別の文字を答えている。
++  if (marked.location == NSNotFound || marked.length != [composedString_ length]) {
++    return std::nullopt;
++  }
++  NSRect lineRect = NSZeroRect;
++  NSDictionary *attributes = [[self client] attributesForCharacterIndex:begin
++                                                    lineHeightRectangle:&lineRect];
++  if (AsteriaLinesFromAttributes(attributes, lineRect).vertical) {
++    return std::nullopt;  // 縦書きの文字には、まだ引けない。
++  }
++  const NSPoint baseline = [attributes[@"IMKBaseline"] pointValue];  // 左上が原点
++  // 書いてあった文字を置き換えて始めた変換では、macOS は、置き換える前のカーソルの場所を答える。
++  for (const NSUInteger place : {asteriaReplacedAt_, marked.location}) {
++    if (place == NSNotFound) {
++      continue;
++    }
++    NSRange actual = NSMakeRange(NSNotFound, 0);
++    const NSRect rect = [[self client] firstRectForCharacterRange:NSMakeRange(place + begin, length)
++                                                      actualRange:&actual];
++    const std::optional<int> heights = mozc::mac::AsteriaHeightsToLower(
++        {.left = rect.origin.x,
++         .bottom = rect.origin.y,
++         .width = rect.size.width,
++         .height = rect.size.height},
++        baseline.x, AsteriaBaseScreenHeight() - baseline.y);
++    if (heights.has_value()) {
++      return AsteriaMarkOrigin{.place = place, .heights_to_lower = *heights};
++    }
++  }
++  return std::nullopt;
++}
++
++/** 変換中の |begin| から |length| の文字が、画面のどこにあるか。折り返していれば、初めの行だけを答える。 */
++- (std::optional<mozc::mac::AsteriaMarkAnswer>)asteriaMarkAt:(int)begin length:(int)length {
++  @try {
++    if (!asteriaMarkOrigin_.has_value()) {
++      asteriaMarkOrigin_ = [self asteriaFindMarkOrigin:begin length:length];
++    }
++    if (!asteriaMarkOrigin_.has_value()) {
++      return std::nullopt;
++    }
++    const NSUInteger place = asteriaMarkOrigin_->place;
++    NSRange actual = NSMakeRange(NSNotFound, 0);
++    NSRect rect = [[self client] firstRectForCharacterRange:NSMakeRange(place + begin, length)
++                                                actualRange:&actual];
++    rect.origin.y -= asteriaMarkOrigin_->heights_to_lower * rect.size.height;
++    if (!AsteriaIsOnScreen(rect)) {
++      return std::nullopt;
++    }
++    mozc::mac::AsteriaMarkAnswer answer = {.rect = {.left = rect.origin.x,
++                                                    .bottom = rect.origin.y,
++                                                    .width = rect.size.width,
++                                                    .height = rect.size.height}};
++    if (actual.location != NSNotFound && actual.length > 0) {
++      answer.end = static_cast<int>(static_cast<int64_t>(NSMaxRange(actual)) -
++                                    static_cast<int64_t>(place));
++    }
++    return answer;
++  } @catch (NSException *exception) {
++    return std::nullopt;
++  }
  }
  
  - (void)updateCandidates:(const Output *)output {
-@@ -814,28 +1120,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -814,28 +1274,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
@@ -7912,7 +9121,7 @@ index af627f8..86329de 100644
  - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
    if (event == nullptr || [event isEqual:[NSNull null]]) {
      return NO;
-@@ -925,14 +1265,20 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -925,14 +1419,20 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      [originalString_ appendFormat:@"%c", keyEvent.key_code()];
    }
  
@@ -7936,7 +9145,7 @@ index af627f8..86329de 100644
        CanSurroundingText(clientBundle_)) {
      [self fillSurroundingContext:&context client:sender];
    }
-@@ -947,7 +1293,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -947,7 +1447,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  #pragma mark ControllerCallback
  - (void)sendCommand:(const SessionCommand &)command {
    Output output;
@@ -7946,10 +9155,10 @@ index af627f8..86329de 100644
    }
  
 diff --git a/src/mac/mozc_imk_input_controller_test.mm b/src/mac/mozc_imk_input_controller_test.mm
-index d4f4780..e306fe8 100644
+index d4f4780..1e2de4a 100644
 --- a/src/mac/mozc_imk_input_controller_test.mm
 +++ b/src/mac/mozc_imk_input_controller_test.mm
-@@ -39,12 +39,14 @@
+@@ -39,13 +39,16 @@
  #include <memory>
  #include <string>
  #include <utility>
@@ -7962,9 +9171,11 @@ index d4f4780..e306fe8 100644
  #include "base/mac/mac_util.h"
 +#include "base/util.h"
  #include "client/client_mock.h"
++#include "mac/asteria_mistake_mark.h"
  #include "protocol/candidate_window.pb.h"
  #include "renderer/renderer_interface.h"
-@@ -92,7 +94,19 @@
+ #include "testing/gmock.h"
+@@ -92,7 +95,25 @@
    NSString *overriddenLayout_;
    NSAttributedString *attributedString_;
    absl::flat_hash_map<std::string, int> counters_;
@@ -7972,6 +9183,8 @@ index d4f4780..e306fe8 100644
 +  NSTimeInterval readDelay_;
 +  NSDictionary * (^linesAt_)(int index, NSRect *lineRect);
 +  std::vector<int> askedIndexes_;
++  NSRange markedRange_;
++  NSRect (^rectAt_)(NSRange range, NSRange *actual);
 +  void (^onInsert_)(NSString *text);
  }
 +/** Asteria: 確定した文字を受け取ったときにすること。 */
@@ -7979,12 +9192,16 @@ index d4f4780..e306fe8 100644
 +/** Asteria: 文字の位置ごとに違う行を答えるアプリ。なければ expectedCursor と expectedAttributes を返す。 */
 +@property(readwrite, copy) NSDictionary * (^linesAt)(int index, NSRect *lineRect);
 +@property(readonly) const std::vector<int> &askedIndexes;
++/** Asteria: 変換中の文字の範囲。setMarkedText で変わる。文書の前に 10 文字ある。 */
++@property(readwrite, assign, nonatomic) NSRange markedRange;
++/** Asteria: 範囲ごとの、画面の上の四角を答えるアプリ。なければ例外を投げる。 */
++@property(readwrite, copy) NSRect (^rectAt)(NSRange range, NSRange *actual);
 +@property(readonly) NSRange lastReadRange;
 +@property(readwrite, assign) NSTimeInterval readDelay;
  @property(readwrite, weak) NSString *bundleIdentifier;
  @property(readwrite, assign) NSRect expectedCursor;
  @property(readwrite) NSDictionary *expectedAttributes;
-@@ -110,6 +124,13 @@
+@@ -110,6 +131,15 @@
  @synthesize selectedMode = selectedMode_;
  @synthesize insertedText = insertedText_;
  @synthesize overriddenLayout = overriddenLayout_;
@@ -7992,13 +9209,15 @@ index d4f4780..e306fe8 100644
 +@synthesize readDelay = readDelay_;
 +@synthesize linesAt = linesAt_;
 +@synthesize onInsert = onInsert_;
++@synthesize markedRange = markedRange_;
++@synthesize rectAt = rectAt_;
 +- (const std::vector<int> &)askedIndexes {
 +  return askedIndexes_;
 +}
  
  - (MockClient *)init {
    self = [super init];
-@@ -131,6 +152,10 @@
+@@ -131,6 +161,10 @@
  
  - (NSDictionary *)attributesForCharacterIndex:(int)index lineHeightRectangle:(NSRect *)rect {
    counters_["attributesForCharacterIndex:lineHeightRectangle:"]++;
@@ -8009,7 +9228,24 @@ index d4f4780..e306fe8 100644
    *rect = expectedCursor;
    return expectedAttributes;
  }
-@@ -155,10 +180,14 @@
+@@ -142,7 +176,15 @@
+ 
+ - (NSRange)markedRange {
+   counters_["markedRange"]++;
+-  return expectedRange;
++  return markedRange_;
++}
++
++- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRange *)actual {
++  counters_["firstRectForCharacterRange:actualRange:"]++;
++  if (!rectAt_) {
++    [NSException raise:NSInvalidArgumentException format:@"test"];
++  }
++  return rectAt_(range, actual);
+ }
+ 
+ - (void)selectInputMode:(NSString *)mode {
+@@ -155,10 +197,14 @@
  }
  
  - (NSInteger)length {
@@ -8024,12 +9260,14 @@ index d4f4780..e306fe8 100644
    return [attributedString_ attributedSubstringFromRange:range];
  }
  
-@@ -166,12 +195,15 @@
+@@ -166,12 +212,17 @@
  - (void)setMarkedText:(id)string
         selectionRange:(NSRange)selectionRange
       replacementRange:(NSRange)replacementRange {
 -  // Do nothing
 +  counters_["setMarkedText:"]++;
++  const NSUInteger length = [string length];
++  markedRange_ = length > 0 ? NSMakeRange(10, length) : NSMakeRange(NSNotFound, 0);
  }
  
  - (void)insertText:(NSString *)result replacementRange:(NSRange)range {
@@ -8041,7 +9279,7 @@ index d4f4780..e306fe8 100644
  }
  
  - (void)overrideKeyboardWithKeyboardNamed:(NSString *)newLayout {
-@@ -198,6 +230,12 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
+@@ -198,6 +249,17 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
  
  constexpr NSTimeInterval kDoubleTapInterval = 0.5;
  int gOpenURLCount = 0;
@@ -8051,28 +9289,35 @@ index d4f4780..e306fe8 100644
 +// Asteria: 利用者がほかのアプリへ移る時刻。この Mac で今していることでは変わらない。
 +absl::Time gAsteriaLeavesAt = absl::InfiniteFuture();
 +uint64_t AsteriaWhereUserIsForTest() { return absl::Now() < gAsteriaLeavesAt ? 1 : 2; }
++// Asteria: 最後に出した、間違いの点線。画面には出さない。
++std::vector<mac::AsteriaMarkLine> gAsteriaMarks;
++void AsteriaShowMarksForTest(const void *, const std::vector<mac::AsteriaMarkLine> &lines) {
++  gAsteriaMarks = lines;
++}
  BOOL openURL_test(id self, SEL selector, NSURL *url) {
    gOpenURLCount++;
    return true;
-@@ -245,6 +283,8 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -245,6 +307,9 @@ class MozcImkInputControllerTest : public testing::Test {
      Method method = class_getInstanceMethod([NSWorkspace class], @selector(openURL:));
      method_setImplementation(method, reinterpret_cast<IMP>(openURL_test));
      gOpenURLCount = 0;
 +    gSecureInput = false;
 +    gAsteriaLeavesAt = absl::InfiniteFuture();
++    gAsteriaMarks.clear();
  
      SetUpController();
    }
-@@ -264,6 +304,8 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -264,6 +329,9 @@ class MozcImkInputControllerTest : public testing::Test {
      controller_ = [[MozcImkInputController alloc] initWithServer:nil
                                                          delegate:nil
                                                            client:mock_client_];
 +    controller_.asteriaIsSecureInput = &AsteriaSecureInputForTest;
 +    controller_.asteriaWhereUserIs = &AsteriaWhereUserIsForTest;
++    controller_.asteriaShowMarks = &AsteriaShowMarksForTest;
      mock_server_.expectedController = controller_;
      auto mock_mozc_client = std::make_unique<mozc::client::ClientMock>();
      mock_mozc_client_ = mock_mozc_client.get();
-@@ -488,6 +530,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
+@@ -488,6 +556,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
    EXPECT_FALSE(rendererCommand.visible());
  }
  
@@ -8192,7 +9437,7 @@ index d4f4780..e306fe8 100644
  TEST_F(MozcImkInputControllerTest, OpenLink) {
    EXPECT_EQ(gOpenURLCount, 0);
    [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
-@@ -798,7 +953,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -798,7 +979,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
  
    mock_client_.expectedRange = NSMakeRange(22, 1);
    [controller_ fillSurroundingContext:&context client:(id)mock_client_];
@@ -8201,7 +9446,7 @@ index d4f4780..e306fe8 100644
    EXPECT_EQ([mock_client_ getCounter:"selectedRange"], 3);
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  
-@@ -816,5 +971,550 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -816,5 +997,794 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  }
  
@@ -8748,6 +9993,250 @@ index d4f4780..e306fe8 100644
 +  EXPECT_TRUE([controller_ fillSurroundingContext:&context client:(id)mock_client_]);
 +  EXPECT_FALSE([controller_ fillSurroundingContext:&context client:(id)mock_client_]);
 +  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
++}
++
++// Asteria: ここから、言葉の間違いの点線(REQ-9-7、docs/adr/0128)。
++namespace {
++
++commands::Output AsteriaWithMistake(const std::string &text, int begin, int length) {
++  commands::Output output = AsteriaComposing(text, 0);
++  commands::Preedit::Segment *segment = output.mutable_preedit()->mutable_segment(0);
++  commands::Preedit::Segment::AsteriaMistake *mistake = segment->add_asteria_mistake();
++  mistake->set_begin(begin);
++  mistake->set_length(length);
++  return output;
++}
++
++// 聞き直す間隔は、この Mac を使っているかどうかで変わるので、時間ではなく結果を待つ。
++bool AsteriaWaitUntil(bool (^done)()) {
++  for (int i = 0; i < 200 && !done(); ++i) AsteriaRunFor(0.02);
++  return done();
++}
++
++}  // namespace
++
++class AsteriaMistakeMarkTest : public MozcImkInputControllerTest {
++ protected:
++  // 1 文字が 16x20 の欄。文書の初めの文字は (100, |bottom_|)。画面の座標は左下が原点。本物の macOS(27.2)と同じく、
++  // 範囲の四角の y には上の端が入り、markedRange の場所は、書いてあった文字を置き換えて始めた変換では合わない。1 文字の場所は、
++  // 文字が変わるまで、ウィンドウが動いても同じ答えを返す。
++  void SetUp() override {
++    MozcImkInputControllerTest::SetUp();
++    mock_client_.rectAt = ^(NSRange range, NSRange *actual) {
++      asked_.push_back(range);
++      *actual = range;
++      return NSMakeRect(100 + range.location * 16, bottom_ + (answers_top_ ? 20 : 0),
++                        range.length * 16, 20);
++    };
++    mock_client_.linesAt = ^(int index, NSRect *lineRect) {
++      const int texts = [mock_client_ getCounter:"setMarkedText:"];
++      if (std::exchange(told_text_, texts) != texts) {
++        told_bottom_ = bottom_;
++      }
++      const CGFloat left = 100 + (begin_ + index) * 16;
++      const CGFloat height = NSMaxY([[[NSScreen screens] firstObject] frame]);
++      *lineRect = NSMakeRect(left, height - told_bottom_, 1, 20);
++      return @{
++        @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(left, height - (told_bottom_ + 4))],
++        @"IMKTextOrientation" : @1
++      };
++    };
++    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).WillRepeatedly(Return(true));
++  }
++
++  // 聞き直しの予約が残ると、controller が次の試験まで生き続ける。
++  void TearDown() override {
++    [controller_ inputControllerWillClose];
++    MozcImkInputControllerTest::TearDown();
++  }
++
++  void Show(const commands::Output &output) {
++    [controller_ processOutput:&output client:mock_client_];
++  }
++  void ShowMistake() {
++    Show(AsteriaWithMistake("𠮷野は来れると", 3, 3));
++    ASSERT_TRUE(AsteriaWaitUntil(^{ return !gAsteriaMarks.empty(); }));
++  }
++
++  std::vector<NSRange> asked_;
++  CGFloat bottom_ = 200;
++  CGFloat told_bottom_ = 0;
++  int told_text_ = -1;
++  bool answers_top_ = true;
++  int begin_ = 10;  // 変換中の文字の、文書の中での本当の始まり
++};
++
++TEST_F(AsteriaMistakeMarkTest, DrawsUnderTheMistake) {
++  ShowMistake();
++  ASSERT_EQ(gAsteriaMarks.size(), 1);
++  // 「𠮷」は UTF-16 で 2 つなので、文書の 10 文字目から 4 つ進んだ所。
++  EXPECT_TRUE(NSEqualRanges(asked_[0], NSMakeRange(14, 3)));
++  EXPECT_EQ(gAsteriaMarks[0].rect.left, 100 + 14 * 16);
++  EXPECT_EQ(gAsteriaMarks[0].rect.bottom, 200);
++  EXPECT_EQ(gAsteriaMarks[0].rect.width, 48);
++  // 下線は、間違いがないときと同じ。赤い線が二重にならない。
++  NSAttributedString *with_mistake = [[controller_ composedString:nil] copy];
++  Show(AsteriaComposing("𠮷野は来れると", 0));
++  EXPECT_TRUE(ComparePreedit([controller_ composedString:nil], with_mistake));
++}
++
++// 範囲の四角の y に、下の端が入ってくる版やアプリ。
++TEST_F(AsteriaMistakeMarkTest, DrawsUnderTheMistakeWhenTheAnswerIsTheBottom) {
++  answers_top_ = false;
++  ShowMistake();
++  ASSERT_EQ(gAsteriaMarks.size(), 1);
++  EXPECT_EQ(gAsteriaMarks[0].rect.bottom, 200);
++}
++
++// 書いてあった文字を置き換えて始めた変換(再変換)。
++TEST_F(AsteriaMistakeMarkTest, DrawsUnderTheReplacedText) {
++  begin_ = 30;
++  controller_.replacementRange = NSMakeRange(30, 7);
++  ShowMistake();
++  ASSERT_EQ(gAsteriaMarks.size(), 1);
++  EXPECT_EQ(gAsteriaMarks[0].rect.left, 100 + 34 * 16);
++  // 確定した後の、ふつうの変換。
++  Show(AsteriaCommitted("𠮷野は来れると"));
++  begin_ = 10;
++  asked_.clear();
++  ShowMistake();
++  EXPECT_EQ(gAsteriaMarks[0].rect.left, 100 + 14 * 16);
++  EXPECT_TRUE(NSEqualRanges(asked_[0], NSMakeRange(14, 3)));
++}
++
++// 置き換える場所の指定を無視するアプリ。
++TEST_F(AsteriaMistakeMarkTest, DrawsWhereTheAppPutTheText) {
++  controller_.replacementRange = NSMakeRange(30, 7);
++  ShowMistake();
++  EXPECT_EQ(gAsteriaMarks[0].rect.left, 100 + 14 * 16);
++}
++
++// 範囲の四角が、1 文字の場所と合わない。違う言葉の下には引かない。
++TEST_F(AsteriaMistakeMarkTest, NothingWhenTheAnswersDisagree) {
++  begin_ = 50;
++  Show(AsteriaWithMistake("来れると", 0, 3));
++  ASSERT_TRUE(AsteriaWaitUntil(^{ return !asked_.empty(); }));
++  AsteriaRunFor(0.3);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++}
++
++// 間違いがなければ(設定が「何もしない」のときも、変換サーバーは間違いを送らない)、アプリに何も聞かない。
++TEST_F(AsteriaMistakeMarkTest, AsksNothingWithoutMistakes) {
++  Show(AsteriaComposing("来られると", 0));
++  AsteriaRunFor(0.3);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_TRUE(asked_.empty());
++  EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
++}
++
++TEST_F(AsteriaMistakeMarkTest, GoesAwayWithTheComposition) {
++  // 確定。
++  ShowMistake();
++  Show(AsteriaCommitted("𠮷野は来れると"));
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  // 取り消し。
++  ShowMistake();
++  commands::Output cancelled;
++  cancelled.set_consumed(true);
++  Show(cancelled);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  // 直した。
++  ShowMistake();
++  Show(AsteriaComposing("𠮷野は来られると", 0));
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  // アプリに終わらせるよう言われた(別の欄をクリックした)。
++  ShowMistake();
++  [controller_ commitComposition:mock_client_];
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  // 後から出てくることもない。
++  const size_t asked = asked_.size();
++  AsteriaRunFor(0.7);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_EQ(asked_.size(), asked);
++}
++
++// 打ちかけのまま別のアプリへ移った。文字は元の欄に残るが、線は移った先のアプリの上に残さない。
++TEST_F(AsteriaMistakeMarkTest, GoesAwayWhenLeaving) {
++  ShowMistake();
++  [controller_ deactivateServer:mock_client_];
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_GT([[controller_ composedString:nil] length], 0);
++  const size_t asked = asked_.size();
++  AsteriaRunFor(0.7);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_EQ(asked_.size(), asked);
++}
++
++// 入力欄が閉じた。
++TEST_F(AsteriaMistakeMarkTest, GoesAwayWhenTheFieldCloses) {
++  ShowMistake();
++  [controller_ inputControllerWillClose];
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  const size_t asked = asked_.size();
++  AsteriaRunFor(0.7);
++  EXPECT_EQ(asked_.size(), asked);
++}
++
++// アプリがスクロールしたら、線も新しい場所へ移る。
++TEST_F(AsteriaMistakeMarkTest, FollowsTheText) {
++  ShowMistake();
++  const size_t asked = asked_.size();
++  ASSERT_TRUE(AsteriaWaitUntil(^{ return asked_.size() >= asked + 2; }));
++  bottom_ = 300;
++  EXPECT_TRUE(AsteriaWaitUntil(^{ return gAsteriaMarks.empty(); }));
++  EXPECT_TRUE(AsteriaWaitUntil(^{ return !gAsteriaMarks.empty(); }));
++  EXPECT_EQ(gAsteriaMarks[0].rect.bottom, 300);
++}
++
++TEST_F(AsteriaMistakeMarkTest, NothingForAppsThatCannotAnswer) {
++  const commands::Output mistake = AsteriaWithMistake("来れると", 0, 3);
++  // 例外を投げる。
++  mock_client_.rectAt = nil;
++  Show(mistake);
++  ASSERT_TRUE(AsteriaWaitUntil(^{
++    return [mock_client_ getCounter:"firstRectForCharacterRange:actualRange:"] > 0;
++  }));
++  EXPECT_TRUE(gAsteriaMarks.empty());
++
++  // 変換中の文字の長さが合わない。
++  asked_.clear();
++  mock_client_.rectAt = ^(NSRange range, NSRange *) {
++    asked_.push_back(range);
++    return NSMakeRect(100 + 10 * 16, 220, range.length * 16, 20);
++  };
++  Show(mistake);
++  mock_client_.markedRange = NSMakeRange(10, 1);
++  AsteriaRunFor(0.3);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_TRUE(asked_.empty());
++
++  // どこまでの四角かを答えないだけなら、出す。
++  Show(mistake);
++  EXPECT_TRUE(AsteriaWaitUntil(^{ return !gAsteriaMarks.empty(); }));
++}
++
++TEST_F(AsteriaMistakeMarkTest, NothingOutsideTheScreen) {
++  if ([[NSScreen screens] count] == 0) {
++    GTEST_SKIP() << "画面がない";
++  }
++  bottom_ = -50000;
++  Show(AsteriaWithMistake("来れると", 0, 3));
++  ASSERT_TRUE(AsteriaWaitUntil(^{ return !asked_.empty(); }));
++  EXPECT_TRUE(gAsteriaMarks.empty());
++}
++
++TEST_F(AsteriaMistakeMarkTest, NothingForVerticalText) {
++  mock_client_.linesAt = ^(int index, NSRect *lineRect) {
++    *lineRect = NSMakeRect(0, 0, 20, 1);
++    return @{
++      @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(500, 100 + index * 16)],
++      @"IMKTextOrientation" : @0
++    };
++  };
++  Show(AsteriaWithMistake("来れると", 1, 1));
++  AsteriaRunFor(0.3);
++  EXPECT_TRUE(gAsteriaMarks.empty());
++  EXPECT_TRUE(asked_.empty());
 +}
 +
  }  // namespace
