@@ -4,6 +4,7 @@
 //! 2. 並べる: AI で採点して並べ、[`crate::rank`] の規則で直す。その間に、打ち間違いの直しの候補を作っておく。
 //! 3. 打ったキーから直す: 混ぜて打った英単語と、打ち間違い。GPU のない PC では、mitsume で確かめる。
 //! 4. 見直す: 1 番目の文の一部を別の表記にした文と比べる(文節・同じ読みの語・同じ読みの名詞の並び・カタカナ)。
+//!    最後に、今の文ではまず書かないもの(「あした」の「朝」など)を直す([`usual`])。
 //!
 //! 3 と 4 は、どれも「今の 1 番目より、はっきり良い文があれば 1 番目に置く」([`Choices::promote`])。
 //! 足すときは、段を 1 つ書いて `choose` に並べる。
@@ -18,8 +19,8 @@ use asteria_lm::rerank::{CancelToken, RerankRequest};
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
-    closing, hira_to_kata, knobs, repeat, review, same_run, short, AiOutcome, Choice,
-    ChooseRequest, ChooseResult, Engine, Source, TOP,
+    closing, hira_to_kata, knobs, numerals, repeat, review, same_run, short, spelling, usual,
+    AiOutcome, Choice, ChooseRequest, ChooseResult, Engine, Source, TOP,
 };
 
 /// GPU のない PC で、同じ読みの名詞の並びを直すときに mitsume に頼む文の数。
@@ -230,6 +231,13 @@ impl Engine {
                 }
             }
             self.review(&input, &mut choices, clock.gathered, cancel);
+            let usual = choices.0.first().and_then(|first| {
+                usual::fix(&self.dict, &first.reading, &first.surface(), input.left())
+            });
+            if let Some(text) = usual {
+                choices.promote_rewrite(input.len, text);
+            }
+            self.write_as_usual(&input, &mut choices);
         }
         ChooseResult {
             choices: choices.0,
@@ -280,9 +288,10 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            let (made, took) = job
+            let (mut made, took) = job
                 .and_then(|j| j.join().ok())
                 .unwrap_or_else(|| (Vec::new(), Duration::ZERO));
+            usual::heed_reading(dict, &input.reading, &mut made);
             let plan = planning.and_then(|p| p.join().ok().flatten());
             (hyps, costs, made, took, plan)
         });
@@ -437,7 +446,10 @@ impl Engine {
                 return None;
             }
             let hiragana = kata_to_hira(reading);
-            let made = mitsume.convert_sentence(input.left(), &hiragana, None);
+            let mut made = mitsume.convert_sentence(input.left(), &hiragana, None);
+            if kind == Kind::Typo {
+                usual::heed_reading(dict, reading, &mut made);
+            }
             let (text, score) = made.first()?;
             let surface = match kind {
                 Kind::Typo => lead_of(dict, reading, &hiragana, &made)?,
@@ -457,6 +469,23 @@ impl Engine {
                 reading: fix.reading,
                 source: Source::Corrected,
             });
+        }
+    }
+
+    /// 段 5: 1 番目の文の書き方(数と、かな・漢字)を、人がふだん書く形にそろえる。元の文は 2 番目に残る。
+    fn write_as_usual(&self, input: &Input, choices: &mut Choices) {
+        let Some(first) = choices.0.first() else {
+            return;
+        };
+        let spelled = spelling::fix(&first.segments, input.left());
+        let segments = spelled.as_ref().unwrap_or(&first.segments);
+        let numbered = numerals::fix(&self.dict, &first.reading, segments, input.left());
+        if let Some(segments) = numbered.or(spelled) {
+            let choice = Choice {
+                segments,
+                ..first.clone()
+            };
+            choices.promote(choice);
         }
     }
 

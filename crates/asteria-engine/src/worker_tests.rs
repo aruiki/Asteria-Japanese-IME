@@ -372,11 +372,11 @@ fn superseded_queued_request_returns_timeout_without_loading() {
     // t1 がオンデマンド読み込みをしている間に t2 と t3 が順に並ぶ。
     let h1 = Arc::clone(&handle);
     let t1 = std::thread::spawn(move || h1.choose(req("キョウハテンキ"), Duration::from_secs(2)));
-    std::thread::sleep(Duration::from_millis(20));
+    assert!(wait_until(|| handle.generation.current() == 1));
 
     let h2 = Arc::clone(&handle);
     let t2 = std::thread::spawn(move || h2.choose(req("キョウハテンキ"), Duration::from_secs(2)));
-    std::thread::sleep(Duration::from_millis(20));
+    assert!(wait_until(|| handle.generation.current() == 2));
 
     // 最新の t3 が世代を進めると、t1・待機中の t2 は Disconnected ではなく Timeout で返り、t3 が結果を得る。
     let r3 = handle

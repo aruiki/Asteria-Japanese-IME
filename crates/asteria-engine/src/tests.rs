@@ -626,7 +626,7 @@ impl Scorer for TwoTables {
 }
 
 /// (読み, 表記, 品詞, コスト) から辞書を作る。
-fn dict_of(words: &[(&str, &str, u16, i16)]) -> Dictionary {
+pub(crate) fn dict_of(words: &[(&str, &str, u16, i16)]) -> Dictionary {
     let mut b = DictBuilder::new();
     let ids = usize::from(words.iter().map(|w| w.2).max().unwrap_or(0)) + 1;
     for &(reading, surface, lid, cost) in words {
@@ -1687,6 +1687,7 @@ fn kisha_dict() -> Dictionary {
         ("ノッテ", "乗って", 700, 3000),
         ("シタ", "した", 400, 200),
         ("スル", "する", 400, 200),
+        ("シテ", "して", 400, 200),
     ])
 }
 
@@ -1718,6 +1719,20 @@ fn run_of_same_reading_nouns_is_made_of_different_words() {
     // 間に別の語があれば、続いているとは見ない。
     let apart = find("キシャガキシャニノッテキシャガ", "記者が汽車に乗って記者が");
     assert!(apart.is_none());
+}
+
+/// 「帰社して帰社した」のように、同じ動詞を 2 度重ねる文は、人がまず書かない。
+#[test]
+fn same_verb_twice_becomes_two_verbs() {
+    let d = kisha_dict();
+    let find = |r: &str, s: &str| crate::same_run::find(&d, r, s, "");
+    let fix = find("キシャシテキシャシタ", "帰社して帰社した").expect("the same verb twice");
+    assert!(fix.run);
+    assert_eq!(fix.texts, ["帰社して喜捨した", "喜捨して帰社した"]);
+    assert!(find("キシャシテキシャシタ", "帰社して喜捨した").is_none());
+    // 「回って回って」のように続ける言い方は、そのまま。
+    assert!(find("キシャシテキシャシテ", "帰社して帰社して").is_none());
+    assert!(find("キシャシテキシャシテキシャシタ", "喜捨して喜捨して喜捨した").is_none());
 }
 
 /// 5 つ以上続くときは、離れた所の 1 組だけは同じ語でもよい。
@@ -1785,4 +1800,36 @@ fn same_run_is_fixed_without_gpu() {
     assert_eq!(choose(run, &no_cancel()), "貴社の記者が汽車で帰社した");
     // 「する」だけの直しは、AI がはっきり反対するならしない。
     assert_eq!(choose("きしゃがきしゃした", &no_cancel()), "記者が記者した");
+}
+
+/// 辞書だけでは見分けにくい打ち間違いも 1 つだけ変換し直し、点数がとても大きく上回るときだけ直す。
+#[test]
+fn doubtful_typo_needs_a_large_gain_without_gpu() {
+    let choose = |fixed: f32| {
+        let dict = dict_of(&[
+            ("キョウ", "今日", 1, 1000),
+            ("ハ", "は", 2, 200),
+            ("テンキ", "天気", 1, 1000),
+            ("テンク", "天区", 1, 5000),
+        ]);
+        let mut e = Engine::new(Arc::new(dict), None, ScoreWeights::default(), DEFAULT_K);
+        let rows: &'static [(&str, &str, f32)] = Vec::leak(vec![
+            ("きょうはてんく", "今日は天区", -60.0),
+            ("きょうはてんき", "今日は天気", fixed),
+        ]);
+        e.mitsume = Some(Box::new(FixedConverter {
+            rows,
+            asked: Arc::default(),
+        }));
+        let mut request = req("きょうはてんく");
+        request.keys = ("kyouhatenku".chars())
+            .map(|c| KeyStroke {
+                key: c.to_string(),
+                time_ms: 0,
+            })
+            .collect();
+        e.choose(&request, &no_cancel()).choices[0].surface()
+    };
+    assert_eq!(choose(-20.0), "今日は天気");
+    assert_eq!(choose(-40.0), "今日は天区");
 }

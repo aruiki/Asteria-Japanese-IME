@@ -67,6 +67,12 @@ const CONVERT_GAP: f64 = 2.0;
 /// 1 つ目と 2 つ目の種類が違う(打ち間違いと英単語)ときの幅。どちらなのかは、辞書だけでは見分けにくい(「datanituite」→
 /// 「方について」「dataについて」)。
 const CONVERT_OTHER_GAP: f64 = 4.0;
+/// 良さが [`CONVERT_RATING`] に足りない打ち間違いのうち、いちばん良いものも、ほかに直す所がなければ 1 つだけ変換し直す。辞書だけでは
+/// 打ったままと見分けにくくても、mitsume の点ははっきり違うことが多い(「せっめいする」は「説明する」より 30 以上低い)。その代わり、
+/// 直すのは差がとても大きいときだけにする。1 か所打ち間違えた 637 文のうち直る文が 457 → 499、正しく打った 3,000 文のうち
+/// 変わる文は 7 → 8、変換し直す文は 25 文に 1 つ(docs/verification/cpu-accuracy-20270101.md)。
+const DOUBTFUL_RATING: f64 = 1.5;
+const DOUBTFUL_MARGIN: f64 = 20.0;
 /// 変換し直す時間がないとき、辞書だけで直してよい良さ(自然対数。約 3,000 倍)。
 const SURE_RATING: f64 = 8.0;
 /// 同じく、いつもそう打つもの(英単語を混ぜる・「ん」の後ろを n 2 つで打つ)に要る良さ。1 度きりの打ち間違い(起こりやすさは約
@@ -477,7 +483,11 @@ impl TypoFixer {
                 CONVERT_RATING
             }
         };
-        guesses.retain(|g| leftover || g.rating >= needed(g.hypothesis.channel));
+        let likely = |g: &Guess| leftover || g.rating >= needed(g.hypothesis.channel);
+        let doubtful = (guesses.iter().copied()).find(|g| {
+            !likely(g) && g.hypothesis.kind() == Kind::Typo && g.rating >= DOUBTFUL_RATING
+        });
+        guesses.retain(|g| likely(g));
         // 今の文に残った英字が、そのまま英単語として読めるもの(「spクレーン」)。同じ読みなので、変換し直さずに、書き方だけを
         // そろえる(「SPクレーン」)。「dxwosusumeru」は、打ったままだと「dxwおすすめる」、英単語なら「dxをすすめる」で、同じ
         // 読みではない。
@@ -489,7 +499,7 @@ impl TypoFixer {
             (same.then(|| hypothesis.respell(&plan.typed, typed_surface))).flatten()
         };
         let explained = (guesses.iter()).find_map(|g| Some((*g, spell(g)?)));
-        let top = guesses.first()?.rating;
+        let top = guesses.first().map_or(0.0, |g| g.rating);
         guesses.retain(|g| g.rating >= top - CONVERT_OTHER_GAP && spell(g).is_none());
         let near = |g: &Guess| g.rating >= top - CONVERT_GAP;
         if !guesses.first().is_some_and(|g| near(g)) {
@@ -534,6 +544,20 @@ impl TypoFixer {
         }
         let best = best.map(|(_, hypothesis, surface)| (hypothesis, surface));
         let best = best.or_else(|| explained.map(|(guess, surface)| (&guess.hypothesis, surface)));
+        if let (None, Some(guess), true) = (&best, doubtful, converted || guesses.is_empty()) {
+            let hypothesis = &guess.hypothesis;
+            let (surface, score) = convert(&hypothesis.letters(&plan.typed), Kind::Typo)?;
+            let gain = score + hypothesis.weight() - typed_score;
+            if knobs::trace() {
+                eprintln!(
+                    "[typo] typed={} rate={:.2} gain={gain:.2} {surface} (doubtful)",
+                    plan.typed, guess.rating
+                );
+            }
+            let surface = hypothesis.respell(&plan.typed, &surface)?;
+            return (gain > DOUBTFUL_MARGIN && surface != typed_surface)
+                .then(|| self.fixed(dict, &plan, hypothesis, surface));
+        }
         // 変換し直す時間がなかった。辞書だけで決める。
         let sure = || {
             let guess = (guesses.first()).filter(|g| leftover || g.rating >= SURE_RATING)?;

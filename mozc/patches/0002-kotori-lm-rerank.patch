@@ -49889,10 +49889,10 @@ index 000000000..270741cd2
 +}  // namespace mozc
 diff --git a/src/rewriter/kotori_notation_style.cc b/src/rewriter/kotori_notation_style.cc
 new file mode 100644
-index 000000000..fdac33ddf
+index 000000000..5300e8d06
 --- /dev/null
 +++ b/src/rewriter/kotori_notation_style.cc
-@@ -0,0 +1,595 @@
+@@ -0,0 +1,597 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 書き方の好み(kotori_notation_style.h、docs/adr/0100)。
 +
@@ -50032,6 +50032,8 @@ index 000000000..fdac33ddf
 +    {"溢れる", "溢れ|あふれ"},
 +    {"繋がる", "繋が|つなが", "", "る|り|っ|ら|れ|ろ|な"},
 +    {"繋がる", "繋|つな", "", "ぐ|い|ぎ|げ|ご", "せ|し|い|く|き|ひ|ぎ|と|た|か|や|一|二|三|数"},
++    {"絵を描く", "描|書", "絵を|絵も|図を|図も|イラストを|イラストも|漫画を|漫画も|マンガを|マンガも", "か|き|く|け|こ|い",
++     "意図を|意図も|合図を|合図も|企図を|指図を|指図も", "き込|き写|き留|き置"},
 +    {"伺う", "伺|うかが", "", "う|い|っ|わ|え", "子を|色を|隙を|すきを|会を|配を|方を|顔を"},
 +    {"任せる", "任せ|まかせ", "", "", "ご"},
 +    {"構わない", "構わ|かまわ", "", "な|ず|ん"},
@@ -50541,10 +50543,10 @@ index 000000000..9d50d8be3
 +#endif  // MOZC_REWRITER_KOTORI_NOTATION_STYLE_H_
 diff --git a/src/rewriter/kotori_notation_style_test.cc b/src/rewriter/kotori_notation_style_test.cc
 new file mode 100644
-index 000000000..9840559f7
+index 000000000..9aef8f470
 --- /dev/null
 +++ b/src/rewriter/kotori_notation_style_test.cc
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,185 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 書き方の好み(docs/adr/0100)の表。
 +
@@ -50633,6 +50635,7 @@ index 000000000..9840559f7
 +  // 活用で字が変わっても、記録する書き方は 1 つ。
 +  EXPECT_EQ(Choice("", "家へ帰ってきた", "家へ帰って来た"), "移動して来る=来る");
 +  EXPECT_EQ(Choice("", "人が増えて来た", "人が増えてきた"), "〜て来る=くる");
++  EXPECT_EQ(Choice("絵を", "描く", "書く"), "絵を描く=書");
 +}
 +
 +// 3 つ以上ある書き方も、選んだ形をそのまま覚える。
@@ -50681,6 +50684,8 @@ index 000000000..9840559f7
 +  EXPECT_EQ(Apply("〜する事", "こと", "", "仕事をする事"), "仕事をすること");
 +  EXPECT_EQ(Apply("物が良い", "良", "", "気持ちよい朝"), "気持ちよい朝");
 +  EXPECT_EQ(Apply("全て", "すべて", "", "全ての人が全て"), "すべての人がすべて");
++  EXPECT_EQ(Apply("絵を描く", "書", "", "構成図を描いた"), "構成図を書いた");
++  EXPECT_EQ(Apply("絵を描く", "描", "", "意図を書いて絵を書き込む"), "意図を書いて絵を書き込む");
 +  // 表にない書き方(前の版の記録など)では何もしない。
 +  EXPECT_EQ(Apply("全て", "総て", "", "全ての人"), "全ての人");
 +}
@@ -53871,10 +53876,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..4230625bc
+index 000000000..11e06071f
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7296 @@
+@@ -0,0 +1,7299 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -56938,6 +56943,7 @@ index 000000000..4230625bc
 +        value == best.values[it->second]) continue;
 +    // Asteria: 利用者がこの文節で選んだのが、書き方だけの違い(「いただく」→「頂く」)なら、好みとして数える
 +    // (docs/adr/0100)。
++    bool chose_style = false;
 +    if (ChosenCandidate(seg).attributes & converter::Attribute::RERANKED) {
 +      std::string form;
 +      const kotori::NotationStyle* style =
@@ -56947,13 +56953,15 @@ index 000000000..4230625bc
 +          std::fprintf(stderr, "[context_history] style %s %s<-%s\n", std::string(style->name).c_str(),
 +                       value.c_str(), best.values[it->second].c_str());
 +        }
++        chose_style = true;
 +        context_history_->LearnStyle(style->name, form, now);
 +        last_learned_.push_back(
 +            {kotori::ContextHistory::kStyleReading, std::string(style->name), std::move(form)});
 +      }
 +    }
 +    // ひらがなのまま確定した文節(F6 など)があれば、文そのものも覚えない(次から同じ文がひらがなになる)。
-+    if (Util::IsScriptType(value, Util::HIRAGANA) &&
++    // 「分からない」から「わからない」を選んだような、書き方の選択は覚える。
++    if (!chose_style && Util::IsScriptType(value, Util::HIRAGANA) &&
 +        Util::ContainsScriptType(best.values[it->second], Util::KANJI)) {
 +      hiragana_commit = true;
 +    }
