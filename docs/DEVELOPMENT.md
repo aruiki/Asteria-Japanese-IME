@@ -151,6 +151,24 @@ CIのソースhead・checkout commit・run IDと公開用commitを残し、CI ar
 - `~/asteria-dev/`: 評価用のモデル(`models/`)、llama.cpp の公式ビルド(`tools/`)、変換用の Python 環境。
   中身は同じフォルダの README。
 
+### 1.7 Mac 版(作業中。docs/adr/0128、カード 111)
+
+Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を当て、その上に `mozc/patches/mac/0004` を当てる。
+
+1. 環境: Xcode 16 以降(入れた後に `sudo xcode-select -s /Applications/Xcode.app`、`sudo xcodebuild -license accept`、
+   `sudo xcodebuild -runFirstLaunch`)、`brew install cmake bazelisk python@3.12`、Rust(stable)。
+2. `mozc/tools/mac/setup_mozc_tree.sh` で、作業ツリー(既定は `~/mz`)・Qt・辞書・AI のモデル・dylib をそろえる。途中で止まったら、そのまま実行し直す。
+   作業ツリーがあるとパッチは当て直さないので、`main` の 0001〜0003 が変わったら、別の場所に作り直す(`setup_mozc_tree.sh ~/mz-new`)。
+3. `cd ~/mz/src && bazelisk build --config release_build --define=asteria_name_lexicon=true package` で `bazel-bin/mac/Asteria.pkg` ができる。署名は付かない。
+4. テスト: CI(`mozc-windows.yml`)の「テストする」の一覧から `//win32`・`//renderer/win32` を除き(`//win32/tip:asteria_refresh_test` は残す)、`//mac:mozc_imk_input_controller_test`・
+   `//mac:keycode_map_test`・`//mac:renderer_receiver_test` を足す。
+5. 評価: `KOTORI_MODEL_DIR` と `KOTORI_RUNTIME_DIR` を `~/mz/src/data/asteria_mac` に、`ASTERIA_ENGINE_DLL` をその中の `asteria_engine.dylib` に、`ASTERIA_ENGINE_DICT` を
+   `asteria_system.dict` に向ける。`eval_baseline.py` は `KOTORI_LM_PRELOAD=0` を付ける(付けないと AI なしの点になる)。道具は Python 3.12 で動かす。
+6. Mozc の変更は `mozc/tools/mac/make_patch.sh` で 0004 に書き出す。0004 を手で編集しない。
+
+Bazel が「macOS 10.11 の SDK がない」「XCTest.h がない」と言うのは、Xcode を入れる前の調査結果が残っているとき。`bazelisk shutdown` の後に
+`bazelisk fetch --configure --force` を実行する。
+
 ## 2. Rust: 環境を作る
 
 ### Windows(IME を実際に動かすならこちら)

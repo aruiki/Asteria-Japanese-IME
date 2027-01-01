@@ -31,6 +31,7 @@
 | Qwen3-4B・Qwen3-8B(試して採らなかった追加の AI) | Apache-2.0(Qwen) | 表に載せない | 配らない |
 | Microsoft Edge WebView2 SDK 1.0.3179.45 | BSD-3-Clause 相当(Copyright Microsoft Corporation) | NuGet `Microsoft.Web.WebView2`(Mozc パッチの `MODULE.bazel` で SHA-256 固定) | `WebView2LoaderStatic.lib` を `mozc_tool.exe` に静的リンク(HTML の設定画面、docs/adr/0084)。WebView2 の実行環境は同梱しない。全文は `NOTICE-third-party.txt` |
 | llama.cpp / ggml | MIT | Windowsビルドb11259(Vulkan、固定SHA)。ggml-base.dllだけ同じ固定ソースにメモリ確保失敗の修正を加えてBazelで再構築 | 実行時に読み込むDLL。変更はMozcパッチ内`src/bazel/llama_oom.patch`。`ggml-rpc.dll`は入れない(REQ-15-1、作業カード41)。`ggml-cpu-sapphirerapids.dll`も入れない(モデルを片付けるたびに落ちるため、docs/adr/0123) |
+| llama.cpp / ggml(Mac 版) | MIT | `third_party/llama.cpp`(b11259)を `mozc/tools/mac/build_llama.sh` で作る(Metal と CPU) | 実行時に読み込む dylib。変更は `llama_oom.patch` と `mozc/tools/mac/llama_metal_exit.patch`。全文は `LICENSE-llama.cpp.txt` |
 | LLVM OpenMP ランタイム(`libomp.dll`) | Apache-2.0 WITH LLVM-exception | llama.cpp の公式 Windows ビルドに含まれる | 全文は `LICENSE-llvm-openmp.txt`(llvm-project llvmorg-20.1.0 の `openmp/LICENSE.TXT`) |
 | zenz-v2.5-small | CC BY-SA 4.0(Keita Miwa。元は ku-nlp/gpt2-small-japanese-char) | `training/zenz/fetch.sh`(版と SHA-256 を固定) | q8_0 に量子化して同梱。`NOTICE-zenz.txt` |
 | genmai-310M | CC BY-SA 4.0(subdiox。zenz-v2.5-medium © Keita Miwa の追加学習。元は ku-nlp/gpt2-medium-japanese-char) | `training/genmai/fetch.sh`(版 143e574c と SHA-256 を固定)、`training/genmai/convert.py` | q8_0 に量子化して同梱。変換の中心(docs/adr/0085)。`NOTICE-zenz.txt` |
