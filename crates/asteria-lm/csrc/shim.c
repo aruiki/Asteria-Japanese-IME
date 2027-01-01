@@ -230,6 +230,9 @@ static void try_load_cuda_addon(const char * dir, const wchar_t * wdir) {
 }
 #endif
 
+/* 使ってほしい GPU(名前。空なら自動)。select_best_gpu が見る。lm_lifecycle_lock の中で触る。 */
+static char g_wanted_gpu[256];
+
 #ifdef ASTERIA_LM_DYNAMIC
 static int is_cuda_name(const char * name) {
     return name != NULL && strncmp(name, "CUDA", 4) == 0;
@@ -302,9 +305,6 @@ static int resolve_runtime(lm_module llama, lm_module ggml, lm_module base) {
 #undef RESOLVE_MOD
     return 1;
 }
-
-/* 使ってほしい GPU(名前。空なら自動)。select_best_gpu が見る。lm_lifecycle_lock の中で触る。 */
-static char g_wanted_gpu[256];
 
 /* 機器 index の名前が want か。同じ GPU が 2 枚あるときは、2 枚目からを「名前 (2)」と呼ぶ
  * (rewriter/llama_runtime.cc の GpuLabel と同じ決め方)。 */
