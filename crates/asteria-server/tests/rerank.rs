@@ -65,6 +65,10 @@ impl Scorer for Lm {
     }
 }
 
+/// 最初の答えの期限(25 ms)に必ず遅れる LM の時間。CI の混んだ実行機では、期限を見るまでに 100 ms 以上止まることが
+/// あり、150 ms では間に合ってしまった(macOS の実行機、2027-01-01)。
+const LATE: Duration = Duration::from_millis(700);
+
 fn start(delay: Duration) -> (Server, u64) {
     let engine = Engine::with_converter(Arc::new(Fake))
         .with_reranker(Reranker::new(Lm { delay }), ScoreWeights::default());
@@ -141,7 +145,7 @@ fn rerank_within_the_deadline_changes_the_first_answer() {
 
 #[test]
 fn late_rerank_arrives_through_poll_update() {
-    let (mut server, id) = start(Duration::from_millis(150));
+    let (mut server, id) = start(LATE);
     let out = convert(&mut server, id);
     assert_eq!(out.preedit[0].text, "今日", "まずラティスの第1候補で返す");
     let out = poll_until_changed(&mut server, id).expect("リランクの結果が届く");
@@ -153,19 +157,19 @@ fn late_rerank_arrives_through_poll_update() {
 
 #[test]
 fn a_new_key_drops_the_late_rerank() {
-    let (mut server, id) = start(Duration::from_millis(150));
+    let (mut server, id) = start(LATE);
     convert(&mut server, id);
     // 候補ウィンドウを開いた(次候補へ移った)ので、表示中の順位を変えない(REQ-6-2)。
     let out = key(&mut server, id, 0x20, "");
     assert_eq!(out.preedit[0].text, "京");
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(LATE + Duration::from_millis(300));
     assert!(!poll(&mut server, id).consumed);
 
     // 確定したあとも届かない。
-    let (mut server, id) = start(Duration::from_millis(150));
+    let (mut server, id) = start(LATE);
     convert(&mut server, id);
     assert_eq!(key(&mut server, id, 0x0D, "").committed_text, "今日");
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(LATE + Duration::from_millis(300));
     assert!(!poll(&mut server, id).consumed);
 }
 
