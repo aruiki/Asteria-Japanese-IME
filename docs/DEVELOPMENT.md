@@ -136,6 +136,10 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 前の形の `update.txt` は二度と置かない(v5.13.0〜v5.15.0 が、画面なしで入れてしまう)。通しの試験は `mozc/tools/sandbox_update_notice_test.ps1`。
 秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
 
+winget に載せる情報(docs/adr/0139)は、公開した `Asteria-Setup.exe` から作る。
+`python mozc/tools/winget.py v<版> Asteria-Setup.exe --out <空のフォルダー> --change "変わったところ"` の後、`winget validate --manifest <できたフォルダー>` で確かめる。
+microsoft/winget-pkgs に出すのは、メンテナが中身を見て認めてから。
+
 
 ### 1.6 手元の置き場(リポジトリの外)
 

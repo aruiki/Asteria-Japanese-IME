@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **winget に載せる情報を作れるようにした**(#509、[ADR 0139](adr/0139-winget.md)、`mozc/tools/winget.py`)。v5.22.0 で作ったものは `winget validate` を通る。
+  microsoft/winget-pkgs への提出は、メンテナが認めてから。
 - **決まり文句は、2〜3 か所の打ち間違いも直すようにした**([516 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/516)、[ADR 0132](adr/0132-typos-in-set-phrases.md)、
   [記録](verification/set-phrase-typos-20270102.md))。自分たちで書いた 263 句の一覧に近い打ち方だけを見る。v5.23.0 で出す。
 - **入力中の窓の 1 番目を、いつも Space で出る文にし、カタカナ語の英語を 2 番目から出すようにした**([481 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/481)・
