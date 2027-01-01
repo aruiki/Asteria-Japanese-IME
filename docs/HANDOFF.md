@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **ライブ変換が替わるまでの時間を選べるようにし、年から曜日までの日付の候補を足した**(#535・#536、[ADR 0136](adr/0136-live-conversion-delay.md)、
+  [記録](verification/live-delay-and-dates-20270102.md))。短いかなは、ライブ変換ではひらがなのまま出す。v5.23.0 で出す。
 - **新しい版のお知らせを、変更点の入った Asteria の窓に変えた**([ADR 0134](adr/0134-update-window-with-changes.md)、[記録](verification/update-window-20270102.md))。
   設定画面を開いたときと、サインインの 2 分後(版ごとに 1 回、全画面のアプリが前にあれば出さない)に知らせる。公開するときは
   `sign_update.py make … --change "変更点"` を 3 つまで付ける。窓は `mozc_tool.exe --mode=update_notice`。
