@@ -14,12 +14,13 @@ use asteria_dict::Dictionary;
 use asteria_lattice::{kana_slip_hypotheses, BestCost, Config, TypoChannel, TypoScorer};
 use asteria_lm::rerank::{CancelToken, Scorer};
 
+use crate::kana_keys::{KanaTyped, ShiftFix, ShiftSlips};
 use crate::knobs;
 use crate::mixed::{EnglishWords, Word, MARK};
 use crate::rewrite::{common_ends, convert, Base, Rewrite};
 
 /// 直すのを試すキーの数の範囲(短すぎると仮説が多すぎ、長すぎると時間がかかる)。
-const MIN_KEYS: usize = 4;
+pub(crate) const MIN_KEYS: usize = 4;
 const MAX_KEYS: usize = 100;
 /// かなの単位の打ち間違いを試す、読みの短い方の限り(文字数)。もっと短いと、入れ替えただけで別の言葉になる
 /// (「寝よ」→「米」。よね)。
@@ -30,6 +31,14 @@ const MAX_READINGS: usize = 2000;
 /// 「ん」の後ろのな行を n 2 つで打つ癖(「konna」)の起こりやすさ(自然対数)。人によっては毎回なので、ふつうの打ち抜けより高い。
 fn double_n_channel() -> f64 {
     knobs::number("ASTERIA_ENGINE_TYPO_DOUBLE_N", -2.0)
+}
+/// かな入力の Shift のずれ(「びょういん」→「びよういん」)の起こりやすさ。遅れは、人によってはよくある(#497)。0.1 なら、前の文が
+/// 「熱が出たので」のとき、打ったとおりだと「美容院」になる読みを「病院」に直せる(docs/verification/kana-input-typos-20270101.md)。
+fn shift_slips() -> ShiftSlips {
+    ShiftSlips {
+        late: knobs::number("ASTERIA_ENGINE_KANA_LATE", 0.1),
+        held: knobs::number("ASTERIA_ENGINE_KANA_HELD", 0.01),
+    }
 }
 /// その癖を、どこに当てはめるかを全部試す所の数。
 const MAX_DOUBLE_N: usize = 4;
@@ -81,7 +90,10 @@ const SURE_RATING: f64 = 8.0;
 fn convert_usual_rating() -> f64 {
     knobs::number("ASTERIA_ENGINE_USUAL_RATING", 1.0)
 }
-const USUAL_CHANNEL: f64 = -3.0;
+/// よくある打ち間違いとみなす起こりやすさ(自然対数)。「ん」の打ち方の癖と、かな入力の Shift の遅れ([`shift_slips`])。
+fn usual_channel() -> f64 {
+    knobs::number("ASTERIA_ENGINE_USUAL_CHANNEL", -3.0)
+}
 /// 残った子音が、打った綴りのままで英語と読める(「SPクレーン」)ときに、打ち間違いとして直すのに要る差。
 fn explained_margin() -> f64 {
     knobs::number("ASTERIA_ENGINE_EXPLAINED_MARGIN", 8.0)
@@ -259,21 +271,54 @@ impl TypoFixer {
                 *e = e.max(double_n_channel());
             }
         }
-        // かなの単位の打ち間違い(同じかなを 2 度打つ・隣どうしのかなの入れ替え・濁点や「ゃゅょ」の抜け)。キーで見ると
-        // 2 か所以上になるので、上では試していない。
-        if !has_letters(typed_reading) && typed_reading.chars().count() >= MIN_SLIP_CHARS {
-            let typed = asteria_common::kana::kata_to_hira(typed_reading);
-            for (reading, channel) in kana_slip_hypotheses(&typed, self.channel) {
-                let reading = crate::hira_to_kata(&reading);
-                if !shortened.contains(&reading) {
-                    let e = best.entry(reading).or_insert(f64::NEG_INFINITY);
-                    *e = e.max(channel);
-                }
+        self.add_kana_slips(typed_reading, &shortened, &mut best);
+        in_order(best)
+    }
+
+    /// かなの単位の打ち間違い(同じかなを 2 度打つ・隣どうしのかなの入れ替え・濁点や「ゃゅょ」の抜け)を `best` に足す。ローマ字の
+    /// キーで見ると 2 か所以上になるので、キーの側では試していない。
+    fn add_kana_slips(
+        &self,
+        typed_reading: &str,
+        shortened: &HashSet<String>,
+        best: &mut HashMap<String, f64>,
+    ) {
+        if has_letters(typed_reading) || typed_reading.chars().count() < MIN_SLIP_CHARS {
+            return;
+        }
+        let typed = asteria_common::kana::kata_to_hira(typed_reading);
+        for (reading, channel) in kana_slip_hypotheses(&typed, self.channel) {
+            let reading = crate::hira_to_kata(&reading);
+            if !shortened.contains(&reading) {
+                let e = best.entry(reading).or_insert(f64::NEG_INFINITY);
+                *e = e.max(channel);
             }
         }
-        let mut out: Vec<(String, f64)> = best.into_iter().collect();
-        out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        out
+    }
+
+    /// [`Self::hypotheses`] の、かな入力のもの。
+    fn kana_hypotheses(
+        &self,
+        typed: &KanaTyped,
+        typed_reading: &str,
+        rater: &mut Rater,
+    ) -> Vec<(String, f64)> {
+        // 「なあ」と「なぁ」は、書き方の好み。「きゅぅ」は、Shift を離すのが遅れただけ。
+        let style = |reading: &str| style_marks(reading) - reading.matches("ュゥ").count();
+        let marks = style(typed_reading);
+        let mut shift = typed.shift_fixes(self.channel, shift_slips());
+        shift.retain(|fix| style(&fix.reading) == marks);
+        let many = many_shift_fixes(typed, &shift, rater);
+        let mut best: HashMap<String, f64> = HashMap::new();
+        let fixes = (shift.into_iter().chain(many)).map(|fix| (fix.reading, fix.channel));
+        for (reading, channel) in fixes.chain(typed.key_fixes(self.channel)) {
+            if reading != typed_reading && style(&reading) == marks {
+                let e = best.entry(reading).or_insert(f64::NEG_INFINITY);
+                *e = e.max(channel);
+            }
+        }
+        self.add_kana_slips(typed_reading, &HashSet::new(), &mut best);
+        in_order(best)
     }
 
     /// 打ったままの文 `typed_surface`(読み `typed_reading`)より、直した文がはっきり自然なら返す。
@@ -318,7 +363,56 @@ impl TypoFixer {
             None => rater.beside(h, WIDE),
         });
         let t_mixed = started.elapsed();
-        let mut slips = self.hypotheses(typed, typed_reading);
+        let slips = self.hypotheses(typed, typed_reading);
+        self.plan(
+            rater,
+            (typed, typed_reading),
+            raw_has_letters,
+            mixed,
+            slips,
+            (started, t_mixed),
+            cancel,
+        )
+    }
+
+    /// [`Self::prepare`] の、かな入力のもの。英単語は混ぜて打てない。
+    pub fn prepare_kana(
+        &self,
+        dict: &Dictionary,
+        typed: &str,
+        kana: &KanaTyped,
+        typed_reading: &str,
+        cancel: &CancelToken,
+    ) -> Option<TypoPlan> {
+        if kana.len() > MAX_KEYS {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let mut rater = Rater::new(dict, typed_reading);
+        let slips = self.kana_hypotheses(kana, typed_reading, &mut rater);
+        self.plan(
+            rater,
+            (typed, typed_reading),
+            false,
+            Vec::new(),
+            slips,
+            (started, std::time::Duration::ZERO),
+            cancel,
+        )
+    }
+
+    /// 直し方 `mixed`・`slips` から、もっともらしいものを残す。
+    #[allow(clippy::too_many_arguments)]
+    fn plan(
+        &self,
+        mut rater: Rater,
+        (typed, typed_reading): (&str, &str),
+        raw_has_letters: bool,
+        mixed: Vec<Hypothesis>,
+        mut slips: Vec<(String, f64)>,
+        (started, t_mixed): (std::time::Instant, std::time::Duration),
+        cancel: &CancelToken,
+    ) -> Option<TypoPlan> {
         if slips.len() > MAX_READINGS {
             let mut promising: Vec<_> = (slips.into_iter())
                 .map(|(reading, channel)| (channel + rater.doubt(&reading), (reading, channel)))
@@ -477,7 +571,7 @@ impl TypoFixer {
         let leftover = plan.raw_has_letters;
         let mut guesses = plan.best(leftover, None);
         let needed = |channel: f64| {
-            if channel > USUAL_CHANNEL {
+            if channel > usual_channel() {
                 convert_usual_rating()
             } else {
                 CONVERT_RATING
@@ -570,6 +664,44 @@ impl TypoFixer {
     }
 }
 
+/// 3 か所以上の Shift のずれ(「ちよつとまつて」)を直した読み。1〜2 か所を直したもの `fixes` のうち、辞書で見て良くなるものを、良い順に
+/// 重ねていく。どの 3 か所かを全部試すと多すぎる。
+fn many_shift_fixes(typed: &KanaTyped, fixes: &[ShiftFix], rater: &mut Rater) -> Vec<ShiftFix> {
+    let mut better: Vec<(f64, &ShiftFix)> = (fixes.iter())
+        .filter_map(|fix| {
+            let hypothesis = Hypothesis {
+                reading: fix.reading.clone(),
+                channel: fix.channel,
+                ..Hypothesis::default()
+            };
+            Some((rater.beside(&hypothesis, NEAR)?, fix))
+        })
+        .filter(|(rating, _)| *rating > 0.0)
+        .collect();
+    better.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut better = better.into_iter().map(|(_, fix)| fix);
+    let Some(mut all) = better.next().cloned() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for fix in better {
+        if let Some(more) = typed.both(&all, fix) {
+            all = more;
+            if all.count() > 2 {
+                out.push(all.clone());
+            }
+        }
+    }
+    out
+}
+
+/// 読みごとの起こりやすさを、起こりやすい順に並べる。
+fn in_order(best: HashMap<String, f64>) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = best.into_iter().collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 /// 直した文の候補 `pool` のうち、打ち間違いの起こりやすさを足しても、今の 1 番目の文 `current` より `margin`(自然対数)を
 /// 超えて自然なもの。なければ、大文字と小文字だけの違い(「pdfを開く」→「PDFを開く」)を、よく使う表記にそろえる。
 /// 文を見比べる AI がないときと、打ち切られたときは直さない。
@@ -591,7 +723,12 @@ fn compare<'a>(
     let started = std::time::Instant::now();
     let texts: Vec<String> = std::iter::once(current)
         .chain(pool.iter().map(|p| p.surface.as_str()))
-        .map(|s| s[..s.len() - rest].to_owned())
+        .map(|s| {
+            let s = &s[..s.len() - rest];
+            // 文の終わりの「。」を「る」と打つと(かな入力)、付けた「。」(closing.rs)と重なる。
+            s.strip_suffix("。。")
+                .map_or_else(|| s.to_owned(), |s| format!("{s}。"))
+        })
         .collect();
     let lm = scorer.lm_scores(left_context, &texts, cancel)?;
     if lm.len() != texts.len() {

@@ -27,6 +27,7 @@ from imebench import to_romaji  # noqa: E402
 P = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eval_ai  # noqa: E402
+import kana_keys  # noqa: E402
 
 
 def main():
@@ -59,6 +60,8 @@ def main():
                     help="各問の前に何もしない秒数(GPU が休んだ後の打ち始めを再現する。2026-12-20)")
     ap.add_argument("--seed-profile", type=Path,
                     help="利用者の学習を入れた状態で試す。このフォルダ(LocalLow/Asteria の控え)の中身を写してから始める")
+    ap.add_argument("--kana", action="store_true",
+                    help="かな入力(JIS 配列)で打つ。問に kana(打ったキーのかな)があれば、そのとおりに打つ")
     args, extra = ap.parse_known_args()
     eval_ai.check_models(args.models)
     items = json.load(open(args.data, encoding="utf-8"))
@@ -117,7 +120,7 @@ def main():
             body = re.split(r"\n\w+ \{", text.split("preedit {", 1)[1], maxsplit=1)[0]
             return "".join(re.findall(r'^\s+value: "([^"\n]*)"', body, re.M))
 
-        for item in args.config:
+        for item in args.config + (["preedit_method=KANA"] if args.kana else []):
             # 設定画面の項目をこのセッションだけ変える(品質の比較など)。モデルの読み込みより前に送る。
             name, value = item.split("=", 1)
             send("SET_CONFIG\t" + name + "\t" + value)
@@ -130,7 +133,11 @@ def main():
             print(f"AI: {state}", file=sys.stderr)
         for it in items:
             # 打ち間違いの問は、打ったキーをそのまま送る(かなから組み立て直すと間違いが消えるため)。
-            romaji = it.get("romaji") or to_romaji(it["input"])
+            if args.kana:
+                strokes = kana_keys.strokes(it.get("kana") or it["input"])
+                romaji = kana_keys.keys(strokes) if strokes else None
+            else:
+                romaji = it.get("romaji") or to_romaji(it["input"])
             if romaji is None:
                 rows.append(dict(index=it["index"], skipped=True))
                 continue
@@ -142,7 +149,10 @@ def main():
             context = it.get("context_text", "") if args.context else ""
             # 文字列の項目はテキスト形式で引用符が要る(session_handler_toolの規則)。
             option = "context.preceding_text=\"" + context.replace("\\", "\\\\").replace('"', '\\"') + "\""
-            if args.key_interval is not None:
+            if args.kana:
+                text = send("SEND_KANA_KEYS\t" + romaji + "\t" + kana_keys.kana(strokes) +
+                            ("\t" + option if context else ""))
+            elif args.key_interval is not None:
                 # 1 キーずつ、間隔をあけて打つ。間に予約の時刻が来たら取り直しを送る(製品の TIP と同じ)。
                 for n, ch in enumerate(romaji):
                     sent = time.monotonic()

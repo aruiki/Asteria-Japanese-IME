@@ -15,6 +15,7 @@
 mod choose;
 mod closing;
 pub mod effort;
+mod kana_keys;
 mod knobs;
 pub mod mitsume;
 mod mixed;

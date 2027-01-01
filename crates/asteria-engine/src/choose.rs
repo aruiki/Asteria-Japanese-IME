@@ -16,6 +16,7 @@ use asteria_dict::Dictionary;
 use asteria_lattice::{generate_multi_boundary_sentences, Config, Lattice};
 use asteria_lm::rerank::{CancelToken, RerankRequest};
 
+use crate::kana_keys::KanaTyped;
 use crate::rank::{self, RankedSurfaces};
 use crate::typo::{Kind, TypoFixer, TypoPlan};
 use crate::{
@@ -40,29 +41,37 @@ struct Input<'a> {
     typed: String,
     /// 大文字を混ぜて打ったか(「TVwomiru」)。残った英字は打ち間違いではない。
     capitals: bool,
+    /// かな入力で打ったなら、その打ち方。
+    kana: Option<KanaTyped>,
 }
 
 impl<'a> Input<'a> {
     fn new(req: &'a ChooseRequest) -> Self {
         let reading = hira_to_kata(&req.reading);
         let keys: String = req.keys.iter().map(|k| k.key.as_str()).collect();
+        let kana = KanaTyped::of(&keys, &reading);
         Self {
             len: reading.chars().count(),
             reading,
             typed: keys.to_ascii_lowercase(),
             capitals: keys.chars().any(|c| c.is_ascii_uppercase()),
+            kana,
             req,
         }
     }
 
-    /// 打ったキーから直すか。大文字を混ぜて打った文は、英字を残すつもりで打っているので直さない。
+    /// 打ったキーから直すか。大文字を混ぜて打った文は、英字を残すつもりで打っているので直さない(かな入力の「っ」も、キーは
+    /// 大文字で届く)。
     fn may_fix_typed(&self) -> bool {
-        !self.typed.is_empty() && !self.capitals
+        !self.typed.is_empty() && (!self.capitals || self.kana.is_some())
     }
 
     /// 打ったキーの読み方の候補(打ち間違いを直した読みと、混ぜて打った英単語)を選ぶ。
     fn plan(&self, fixer: &TypoFixer, dict: &Dictionary, cancel: &CancelToken) -> Option<TypoPlan> {
-        fixer.prepare(dict, &self.typed, &self.reading, cancel)
+        match &self.kana {
+            Some(kana) => fixer.prepare_kana(dict, &self.typed, kana, &self.reading, cancel),
+            None => fixer.prepare(dict, &self.typed, &self.reading, cancel),
+        }
     }
 
     fn left(&self) -> &'a str {
