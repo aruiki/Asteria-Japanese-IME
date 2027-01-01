@@ -8,6 +8,7 @@
  */
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <arm_neon.h>
+#include <dispatch/dispatch.h>
 #include <Accelerate/Accelerate.h>
 #endif
 
@@ -846,6 +847,32 @@ static float asteria_lse_fast(const float * l, int32_t n_vocab) {
 #endif
     return max_val + (float) log(sum);
 }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+struct score_rows {
+    const float ** logits;
+    float * lse;
+    int32_t vocab;
+};
+
+static void normalize_row(void * data, size_t i) {
+    struct score_rows * rows = data;
+    rows->lse[i] = asteria_lse_fast(rows->logits[i], rows->vocab);
+}
+
+// llama_context は呼び出し元でのみ操作。同期済みの各行を読み取り専用で共有する。
+int32_t asteria_lm_normalize_rows(struct llama_context * ctx, int32_t vocab, size_t n,
+                                   const float ** logits, float * lse) {
+    if (vocab <= 0 || n > INT32_MAX) return -1;
+    for (size_t i = 0; i < n; ++i) {
+        logits[i] = asteria_lm_logits(ctx, (int32_t)i);
+        if (!logits[i]) return -1;
+    }
+    struct score_rows rows = { logits, lse, vocab };
+    dispatch_apply_f(n, DISPATCH_APPLY_AUTO, &rows, normalize_row);
+    return 0;
+}
+#endif
 
 int32_t asteria_lm_token_logprobs(struct llama_context * ctx, int32_t batch_idx, int32_t n_vocab,
                                   const int32_t * tokens, int32_t n_tokens, float * out_logp) {

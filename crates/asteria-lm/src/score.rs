@@ -170,6 +170,31 @@ impl<M: Borrow<Model>> Context<M> {
             if n_cand == 0 {
                 return Ok(scores);
             }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if tokens.len() >= 4 {
+                // 0 は前置き末尾。子がある節だけに decode と同じ順で行を割り当てる。
+                let mut row = 0;
+                let row_of: Vec<_> = trie
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        row += usize::from(node.has_child);
+                        row
+                    })
+                    .collect();
+                let result = ffi::score_rows(
+                    self.raw,
+                    n_vocab,
+                    tokens.len(),
+                    candidates,
+                    &trie.paths,
+                    &row_of,
+                );
+                for s in 1..=n_cand {
+                    let _ = ffi::seq_rm(self.raw, s as i32, -1, -1);
+                }
+                return result.ok_or(LmError::Decode);
+            }
             // batch index 0 = prefix 末尾 -> 各候補の先頭トークンを採点
             let first_toks: Vec<i32> = candidates
                 .iter()
