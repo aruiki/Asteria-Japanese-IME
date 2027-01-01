@@ -47,7 +47,7 @@ Sep 29, 2026 · @ARUIKI
 | 優先 | OS | フロントエンド技術 | 時期 |
 | --- | --- | --- | --- |
 | P0 | Windows 11(x64) | TSF(Text Services Framework)、C++ + Rust | ベータ(M3) |
-| P1 | macOS 13以降 | InputMethodKit、Swift | ベータ後 |
+| P1 | macOS 13以降(Apple シリコン) | InputMethodKit(Mozc の Mac の入力部)、Objective-C++ | ベータ後 |
 | P1 | Linux(fcitx5) | fcitx5アドオン、C++ | ベータ後 |
 | 対象外 | iOS、Android | — | 予定なし |
 
@@ -134,7 +134,7 @@ Zenzaiは90MパラメータのGPT-2系モデルで、ローカルで文脈を考
 
 - **REQ-4-1** `asteria-server` はフロントエンドから初回接続時に起動し、ユーザーごとに単一インスタンスであること(Windows:名前付きミューテックス、Unix:ロックファイル)。MUST
 - **REQ-4-2** フロントエンドは `asteria-server` の異常終了を検知したら、指数バックオフ(500ms起点、最大5s)で再起動する。起動できない間も、あきらめずに試し続ける。再接続までは直接入力モードで動作し、アプリの入力を妨げないこと。MUST
-- **REQ-4-3** macOSでは候補ウィンドウをIMEプロセス内のパネルで、Linux(fcitx5)ではfcitx5標準の候補UIで描画する。`asteria-renderer` はWindows専用とする。SHOULD
+- **REQ-4-3** macOSでは候補ウィンドウを、Mozc の Mac 版と同じく、IMEプロセスとは別のプロセス(Mozc の `renderer/mac`)で描画する(10.2)。Linux(fcitx5)ではfcitx5標準の候補UIで描画する。`asteria-renderer` はWindows専用とする。SHOULD
 
 ### 4.2 IPCプロトコル
 
@@ -501,9 +501,10 @@ ATOKの使用感を決める補助機能として、予測入力、誤入力補�
 
 ### 10.2 macOS(InputMethodKit)
 
-- Swiftで `IMKInputController` のサブクラスを実装し、`~/Library/Input Methods/Asteria.app` として配置する。エンジンは同じアプリバンドル内のヘルパー実行ファイルとして起動する。
-- 入力中表示はマーク付きテキスト、候補ウィンドウは自前の `NSPanel` で描画する(`IMKCandidates` は機能不足のため使わない)。
-- 左文脈は `attributedSubstring(from:)` で取得する。
+- Windows版と同じ Mozc を土台にし、Mozc の Mac の入力部(`IMKInputController`)と候補ウィンドウを使う(docs/adr/0128)。`/Library/Input Methods/Asteria.app` として配置し、変換サーバーと候補ウィンドウは同じバンドル内のアプリを launchd が起動する。
+- 対象は Apple シリコンの macOS 13 以降。Intel の Mac は対象にしない。
+- 入力中表示はマーク付きテキストにする。AI の答えを待つ動きと、待つ間のキーの順番は Windows版と同じにする。
+- 左文脈は Mozc の入力部がアプリから取得する。
 - **REQ-10-8** セキュア入力(パスワード欄)が有効な間は学習を停止する。MUST
 - **REQ-10-9** 公開配布する場合はDeveloper IDで署名し公証を通す(ベータ後)。SHOULD
 - GPU推論はMetalを使う(6.4)。

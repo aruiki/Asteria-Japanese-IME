@@ -523,7 +523,7 @@ impl MultiModelScorer {
             t.active_models = file_stem_name(&primary_path);
             t.device = match gpu.kind {
                 GpuKind::NoneCpuOnly => {
-                    if backend.using_dynamic {
+                    if backend.using_dynamic && cfg!(target_arch = "x86_64") {
                         "CPU (AVX2)".to_owned()
                     } else {
                         "CPU".to_owned()
@@ -532,6 +532,8 @@ impl MultiModelScorer {
                 GpuKind::Discrete | GpuKind::Integrated => {
                     if backend.is_cuda {
                         "GPU (CUDA)".to_owned()
+                    } else if backend.using_dynamic && cfg!(target_os = "macos") {
+                        "GPU (Metal)".to_owned()
                     } else if backend.using_dynamic {
                         "GPU (Vulkan)".to_owned()
                     } else {

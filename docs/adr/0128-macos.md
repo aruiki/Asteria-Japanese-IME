@@ -1,0 +1,35 @@
+# 0128. Mac 版は、Mozc の Mac の入力部に、Windows 版と同じエンジンと AI を載せる
+
+- 状態: 採用(2027-01-01)
+- 関係: SPEC 10.2、REQ-4-3、REQ-10-8、REQ-10-9、[ADR 0012](0012-mozc-base.md)、[ADR 0067](0067-ai-first-candidate-publication.md)、
+  [ADR 0093](0093-mozc-shell-rust-engine.md)、[測った記録](../verification/macos-engine-20270101.md)、[カード 111](../tasks/111-macos.md)
+
+## 背景
+
+Mac 版は、SPEC 10.2 に Swift で一から書く案があるだけだった。Windows 版の変換の良さは、Mozc・Rust の選び直しのエンジン・2 つの AI の組み合わせから来ている。
+Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手順がすでにある。
+
+## 決めたこと
+
+- **Mozc の Mac の入力部を使う。** 変換サーバー・Rust のエンジン・AI のモデルは Windows 版と同じものを使い、Mac だけの変換の手順は作らない。
+- **対象は Apple シリコンの macOS 13 以降。** AI は Metal で動かす。
+- **llama.cpp は、Windows 版と同じく実行時に読む。** Metal の入った `libllama.dylib`・`libggml*.dylib` を 1 組だけ作り(`mozc/tools/mac/build_llama.sh`)、
+  変換サーバーと Rust のエンジンが同じものを読む。GPU の選び方、同じ AI を 2 回載せない仕組み、AI がなくても打てることを、そのまま使える。
+  llama.cpp は Metal の機器を専用 GPU として数えるので、「専用 GPU、3 GiB 以上」の決まりも変えない。
+- **Mozc への変更は `mozc/patches/mac/` に分ける。** Windows のビルドは `mozc/patches/*.patch` だけを当てるので、Mac の変更で Windows 版の Mozc のソースは変わらない。
+- **名前は Asteria、ID は `dev.stemstudio.inputmethod.Asteria`。** 本家の Mozc や Google 日本語入力と並べて入れられる。Windows 版にある旧名(Kotori)の引き継ぎは、
+  Mac には前の版がないので要らない。
+- **mitsume(GPU のない PC の変換)は入れない。** Apple シリコンの Mac には必ず GPU がある。
+
+## 選ばなかったこと
+
+- **Swift で入力部を一から書く(SPEC の前の案)。** 確定・再変換・アプリごとのくせの扱いを、Mozc が長く直してきた分から作り直すことになる。Rust の TIP で同じことをして、
+  不具合が続いたのでやめた(ADR 0093)。
+- **llama.cpp を静的につなぐ。** 変換サーバーとエンジンの両方に入り、Metal の部品がプロセスに 2 つできる。
+- **MLX で動かす。** genmai の作者の IME は MLX を使っているが、モデルの形式と採点の手順が Windows 版と分かれ、精度を別々に確かめることになる。
+
+## 残ること
+
+- **M6(32 GB)のほかの Mac では、まだ確かめていない。** Metal は専用 GPU として数えられるので、Mac は高精度の AI で始まる。M1 や、メモリが 8 GB の Mac で重くないかは分からない。
+- **内蔵 GPU の扱いが、Windows 版と分かれる。** Windows の次の版では、使える GPU が内蔵だけの PC は、軽い AI(CPU)で始めるように変わる。内蔵 GPU で正解率が大きく下がった記録が
+  あったため([ADR 0127](0127-integrated-gpu-starts-light.md))。Mac に軽い AI(mitsume)を入れない判断は、このまま変えない。
