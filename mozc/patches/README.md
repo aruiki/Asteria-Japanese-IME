@@ -56,7 +56,8 @@ Mac だけのファイル:
 
 | ファイル | 目的 |
 | --- | --- |
-| `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。パスワード欄では学習しない |
+| `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。セキュア入力の間は学習しない。前の文を最大 256 文字読む |
+| `gui/asteria_mac/*` | 設定画面に Mac の GPU・AI の状態・メモリを出し、Mac で効かない項目を隠す |
 | `renderer/mac/CandidateView.mm` | 「思考中...」の行を選べないようにする |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
 | `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物 |
@@ -67,7 +68,11 @@ Windows と共通のファイル:
 | --- | --- |
 | `rewriter/llama_runtime.cc`、`rewriter/asteria_engine_client.*`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp とエンジンの dylib を実行時に読む。関数を引く行を変えずに済むよう、Mac で `HMODULE` と `GetProcAddress` を用意する |
 | `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方と、dylib の名前(`asteria_engine_client.h`) |
-| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる |
+| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる。学習しない欄の文字を、取り消しや前の文に使わない |
+| `protocol/commands.proto`、`request/conversion_request.h`、`engine/engine_converter.cc` | 学習だけを止める欄の種類(`ASTERIA_NO_LEARNING`) |
+| `client/client.cc` | 通信に失敗したときのキーの記録を、Mac では書かない |
+| `gui/config_dialog/*` | `gui/asteria_mac` を呼ぶ |
+| `rewriter/BUILD.bazel` | 英単語の表(`KotoriEnglish.tsv`)を pkg に入れられるようにする |
 | `base/const.h`、`base/system_util.cc`、`config.bzl` | 名前・ID・保存先 |
 | `build_defs.bzl`、`bazel/qt.bzl` | Mac のアプリを作るマクロで、`MozcConverter` などの名前を `AsteriaConverter` に替える(`server`・`renderer`・`gui/tool` の BUILD を変えないため) |
 | `win32/tip/BUILD.bazel` | `asteria_refresh` を Mac の入力部からも使えるようにする |

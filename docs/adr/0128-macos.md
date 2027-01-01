@@ -19,7 +19,8 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
 - **Mozc への変更は `mozc/patches/mac/` に分ける。** Windows のビルドは `mozc/patches/*.patch` だけを当てるので、Mac の変更で Windows 版の Mozc のソースは変わらない。
 - **名前は Asteria、ID は `dev.stemstudio.inputmethod.Asteria`。** 本家の Mozc や Google 日本語入力と並べて入れられる。Windows 版にある旧名(Kotori)の引き継ぎは、
   Mac には前の版がないので要らない。
-- **mitsume(GPU のない PC の変換)は入れない。** Apple シリコンの Mac には必ず GPU がある。
+- **mitsume(GPU のない PC の変換)は入れない。** Apple シリコンの Mac には必ず GPU がある。ただし、英単語の出やすさの表(`english.dat`)だけは同梱する。
+  日本語に混ぜて打った英単語を見分けるために、GPU のある PC でもエンジンが使う([ADR 0102](0102-english-words-as-readings.md))。
 
 ## 選ばなかったこと
 
@@ -32,4 +33,4 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
 
 - **M6(32 GB)のほかの Mac では、まだ確かめていない。** Metal は専用 GPU として数えられるので、Mac は高精度の AI で始まる。M1 や、メモリが 8 GB の Mac で重くないかは分からない。
 - **内蔵 GPU の扱いが、Windows 版と分かれる。** Windows の次の版では、使える GPU が内蔵だけの PC は、軽い AI(CPU)で始めるように変わる。内蔵 GPU で正解率が大きく下がった記録が
-  あったため([ADR 0127](0127-integrated-gpu-starts-light.md))。Mac に軽い AI(mitsume)を入れない判断は、このまま変えない。
+  あったため([ADR 0127](0127-integrated-gpu-starts-light.md))。Mac に軽い AI(mitsume の変換のモデル)を入れない判断は、このまま変えない。

@@ -42,6 +42,8 @@ if [ ! -e "$tree" ]; then
 /src/data/asteria_mac/asteria_system.dict
 /src/data/asteria_mac/*.dylib
 /src/data/asteria_mac/LICENSE-llama.cpp.txt
+/src/data/asteria_mac/mitsume/english.dat
+/src/data/asteria_mac/mitsume/LICENSE
 /src/data/single_kanji/single_kanji_extra.tsv
 /src/third_party
 /src/third_party_cache
@@ -98,5 +100,7 @@ cargo run --release --locked -p asteria-dictc -- data/dict-src/mozc target/aster
 
 cp target/mac/runtime/*.dylib target/mac/runtime/LICENSE-llama.cpp.txt "$runtime/"
 cp target/kotori/{zenz-v2.5-small-q8_0,genmai-310M-q8_0,tinyswallow-1.5b-q5_k_m}.gguf "$runtime/"
+mkdir -p "$runtime/mitsume"
+cp target/kotori/mitsume/{english.dat,LICENSE} "$runtime/mitsume/"
 cp target/asteria/system.dict "$runtime/asteria_system.dict"
 echo "できた: $tree" >&2
