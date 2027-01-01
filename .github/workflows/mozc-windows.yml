@@ -1,8 +1,9 @@
 # Mozc ベースの Windows 版を作る(docs/adr/0012 の段階 1)。
 # google/mozc をコミットで固定して取得し、mozc/patches/ のパッチを当てて Asteria64.msi を作る。
 # 手順は Mozc の公式 CI(.github/workflows/windows.yaml)と docs/build_mozc_in_windows.md に合わせる。
-# 手で実行すると、できた MSI をリリースとして公開する。段階(channel)は beta・rc・stable から選ぶ
-# (docs/adr/0037、作業カード 40)。版は mozc/tools/release_tag.py が mozc/VERSION と既にあるタグから決め、
+# 手で実行すると、リリースとして公開する。main の組み立てと試験が済んでいれば、その実行の番号を from_run に書く。
+# 組み立て直さずに、試験したものと同じ MSI を公開する(docs/adr/0130)。書かなければ、組み立ててから公開する。
+# 段階(channel)は beta・rc・stable から選ぶ(docs/adr/0037、作業カード 40)。版は mozc/tools/release_tag.py が mozc/VERSION と既にあるタグから決め、
 # 名前は版・段階・日本時間の日付の順にする。rc はプレリリース、beta と stable は Latest。
 name: Mozc (Windows)
 
@@ -14,6 +15,10 @@ on:
         type: choice
         options: [beta, rc, stable]
         default: beta
+      from_run:
+        description: '試験が済んだ main の組み立て(実行の番号)。書くと、組み立て直さずに公開する'
+        type: string
+        default: ''
   # PR では回さない(利用者の指示、2026-11-30)。Mozc 版の変更はローカルの作業ツリーでビルドとテストをして
   # (setup_mozc_tree.ps1、差分だけなら数分)、結果を PR 本文に貼る。CI の MSI は main に入った後の確かめと公開に使う。
   # PR で回していたときは、Bazel の保存が効かず 1 回 1 時間半かかっていた。
@@ -24,7 +29,6 @@ on:
       - mozc/**
       - '!mozc/README.md'
       - '!mozc/release-notes.md'
-      - '!mozc/VERSION'
       # 評価と計測の道具は MSI の中身に関係しない。
       - '!mozc/tools/**'
       - '!mozc/eval_*.py'
@@ -46,17 +50,49 @@ permissions:
   # 古い Bazel の保存を消す(下の「同じ ref の古い Bazel の保存を消す」)。
   actions: write
 
+# 組み立て済みのものの公開は、main に次の変更が入っても止めない。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ inputs.from_run && '-publish' || '' }}
+  cancel-in-progress: ${{ !inputs.from_run }}
 
 env:
   # data/dict-src/fetch.sh の辞書と同じコミット。
   MOZC_COMMIT: a069a88d4cb5c011de0f9aebb6c149a1c808d904
 
 jobs:
+  # 試験が済んだ組み立てを、そのまま公開してよいか(docs/adr/0130)。だめなら、何も公開せずに止まる。
+  tested-build:
+    name: 試験した組み立てを確かめる
+    if: ${{ inputs.from_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.TAG }}
+      prerelease: ${{ steps.version.outputs.PRERELEASE }}
+      make_latest: ${{ steps.version.outputs.MAKE_LATEST }}
+      sha: ${{ steps.version.outputs.SHA }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 組み立てた後に何が変わったかを見るので、履歴を全部取得する(ファイルの中身は今のものだけ)。
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: 公開してよい組み立てか確かめて、版を決める
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_RUN: ${{ inputs.from_run }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          python3 mozc/tools/tested_build.py "$FROM_RUN" --repo "$GITHUB_REPOSITORY" > out.txt
+          python3 mozc/tools/release_tag.py --channel "$CHANNEL" --repo "https://github.com/$GITHUB_REPOSITORY" >> out.txt
+          cat out.txt
+          cat out.txt >> "$GITHUB_OUTPUT"
+
   build:
     name: Asteria64.msi (x64)
+    if: ${{ !inputs.from_run }}
     runs-on: windows-2025
     timeout-minutes: 120
     outputs:
@@ -593,19 +629,22 @@ jobs:
           path: AsteriaMitsume64.msi
           if-no-files-found: error
 
-  # 公開する(手で実行したときだけ。docs/adr/0091・0092)。Setup.exe を作り、2 つの MSI を配布用のリポジトリ
+  # 公開する(手で実行したときだけ。docs/adr/0091・0092)。from_run があれば、その実行の MSI を使う。Setup.exe を作り、2 つの MSI を配布用のリポジトリ
   # aruiki/asteria-downloads の v<版> に置いてから、本体のリリースに Asteria-Setup.exe と checksums.txt だけを付けて出す。
   # リリースを最後に作るので、Setup.exe のない Latest が出ることはない(v5.8.0 では MSI だけが付いて、
   # ダウンロードのリンクが切れていた)。配布用のリポジトリへの書き込みには、そのリポジトリの Contents を
   # 書ける fine-grained token を secret の ASTERIA_DOWNLOADS_TOKEN に置く(github.token は他のリポジトリに書けない)。
   publish:
     name: Asteria-Setup.exe と公開
-    if: github.event_name == 'workflow_dispatch'
-    needs: [build, cuda-addon, mitsume-addon]
+    needs: [tested-build, build, cuda-addon, mitsume-addon]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (needs.tested-build.result == 'success' ||
+      (needs.build.result == 'success' && needs.cuda-addon.result == 'success' && needs.mitsume-addon.result == 'success')) }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
-      TAG: ${{ needs.build.outputs.tag }}
+      TAG: ${{ needs.tested-build.outputs.tag || needs.build.outputs.tag }}
+      MSI_RUN: ${{ inputs.from_run || github.run_id }}
       DOWNLOADS_REPO: aruiki/asteria-downloads
     steps:
       - run: git config --global core.autocrlf false
@@ -623,15 +662,23 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Asteria64.msi
+          run-id: ${{ env.MSI_RUN }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: AsteriaModels64.msi
+          run-id: ${{ env.MSI_RUN }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: AsteriaCuda64.msi
+          run-id: ${{ env.MSI_RUN }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: AsteriaMitsume64.msi
+          run-id: ${{ env.MSI_RUN }}
+          github-token: ${{ github.token }}
       - name: WiX を入れる
         shell: pwsh
         run: dotnet tool install --global wix --version 5.0.2
@@ -650,6 +697,13 @@ jobs:
             Asteria-Setup.exe
             checksums.txt
           if-no-files-found: error
+      # 1 つでも「脅威なし」と出なければ、何も公開せずに止まる(#521、docs/adr/0129)。
+      - name: 配布物の中身を Microsoft Defender で調べる
+        shell: pwsh
+        run: |
+          python -X utf8 mozc/tools/scan_release.py --prepare-runner --work "$env:RUNNER_TEMP\scan" Asteria-Setup.exe Asteria64.msi AsteriaModels64.msi AsteriaCuda64.msi AsteriaMitsume64.msi
+          if ($LASTEXITCODE -ne 0) { throw '配布物の検査を通らなかった。公開しない' }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\scan"
       # Setup.exe は MSI のハッシュを持っていて、違う MSI は使わない。同じ版に古い MSI が残っていたら入れ替える(--clobber)。
       - name: MSI を配布用のリポジトリに置く
         shell: pwsh
@@ -683,9 +737,9 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           name: ${{ env.RELEASE_NAME }}
-          target_commitish: ${{ github.sha }}
-          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.build.outputs.make_latest }}
+          target_commitish: ${{ needs.tested-build.outputs.sha || github.sha }}
+          prerelease: ${{ (needs.tested-build.outputs.prerelease || needs.build.outputs.prerelease) == 'true' }}
+          make_latest: ${{ needs.tested-build.outputs.make_latest || needs.build.outputs.make_latest }}
           body_path: mozc/release-notes.md
           files: |
             Asteria-Setup.exe
