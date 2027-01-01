@@ -323,6 +323,57 @@ fn edits(dict: &Dictionary, reading: &str, text: &str) -> Vec<(Range<usize>, Str
         .collect()
 }
 
+/// 1 桁ずつ読む番号(さんまるにごうしつ)の後ろに来るもの。
+const NUMBERED: &[&str] = &["号室", "号車", "号機", "号棟", "号", "番地", "番", "便"];
+/// 番号の中の 0 の、誤った書き方も含めた表記。
+const ZEROS: &[&str] = &["〇", "○", "丸", "まる", "マル", "零", "ゼロ", "0", "０"];
+
+/// 0 を「まる」「ゼロ」と読んで 1 桁ずつ読み上げた番号(三丸二号室 → 302号室)。場所と算用数字。辞書にも AI にも「まる」が 0 だと
+/// わかる手がかりが少なく、「三丸二号室」「三まる二号室」になりやすい。
+///
+/// 「一丸」「二の丸」と取り違えないように、数で始まり、0 の後ろにも桁が続き、後ろに [`NUMBERED`] があるものだけ。
+fn spelled_out(reading: &str, chars: &[char]) -> Vec<(Range<usize>, String)> {
+    if !["マル", "ゼロ", "レイ"]
+        .iter()
+        .any(|zero| reading.contains(zero))
+    {
+        return Vec::new();
+    }
+    let digit = |at: usize| -> Option<(char, usize)> {
+        let c = *chars.get(at)?;
+        let kanji = DIGITS.chars().skip(1).position(|k| k == c);
+        let value = kanji.map(|d| d as u32 + 1).or_else(|| match c {
+            '1'..='9' => Some(c as u32 - '0' as u32),
+            '１'..='９' => Some(c as u32 - '０' as u32),
+            _ => None,
+        });
+        if let Some(value) = value {
+            return Some((char::from_digit(value, 10)?, 1));
+        }
+        let zero = ZEROS.iter().find(|zero| starts_with(&chars[at..], zero))?;
+        Some(('0', zero.chars().count()))
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let start = at;
+        let mut number = String::new();
+        while let Some((d, len)) = digit(at) {
+            number.push(d);
+            at += len;
+        }
+        let inner_zero = number
+            .find('0')
+            .is_some_and(|i| i > 0 && i + 1 < number.len());
+        let written = (chars[start..at].iter()).all(|c| matches!(c, '0'..='9' | '０'..='９'));
+        if inner_zero && !written && NUMBERED.iter().any(|name| starts_with(&chars[at..], name)) {
+            out.push((start..at, number));
+        }
+        at = at.max(start + 1);
+    }
+    out
+}
+
 /// 前の文が、助数詞の付く数を漢数字で書いているか(算用数字が 1 つもなく、「三年」のような数がある)。
 fn writes_in_kanji(left: &str) -> bool {
     if left.chars().any(|c| matches!(c, '0'..='9' | '０'..='９')) {
@@ -350,8 +401,24 @@ pub fn fix(
     left: &str,
 ) -> Option<Vec<(usize, String)>> {
     let text: String = segments.iter().map(|(_, s)| s.as_str()).collect();
-    let edits = edits(dict, reading, &text);
-    if edits.is_empty() || writes_in_kanji(left) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut all = spelled_out(reading, &chars);
+    if writes_in_kanji(left) {
+        for (_, digits) in &mut all {
+            let kanji = |d: char| DIGITS.chars().nth(d.to_digit(10)? as usize);
+            *digits = digits.chars().filter_map(kanji).collect();
+        }
+        all.retain(|(r, digits)| !digits.chars().eq(chars[r.clone()].iter().copied()));
+    } else {
+        let others = edits(dict, reading, &text).into_iter();
+        let apart = |r: &Range<usize>| {
+            all.iter()
+                .all(|(o, _)| r.end <= o.start || o.end <= r.start)
+        };
+        let others: Vec<_> = others.filter(|(r, _)| apart(r)).collect();
+        all.extend(others);
+    }
+    if all.is_empty() {
         return None;
     }
     let mut out: Vec<(usize, String)> = Vec::with_capacity(segments.len());
@@ -359,7 +426,7 @@ pub fn fix(
     for (len, surface) in segments {
         let mut made = String::with_capacity(surface.len());
         for c in surface.chars() {
-            match edits.iter().find(|(r, _)| r.contains(&at)) {
+            match all.iter().find(|(r, _)| r.contains(&at)) {
                 // 数が文節をまたぐことはないが、またいでも文字は失わない(数は始まった文節に入る)。
                 Some((r, digits)) if r.start == at => made.push_str(digits),
                 Some(_) => {}
@@ -511,6 +578,29 @@ mod tests {
         ] {
             assert_eq!(one(reading, text, ""), want, "{reading}");
         }
+    }
+
+    /// 0 を「まる」「ゼロ」と読んだ番号。
+    #[test]
+    fn numbers_read_out_digit_by_digit() {
+        for (reading, text, want) in [
+            ("ゴマルイチゴウシツ", "五丸一号室", "501号室"),
+            ("ゴマルイチゴウシツ", "五まる一号室", "501号室"),
+            ("ゴマルイチゴウシツ", "五〇一号室", "501号室"),
+            ("ヨンゼロヨンゴウシツニ", "四ゼロ四号室に", "404号室に"),
+            ("イチニマルサンバン", "1二丸3番", "1203番"),
+            ("ゴマルイチゴウシツ", "501号室", "501号室"),
+            // 番号でないもの。
+            ("イチガンゴウ", "一丸号", "一丸号"),
+            ("ニノマルイチバン", "二の丸一番", "二の丸一番"),
+            ("マルサンバン", "丸三番", "丸三番"),
+            ("ゴマルイチノ", "五丸一の", "五丸一の"),
+        ] {
+            assert_eq!(one(reading, text, ""), want, "{text}");
+        }
+        let left = "三年前のことだった。";
+        assert_eq!(one("ゴマルイチゴウシツ", "五丸一号室", left), "五〇一号室");
+        assert_eq!(one("ゴマルイチゴウシツ", "五〇一号室", left), "五〇一号室");
     }
 
     #[test]
