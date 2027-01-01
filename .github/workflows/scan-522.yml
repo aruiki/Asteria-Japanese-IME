@@ -1,0 +1,30 @@
+# v5.22.0 の配布物の中身を、使い捨ての Windows の Defender で調べる。この枝だけで使う。
+name: Scan 5.22.0
+on:
+  push:
+    branches: [test/scan-522]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scan:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: 受け取って、中身を調べる
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $from = (Get-Content scan-from.txt -Raw).Trim()
+          if ($from -match '^v') {
+            gh release download $from -R aruiki/asteria-downloads
+            gh release download $from -R aruiki/Asteria-Japanese-IME -p Asteria-Setup.exe
+          } else { gh run download $from -R aruiki/Asteria-Japanese-IME -D got }
+          $f = @(Get-ChildItem . -Recurse -File -Include *.msi, Asteria-Setup.exe | Where-Object { $_.FullName -notmatch '\\mozc\\tools\\' } | ForEach-Object FullName)
+          "調べるもの:"; $f
+          if (-not ($f -match 'Asteria64\.msi$')) { throw 'Asteria64.msi がない' }
+          python -X utf8 mozc/tools/scan_release.py --prepare-runner --work "$env:RUNNER_TEMP\scan" @f
+          if ($LASTEXITCODE -ne 0) { throw '検査を通らなかった' }
