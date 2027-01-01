@@ -12,11 +12,12 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
 1. Rust のエンジンを Metal で動かす([記録](../verification/macos-engine-20270101.md))
 2. Mozc の変換サーバーを Mac でビルドする(`mozc/patches/mac/`、[記録](../verification/macos-converter-20270101.md))
 3. 入力部と pkg([記録](../verification/macos-ime-20270101.md)。アプリでの入力とパスワード欄まで確かめた。削除の確認が残り)
-4. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜3 の後)
+4. Windows 版にあって Mac 版にない機能を足す。間違いの赤い点線、校正、MultiType の順に、1 つずつ PR に分ける
+5. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜4 の後)
 
 ## 今回しないこと
 
-校正、MultiType、間違いの点線、更新の知らせ、Intel の Mac、署名と公証、公開。
+更新の知らせ、Intel の Mac、署名と公証、公開。
 
 ## 完了条件
 
