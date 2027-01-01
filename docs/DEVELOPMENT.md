@@ -82,8 +82,22 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 
 2026-10-21の利用者指定により、正式v2.0.0もコード署名は必須としない。実署名状態・SHA・対応ソース・同じMSIの実入力検査を明示する。正式版としての公開と製品全体の完成判定は区別する。
 
-1. main にマージする(CI の「Mozc (Windows)」が MSI のビルドと単体テストを回す)。
-2. Actions の「Mozc (Windows)」を main で手動実行する(`gh workflow run "Mozc (Windows)" --ref main -f channel=beta`)。
+組み立ては 1 回だけにする(docs/adr/0130)。main の組み立てで作った MSI を試験し、その MSI をそのまま公開する。
+
+1. 版(`mozc/VERSION`)を上げて main にマージする。「Mozc (Windows)」が MSI を作り、単体テストと、導入した MSI の実入力の検査を回す(約 37 分)。
+2. その実行の番号で、MSI を試験する。
+   - アプリの表: `gh workflow run app-matrix.yml -f run_id=<番号>`(MultiType をオンにした表は `-f multitype=true` も付ける)。文字の消失・二重入力・
+     クリックのずれ・入力モードに × がないことを見る。キーとマウスを送る道具なので、普段の PC では動かさない(道具の側でも止まる)。
+   - 前の版からの入れ替え: `mozc/tools/sandbox_upgrade_test.ps1`。
+   不具合が見つかったら、直して main にマージし、新しい組み立てで試験し直す。
+3. 試験が通ったら、同じ番号を `from_run` に書いて公開する。組み立て直さない。
+
+   `gh workflow run mozc-windows.yml --ref main -f channel=stable -f from_run=<番号>`
+
+   始めに `mozc/tools/tested_build.py` が、その MSI を公開してよいか確かめる。main の組み立てが成功していて、その後の main に MSI の中身に関係する
+   変更がないこと。説明文と道具だけの変更はあってもよい。だめなら、何も公開せずに止まる。リリースのタグは、組み立てたコミットに付く。
+   `from_run` を書かなければ、組み立ててから公開する。その MSI は試験したものとは別のファイルなので、公開した後に 2 の試験をやり直す。
+
    段階(docs/adr/0037)は `channel` で選ぶ。
 
    | channel | 版 | 公開 |
@@ -98,7 +112,7 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 
    版は `mozc/tools/release_tag.py` が `mozc/VERSION` と既にあるタグから決める(ビルドの前に決めるので、失敗は早い)。
    `v<VERSION>` の正式版を出した後は、`mozc/VERSION` を上げるまでどの段階も出せない。MSI の版(`version.bzl` の BUILD)は
-   段階に関係なく実行番号で上がる。`mozc/release-notes.md` を本文にする。約 45 分。
+   段階に関係なく実行番号で上がる。`mozc/release-notes.md` を本文にする。
    本文に書くのは**その版の変更だけ**。前の版の節は `docs/CHANGELOG.md` の先頭に移す(積み重なっていたら公開の前に失敗する)。
    最後の「Asteria-Setup.exe と公開」が Setup.exe(`mozc/bundle/build_bundle.ps1`)を作り、2 つの MSI を配布用のリポジトリ
    `aruiki/asteria-downloads` の `v<版>` に置いてから、本体のリリースを `Asteria-Setup.exe` と `checksums.txt` だけで出す
@@ -107,8 +121,11 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    高速化と mitsume の MSI は、材料(`mozc/cuda-addon`、`mozc/mitsume-addon`、`training/mitsume`)が変わらない限り、
    `mozc/bundle/parts.json` に書いた版で公開したものをそのまま使う(作り直すと、更新する人が全員約 940 MB を受け取り直す)。
    材料を変えて公開したら、`python mozc/tools/parts.py pin <MSI の名前> v<版>` で表を書き直す。
+   配布物を置く直前に、`mozc/tools/scan_release.py` が Setup.exe・MSI と中の exe・dll を Microsoft Defender で 1 つずつ調べる(docs/adr/0129)。
+   検出されたら、何も公開せずに止まる。実行し直して通すのではなく、どのファイルが何という名前で検出されたかを見て原因を調べる。心当たりがなければ、
+   公開を止めたまま Microsoft に問い合わせる(https://www.microsoft.com/en-us/wdsi/filesubmission の Software developer)。
    AI のモデルの MSI(`AsteriaModels64.msi`、docs/adr/0098)も同じ(材料は `mozc/models-addon` と `training/{zenz,genmai,llm}`)。
-3. **`python mozc/tools/check_release.py [タグ]` を回す**(`checksums.txt` と Setup.exe、配布用のリポジトリの MSI のハッシュ、大きさ(1.8 GiB 以下)、
+4. **`python mozc/tools/check_release.py [タグ]` を回す**(`checksums.txt` と Setup.exe、配布用のリポジトリの MSI のハッシュ、大きさ(1.8 GiB 以下)、
    前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は、公開の前の更新の試験(`sandbox_upgrade_test.ps1`)が撮る画像で見る。
    実機の確認項目は `docs/ACCEPTANCE.md`。
 
@@ -119,14 +136,6 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 前の形の `update.txt` は二度と置かない(v5.13.0〜v5.15.0 が、画面なしで入れてしまう)。通しの試験は `mozc/tools/sandbox_update_notice_test.ps1`。
 秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
 
-main に入れた後の「Mozc (Windows)」が MSI を作ったら、公開の実行(2)の前に、その実行の番号で
-`gh workflow run app-matrix.yml -f run_id=<番号>` を回し、アプリの表(文字の消失・二重入力・クリックのずれ・入力モード)に × がないことを見る。
-キーとマウスを送る道具なので、普段の PC では動かさない(道具の側でも止まる)。
-
-検証済みCI成果物を再利用する場合はADR0044に従う。全CIと同じMSIの導入・実入力・削除が成功し、
-main統合後の差分が文書だけ、前の版よりProductVersionが大きく、成果物ハッシュが一致する場合に限る。
-CIのソースhead・checkout commit・run IDと公開用commitを残し、CI artifactのMSIを改変せずに公開する。
-公開後のcheck_release.pyは通常と同じく必須。build入力に差がある場合は通常のworkflow_dispatchを使う。
 
 ### 1.6 手元の置き場(リポジトリの外)
 

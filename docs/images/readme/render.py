@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 HERE = Path(__file__).resolve().parent
 BOTH = ('light', 'dark')
 # 絵の名前と、作る配色。1 つだけのものは、どちらの配色の README でも同じ絵を使う。
-PANELS = {'hero': BOTH, 'cards': BOTH, 'scatter': BOTH, 'both': ('light',), 'mistake': BOTH,
+PANELS = {'hero': BOTH, 'cards': BOTH, 'scatter': BOTH, 'bars': BOTH, 'both': ('light',), 'mistake': BOTH,
           'settings': BOTH, 'button': ('light',)}
 
 

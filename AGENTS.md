@@ -39,8 +39,8 @@ Asteria日本語入力を開発する AI エージェント(Claude Code、Codex 
 7. PR のチェック(Rust など)が緑で、Mozc 版の変更ならローカルのビルドとテストが通っていればマージする(マージコミット。
    下の「はまりどころ」)。CI の MSI(「Mozc (Windows)」)は main に入った後に走る。落ちたらすぐ直す。カードを `docs/tasks/done/` に移し、
    `docs/HANDOFF.md` の現在の状況を更新する。過去の作業中段落を積み重ねない。
-8. 通常のリリースは Actions の「Mozc (Windows)」を main で手動実行する(版は自動で上がる。`docs/DEVELOPMENT.md`)。
-   検証済みMSIの再利用は ADR0044 の全条件を満たす場合だけ許可する。CIの省略やMSIの改変はしない。
+8. リリースの組み立ては 1 回だけにする。main の組み立てを試験し、通ったら、その実行の番号を `from_run` に書いて
+   「Mozc (Windows)」を手動実行する。試験したものと同じ MSI が公開される(ADR 0130、手順は `docs/DEVELOPMENT.md` の 1.5)。試験の省略や MSI の改変はしない。
 
 ## 確かめ方(Mozc 版)
 
