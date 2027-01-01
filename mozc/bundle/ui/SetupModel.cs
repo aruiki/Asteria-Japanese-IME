@@ -1,4 +1,5 @@
 // 画面に出す状態(XAML から結び付ける)。
+using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using WixToolset.BootstrapperApplicationApi;
@@ -24,6 +25,21 @@ namespace Asteria.Setup
         public bool WithCuda { get => _withCuda; set { Set(ref _withCuda, value); Notify(nameof(DetectText)); } }
         public bool Installed { get => _installed; set => Set(ref _installed, value); }
         public int Percent { get => _percent; set => Set(ref _percent, value); }
+
+        // 進み具合の元。受け取る分を 0〜80%、入れる分を 80〜100% に割り当てる。受け取るものがないときは、Burn の値をそのまま出す。
+        public const int DownloadShare = 80;
+        private int _downloadPercent = -1, _executePercent, _enginePercent;
+        /// <summary>受け取った割合(0〜100)。受け取っていない間は -1。</summary>
+        public int DownloadPercent { get => _downloadPercent; set { if (_downloadPercent < 0 && value >= 100) return; _downloadPercent = value; Advance(); Notify(nameof(DownloadPercent)); } }
+        public int ExecutePercent { get => _executePercent; set { _executePercent = value; Advance(); } }
+        public int EnginePercent { get => _enginePercent; set { _enginePercent = value; Advance(); } }
+
+        private void Advance()
+        {
+            int now = _downloadPercent < 0 ? _enginePercent
+                : (_downloadPercent * DownloadShare + (_downloadPercent < 100 ? 0 : _executePercent) * (100 - DownloadShare)) / 100;
+            if (now > _percent) Percent = Math.Min(now, 100);  // 戻さない
+        }
         public string Status { get => _status; set => Set(ref _status, value); }
         // 扱っているファイルの名前(コピー中など。なければ空)。
         private string _detail = "";
@@ -38,12 +54,12 @@ namespace Asteria.Setup
         public static readonly string[] Tips =
         {
             "ライブ変換は、設定でオンにできます",
-            "Tab を押すと、AI が文の続きを予測します",
+            "Tab を押すと、別の変換と、文の続きを作ります",
             "打った文章は、PC の外へ送りません",
             "覚えた言葉は、設定の「辞書」からいつでも消せます",
             "誤変換を見つけたら、設定画面から報告できます",
             "Windows キー + Space で、入力の切り替えができます",
-            "予測を出し始める文字数は、設定の「予測」で変えられます",
+            "英語と日本語を切り替えずに打つ MultiType は、設定でオンにできます",
         };
 
         public string ProgressTitle => Action == LaunchAction.Uninstall ? "アンインストールしています" : "インストールしています";
