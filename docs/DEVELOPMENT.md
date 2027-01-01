@@ -169,6 +169,9 @@ Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を
 2. `mozc/tools/mac/setup_mozc_tree.sh` で、作業ツリー(既定は `~/mz`)・Qt・辞書・AI のモデル・dylib をそろえる。途中で止まったら、そのまま実行し直す。
    作業ツリーがあるとパッチは当て直さないので、`main` の 0001〜0003 が変わったら、別の場所に作り直す(`setup_mozc_tree.sh ~/mz-new`)。
 3. `cd ~/mz/src && bazelisk build --config release_build --define=asteria_name_lexicon=true package` で `bazel-bin/mac/Asteria.pkg` ができる。署名は付かない。
+   **ヘッダー(`.h`)か `version.bzl` を変えたら、先に `bazelisk clean` する。** Bazel 9.0.2 と Xcode 27.3 では、読んだヘッダーの記録が
+   空になり、ヘッダーだけの変更では作り直されない(版を変えても、中のプログラムが古い版のままだった。2027-01-01)。`--disk_cache` を付ければ、
+   消した後でも 2〜3 分で作れる。
 4. テスト: CI(`mozc-windows.yml`)の「テストする」の一覧から `//win32`・`//renderer/win32` を除き(`//win32/tip:asteria_refresh_test` は残す)、`//mac:mozc_imk_input_controller_test`・
    `//mac:keycode_map_test`・`//mac:renderer_receiver_test`・`//mac:asteria_text_area_test`・`//renderer:asteria_window_position_macos_test`・
    `//renderer:candidate_view_macos_test`・`//gui/asteria_mac/settings_ui:settings_model_test` を足す。`//gui/asteria_mac` の `settings_test` と `settings_service_test` は、
