@@ -298,6 +298,22 @@ impl TypoFixer {
         }
     }
 
+    /// 決まり文句の 2〜3 か所の打ち間違いを直した読み([`crate::phrases`])。
+    fn phrase_hypotheses(&self, typed: &str, typed_reading: &str) -> Vec<Hypothesis> {
+        let mut scorer = TypoScorer::new(self.channel);
+        (crate::phrases::repaired(typed).into_iter())
+            .filter_map(|keys| {
+                let reading = self.reading_of(&keys)?;
+                let channel = scorer.log_ratio(typed, &keys);
+                (reading != typed_reading && channel.is_finite()).then(|| Hypothesis {
+                    reading,
+                    channel,
+                    ..Hypothesis::default()
+                })
+            })
+            .collect()
+    }
+
     /// [`Self::hypotheses`] の、かな入力のもの。
     fn kana_hypotheses(
         &self,
@@ -366,11 +382,13 @@ impl TypoFixer {
         });
         let t_mixed = started.elapsed();
         let slips = self.hypotheses(typed, typed_reading);
+        let mut few = mixed;
+        few.extend(self.phrase_hypotheses(typed, typed_reading));
         self.plan(
             rater,
             (typed, typed_reading),
             raw_has_letters,
-            mixed,
+            few,
             slips,
             (started, t_mixed),
             cancel,
@@ -403,14 +421,14 @@ impl TypoFixer {
         )
     }
 
-    /// 直し方 `mixed`・`slips` から、もっともらしいものを残す。
+    /// 直し方 `few`(英単語を混ぜたものと、決まり文句)と `slips` から、もっともらしいものを残す。`few` は数が少ないので、全部を調べる。
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
         mut rater: Rater,
         (typed, typed_reading): (&str, &str),
         raw_has_letters: bool,
-        mixed: Vec<Hypothesis>,
+        few: Vec<Hypothesis>,
         mut slips: Vec<(String, f64)>,
         (started, t_mixed): (std::time::Instant, std::time::Duration),
         cancel: &CancelToken,
@@ -424,14 +442,14 @@ impl TypoFixer {
             slips = promising.into_iter().map(|(_, slip)| slip).collect();
         }
         let t_slips = started.elapsed();
-        let (n_mixed, n_slips) = (mixed.len(), slips.len());
+        let (n_few, n_slips) = (few.len(), slips.len());
         let slips = slips.into_iter().map(|(reading, channel)| Hypothesis {
             reading,
             channel,
             ..Hypothesis::default()
         });
         let mut likely = Likely::default();
-        for hypothesis in mixed.into_iter().chain(slips) {
+        for hypothesis in few.into_iter().chain(slips) {
             if cancel.is_cancelled() {
                 return None;
             }
@@ -459,7 +477,7 @@ impl TypoFixer {
         }
         if knobs::timing() {
             eprintln!(
-                "[prep-time] keys={} mixed={n_mixed} slips={n_slips} kept={} mixed_ms={:.1} slips_ms={:.1} lattice_ms={:.1}",
+                "[prep-time] keys={} few={n_few} slips={n_slips} kept={} mixed_ms={:.1} slips_ms={:.1} lattice_ms={:.1}",
                 typed.len(),
                 likely.normal.len(),
                 ms(t_mixed),
@@ -472,7 +490,7 @@ impl TypoFixer {
             typed_reading: typed_reading.to_owned(),
             raw_has_letters,
             likely,
-            n_hyps: n_mixed + n_slips,
+            n_hyps: n_few + n_slips,
         })
     }
 
