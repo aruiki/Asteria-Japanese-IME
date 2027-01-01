@@ -293,6 +293,7 @@ S(c) = \log P_{\mathrm{LM}}(c \mid \mathrm{ctx}, \mathrm{reading}) - \lambda_1 \
 - モデルはGGUF形式とし、メタデータに `asteria.model_version`、`asteria.vocab_hash`、`asteria.score_weights`、`asteria.license` を必須で含める。`vocab_hash` がエンジン側と一致しない場合は読み込みを拒否する。
 - **REQ-6-5** モデルはサーバー起動後にバックグラウンドで読み込み、読み込み完了前の変換はラティス単体で処理する。起動からキー受付までを遅らせないこと。MUST
 - **REQ-6-6** 現行版のAIは、設定「AI モデル」で「高精度(GPU)」と「軽量(CPU)」から選べる。はじめは、専用GPUのあるPCでは高精度、使えるGPUが内蔵だけのPCでは軽量とする。軽量ではGPUを使わない。選ぶと、PCもアプリも開き直さずに切り替わる。使えるGPUがないPCでは軽量で動き、そのことを画面に示す。([ADR 0119](adr/0119-ai-model-choice.md)、[ADR 0127](adr/0127-integrated-gpu-starts-light.md)) MUST
+- **REQ-6-7** 使える専用GPUが2つ以上あるPCでは、AIを動かすGPUを設定で選べる。名前で覚え、そのGPUがなくなったら自動で選ぶ。選ぶと、起動し直さずに切り替わる。([ADR 0133](adr/0133-choose-the-gpu.md)) MUST
 
 ## 7. 学習データとモデル訓練パイプライン
 

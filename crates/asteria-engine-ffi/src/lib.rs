@@ -838,6 +838,18 @@ pub unsafe extern "C" fn asteria_engine_set_idle_unload(
     }));
 }
 
+/// AI を載せる専用 GPU を名前で選ぶ(NULL か空なら自動)。次の `open` から効く。
+///
+/// # Safety
+/// `name` は NULL か有効な NUL 終端の UTF-8。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_set_gpu(name: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は NULL か有効な文字列(関数の約束)。
+        asteria_lm::want_gpu(unsafe { opt_str(name) }.unwrap_or(""));
+    }));
+}
+
 /// # Safety
 /// `engine` は NULL か open が返したもので、まだ閉じていない。
 #[no_mangle]
