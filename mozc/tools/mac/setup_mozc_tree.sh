@@ -69,6 +69,9 @@ src="$tree/src"
 data="$src/data/kotori"
 runtime="$src/data/asteria_mac"
 
+# 版の先頭 2 つを、公開の版(mozc/VERSION)に合わせる。設定画面などに出る。Windows の MSI と同じ道具を使う。
+"$py" "$root/mozc/tools/set_msi_version.py" "$src/version.bzl" --version-file "$root/mozc/VERSION"
+
 # --- 2. Mozc の依存 ---
 (cd "$src" && "$py" build_tools/update_deps.py)
 if xcodebuild -version > /dev/null 2>&1; then
