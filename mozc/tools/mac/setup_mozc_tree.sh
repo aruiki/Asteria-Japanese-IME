@@ -72,7 +72,13 @@ runtime="$src/data/asteria_mac"
 # --- 2. Mozc の依存 ---
 (cd "$src" && "$py" build_tools/update_deps.py)
 if xcodebuild -version > /dev/null 2>&1; then
-  [ -d "$src/third_party/qt/lib" ] || (cd "$src" && "$py" build_tools/build_qt.py --release --confirm_license)
+  [ -d "$src/third_party/qt/lib" ] || (
+    # ビルドした人のフォルダの名前(Qt の __FILE__)を、配る物に残さない。
+    cd "$src"
+    map="-ffile-prefix-map=$src/third_party/qt_src=qt"
+    CFLAGS="$map" CXXFLAGS="$map" OBJCFLAGS="$map" OBJCXXFLAGS="$map" \
+      "$py" build_tools/build_qt.py --release --confirm_license
+  )
 else
   echo "Xcode がないので Qt を飛ばした。設定画面と pkg は作れない" >&2
 fi

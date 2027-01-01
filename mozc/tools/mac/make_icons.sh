@@ -14,7 +14,10 @@ trap 'rm -rf "$work"' EXIT
 
 set="$work/product_icon.iconset"
 mkdir "$set"
-png() { cp "$icons/asteria-origami-v3-$1.png" "$set/icon_$2.png"; }
+# macOS のアイコンは、絵の幅が全体の 80.5%(1024 のうち 824)。Windows 版の絵は 87.5%(16・32 では 100%)なので、
+# Dock や Finder でほかのアプリより大きく見える。一番大きい絵の周りに余白を足し、そこから全部の大きさを作る。
+sips --padToHeightWidth 1114 1114 "$icons/asteria-origami-v3-1024.png" --out "$work/fit.png" > /dev/null
+png() { sips -z "$1" "$1" "$work/fit.png" --out "$set/icon_$2.png" > /dev/null; }
 png 16 16x16
 png 32 16x16@2x
 png 32 32x32
