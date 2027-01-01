@@ -45,6 +45,16 @@ pub fn opens_sentence(typed: &str) -> bool {
         || OPENERS.split(' ').any(|w| w == word)
 }
 
+/// 英文を始める語のうち、ローマ字としても読めるが、その読みだけを打って変換することがほとんどない語(「i」い、「no」の、「see」せえ)。
+/// 行の始めで Space を押したら、英文の始まりとみなす。「you」(用・要)、「me」(目)、「hi」(日)、「are」(あれ)、「to」(戸)、
+/// 「take」(竹)、「make」(負け)、「in」(印)は、その読みを変換する人がいるので入れない。
+const OPENERS_LIKE_KANA: &str = "i see no he do here sure some one on so use";
+
+/// `typed` を行の始めに打って Space を押したら、ローマ字として読めても英文の始まりか。
+pub fn opens_sentence_like_kana(typed: &str) -> bool {
+    OPENERS_LIKE_KANA.split(' ').any(|w| w == typed)
+}
+
 /// 英単語(小文字の綴り)と、日本語の文章に出た回数。
 #[derive(Debug, Default)]
 pub struct EnglishTable {

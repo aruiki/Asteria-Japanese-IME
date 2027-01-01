@@ -122,4 +122,14 @@ fn japanese_is_decided_later_at_the_start_of_a_line() {
     // まだかなにならない子音は、どこでも英字のまま。記号は、いつも今までどおり。
     assert!(!splitter.is_japanese("s", "今日の"));
     assert!(splitter.is_japanese("-", ""));
+
+    // 「so」は「そ」とも読めるが、行の始めで Space を押したら英文の始まり。日本語の続きでは、今までどおり変換する。
+    for left in ["", "終わり。\n"] {
+        assert!(splitter.space_ends_word("so", left));
+    }
+    for left in ["今日の", "今日の "] {
+        assert!(!splitter.space_ends_word("so", left));
+    }
+    // 「よう」と読んで変換する人がいる。
+    assert!(!splitter.space_ends_word("you", ""));
 }
