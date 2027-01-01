@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **設定画面の表示部品(WebView2)が Microsoft のサーバーにつなぐのを止めた**(#541、[ADR 0137](adr/0137-settings-window-without-network.md)、
+  [記録](verification/settings-no-network-20270102.md))。つないでいたのは SmartScreen と Edge の更新の確認で、入力した文字は送っていない。v5.23.0 で出す。
 - **ライブ変換が替わるまでの時間を選べるようにし、年から曜日までの日付の候補を足した**(#535・#536、[ADR 0136](adr/0136-live-conversion-delay.md)、
   [記録](verification/live-delay-and-dates-20270102.md))。短いかなは、ライブ変換ではひらがなのまま出す。v5.23.0 で出す。
 - **新しい版のお知らせを、変更点の入った Asteria の窓に変えた**([ADR 0134](adr/0134-update-window-with-changes.md)、[記録](verification/update-window-20270102.md))。
