@@ -44,7 +44,7 @@ on:
       - data/dict-src/**
 
 permissions:
-  contents: write
+  contents: read
   # 古い Bazel の保存を消す(下の「同じ ref の古い Bazel の保存を消す」)。
   actions: write
 
@@ -702,28 +702,6 @@ jobs:
           python -X utf8 mozc/tools/scan_release.py --prepare-runner --work "$env:RUNNER_TEMP\scan" Asteria-Setup.exe Asteria64.msi AsteriaModels64.msi AsteriaCuda64.msi AsteriaMitsume64.msi
           if ($LASTEXITCODE -ne 0) { throw '配布物の検査を通らなかった。公開しない' }
           Remove-Item -Recurse -Force "$env:RUNNER_TEMP\scan"
-      # Setup.exe は MSI のハッシュを持っていて、違う MSI は使わない。同じ版に古い MSI が残っていたら入れ替える(--clobber)。
-      - name: MSI を配布用のリポジトリに置く
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.ASTERIA_DOWNLOADS_TOKEN }}
-        run: |
-          gh release view $env:TAG --repo $env:DOWNLOADS_REPO *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $env:TAG --repo $env:DOWNLOADS_REPO --title $env:TAG `
-              --notes "Installer payloads for Asteria $env:TAG. Asteria-Setup.exe downloads these automatically."
-            if ($LASTEXITCODE -ne 0) { throw '配布用のリリースを作れない' }
-          }
-          gh release upload $env:TAG AsteriaModels64.msi Asteria64.msi AsteriaCuda64.msi AsteriaMitsume64.msi --repo $env:DOWNLOADS_REPO --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'MSI を置けない' }
-          # 置いたものが手元の MSI と同じかを、GitHub の出す SHA-256 で確かめる。
-          $assets = gh api "repos/$env:DOWNLOADS_REPO/releases/tags/$env:TAG" | ConvertFrom-Json
-          foreach ($f in 'AsteriaModels64.msi', 'Asteria64.msi', 'AsteriaCuda64.msi', 'AsteriaMitsume64.msi') {
-            $want = 'sha256:' + (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-            $got = ($assets.assets | Where-Object name -eq $f).digest
-            if ($got -ne $want) { throw "$f の SHA-256 が違う: $got" }
-            Write-Host "$f $got"
-          }
       - name: リリースの名前を決める
         shell: pwsh
         run: |
@@ -731,14 +709,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'リリース名を決められない' }
           Write-Host "版 $env:TAG、名前 $releaseName"
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NAME=$releaseName`n", [Text.UTF8Encoding]::new($false))
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          name: ${{ env.RELEASE_NAME }}
-          target_commitish: ${{ needs.tested-build.outputs.sha || github.sha }}
-          prerelease: ${{ (needs.tested-build.outputs.prerelease || needs.build.outputs.prerelease) == 'true' }}
-          make_latest: ${{ needs.tested-build.outputs.make_latest || needs.build.outputs.make_latest }}
-          body_path: mozc/release-notes.md
-          files: |
-            Asteria-Setup.exe
-            checksums.txt
+      - name: 試し。公開はしない
+        shell: pwsh
+        run: |
+          Write-Host "TAG=$env:TAG SHA=${{ needs.tested-build.outputs.sha || github.sha }} pre=${{ (needs.tested-build.outputs.prerelease || needs.build.outputs.prerelease) == 'true' }} latest=${{ needs.tested-build.outputs.make_latest || needs.build.outputs.make_latest }} name=$env:RELEASE_NAME"
+          Get-FileHash *.msi, Asteria-Setup.exe | ForEach-Object { Write-Host "$($_.Hash.ToLower()) $(Split-Path $_.Path -Leaf)" }

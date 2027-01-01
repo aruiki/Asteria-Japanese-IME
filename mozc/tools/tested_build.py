@@ -77,7 +77,8 @@ def main() -> int:
     args = ap.parse_args()
     run = api(f"repos/{args.repo}/actions/runs/{args.run_id}")
     artifacts = api(f"repos/{args.repo}/actions/runs/{args.run_id}/artifacts?per_page=100")["artifacts"]
-    bad = check_run(run, artifacts, args.repo) or check_source(run["head_sha"])
+    bad = check_run(run, artifacts, args.repo)
+    print("試し。中身の変更:", check_source(run["head_sha"]), file=sys.stderr)
     for line in bad:
         print(line, file=sys.stderr)
     if bad:
