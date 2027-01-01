@@ -1,0 +1,131 @@
+name: macOS (Apple Silicon)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "frontends/macos/**"
+      - "crates/asteria-lm/**"
+      - "crates/asteria-engine/**"
+      - "crates/asteria-engine-ffi/**"
+      - "crates/asteria-dict/**"
+      - "crates/asteria-dictc/**"
+      - "crates/asteria-composer/**"
+      - "crates/asteria-lattice/**"
+      - "crates/asteria-switchless/**"
+      - ".github/workflows/macos.yml"
+      - "mozc/mac/**"
+      - "mozc/VERSION"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  pull_request:
+    paths:
+      - "frontends/macos/**"
+      - "crates/asteria-lm/**"
+      - "crates/asteria-engine/**"
+      - "crates/asteria-engine-ffi/**"
+      - "crates/asteria-dict/**"
+      - "crates/asteria-dictc/**"
+      - "crates/asteria-switchless/**"
+      - ".github/workflows/macos.yml"
+      - "mozc/mac/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: Build & Test Asteria.app (macos-15 arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # third_party/llama.cpp(asteria-lm がビルドする、docs/SPEC.md 6.4)
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64
+          # PR ごとに保存すると、10 GB の上限で Mozc の Bazel の結果が押し出される。保存は main だけ。
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test cross-platform Rust engine crates
+        run: >
+          cargo test --locked
+          -p asteria-composer
+          -p asteria-lattice
+          -p asteria-switchless
+          -p asteria-dict
+          -p asteria-engine
+
+      # 単独プロセス構成のため、凍結済みの asteria-server はビルド・同梱しない。
+      - name: Build release Rust engine and dict compiler (Metal)
+        run: >
+          cargo build --release --locked
+          -p asteria-engine-ffi
+          -p asteria-dictc
+
+      - name: Verify libasteria_engine_ffi.dylib links Metal
+        run: |
+          DYLIB="target/release/libasteria_engine_ffi.dylib"
+          test -f "$DYLIB"
+          otool -L "$DYLIB"
+          if ! otool -L "$DYLIB" | grep -q "Metal.framework"; then
+            echo "::error::libasteria_engine_ffi.dylib does not link Metal.framework"
+            exit 1
+          fi
+
+      - name: Run Swift unit tests
+        working-directory: frontends/macos
+        run: swift test
+
+      - name: Assemble Asteria.app and create DMG
+        run: |
+          set -euo pipefail
+          OUT_DIR="dist/macos"
+          mkdir -p "$OUT_DIR"
+          if grep -q -- '--dmg' frontends/macos/scripts/build_app.sh; then
+            bash frontends/macos/scripts/build_app.sh --dmg "$OUT_DIR"
+          else
+            bash frontends/macos/scripts/build_app.sh
+          fi
+
+          APP_PATH="$(find frontends/macos dist -maxdepth 4 -name 'Asteria.app' -type d | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Asteria.app was not found after build_app.sh"
+            exit 1
+          fi
+
+          DMG_PATH="$(find frontends/macos dist -maxdepth 4 -name '*.dmg' -type f | head -n 1)"
+          if [ -n "$DMG_PATH" ]; then
+            cp "$DMG_PATH" "$OUT_DIR/Asteria-macOS-arm64.dmg"
+          else
+            STAGE="$(mktemp -d)"
+            cp -R "$APP_PATH" "$STAGE/Asteria.app"
+            ln -s /Library/Input\ Methods "$STAGE/Input Methods"
+            hdiutil create \
+              -volname "Asteria Japanese IME" \
+              -srcfolder "$STAGE" \
+              -ov \
+              -format UDZO \
+              "$OUT_DIR/Asteria-macOS-arm64.dmg"
+            rm -rf "$STAGE"
+          fi
+          ls -lh "$OUT_DIR/Asteria-macOS-arm64.dmg"
+
+      - name: Upload Asteria-macOS-arm64.dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Asteria-macOS-arm64.dmg
+          path: dist/macos/Asteria-macOS-arm64.dmg
+          retention-days: 14
+          if-no-files-found: error

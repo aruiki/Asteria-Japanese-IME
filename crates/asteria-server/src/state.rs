@@ -189,7 +189,7 @@ pub fn write_ai_status_file(dir: &Path, status: &AiRuntimeStatus) -> std::io::Re
     fs::rename(&tmp, &path)
 }
 
-/// Asteria の標準ユーザーデータ保存先を返す (Windows: `%LOCALAPPDATA%\Asteria`)。
+/// Asteria の標準ユーザーデータ保存先を返す (Windows: `%LOCALAPPDATA%\Asteria`、macOS: `~/Library/Application Support/Asteria`)。
 pub fn default_data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -197,7 +197,13 @@ pub fn default_data_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .map(|p| p.join("Asteria"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|p| p.join("Library/Application Support/Asteria"))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)

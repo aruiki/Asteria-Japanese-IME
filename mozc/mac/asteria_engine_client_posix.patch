@@ -1,0 +1,81 @@
+diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
+--- a/src/rewriter/asteria_engine_client.cc
++++ b/src/rewriter/asteria_engine_client.cc
+@@ -39,6 +39,8 @@
+ #include <windows.h>
+ 
+ #include "base/win32/wide_char.h"
++#else
++#include <dlfcn.h>
+ #endif  // _WIN32
+ 
+ namespace mozc {
+@@ -117,8 +119,8 @@
+     // ASTERIA_RUST_ENGINE=0 で使わない(比べるため)。
+     const char* on = std::getenv("ASTERIA_RUST_ENGINE");
+     if (on != nullptr && std::string(on) == "0") return;
+-#ifdef _WIN32
+     const std::string server_dir = SystemUtil::GetServerDirectory();
++#ifdef _WIN32
+     const std::string dll =
+         EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, "asteria_engine.dll"));
+     HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
+@@ -128,10 +130,31 @@
+                    ::GetLastError());
+       return;
+     }
++    auto raw_sym = [&](const char* name) -> void* {
++      return reinterpret_cast<void*>(::GetProcAddress(module, name));
++    };
++#else
++#ifdef __APPLE__
++    const char* default_lib_name = "libasteria_engine.dylib";
++#else
++    const char* default_lib_name = "libasteria_engine.so";
++#endif
++    const std::string dll =
++        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, default_lib_name));
++    void* module = ::dlopen(dll.c_str(), RTLD_NOW | RTLD_LOCAL);
++    if (module == nullptr) {
++      std::fprintf(stderr, "[asteria-engine] %s を読み込めない(%s)\n", dll.c_str(),
++                   ::dlerror());
++      return;
++    }
++    auto raw_sym = [&](const char* name) -> void* {
++      return ::dlsym(module, name);
++    };
++#endif  // _WIN32
+     static Api api;  // 関数の表は 2 つのエンジンで同じ(同じ DLL)。
+     bool ok = true;
+     auto load = [&](auto& fn, const char* name) {
+-      fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(::GetProcAddress(module, name));
++      fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(raw_sym(name));
+       ok = ok && fn != nullptr;
+     };
+     load(api.abi_version, "asteria_engine_abi_version");
+@@ -149,13 +172,13 @@
+     load(api.result_free, "asteria_engine_result_free");
+     load(api.close, "asteria_engine_close");
+     api.set_effort = reinterpret_cast<decltype(api.set_effort)>(
+-        ::GetProcAddress(module, "asteria_engine_set_effort"));
++        raw_sym("asteria_engine_set_effort"));
+     api.set_think_preset = reinterpret_cast<decltype(api.set_think_preset)>(
+-        ::GetProcAddress(module, "asteria_engine_set_think_preset"));
++        raw_sym("asteria_engine_set_think_preset"));
+     api.cancel = reinterpret_cast<decltype(api.cancel)>(
+-        ::GetProcAddress(module, "asteria_engine_cancel"));
++        raw_sym("asteria_engine_cancel"));
+     api.set_idle_unload = reinterpret_cast<decltype(api.set_idle_unload)>(
+-        ::GetProcAddress(module, "asteria_engine_set_idle_unload"));
++        raw_sym("asteria_engine_set_idle_unload"));
+     const bool usable = ok;
+     load(api.miswritten_count, "asteria_engine_miswritten_count");
+     load(api.miswritten_begin, "asteria_engine_miswritten_begin");
+@@ -186,7 +209,6 @@
+                    dll.c_str(), dict.c_str(), model_dir.c_str(), runtime.c_str(), tier.c_str());
+     }
+     client = new AsteriaEngineClient(&api, engine);
+-#endif  // _WIN32
+   }();
+   return client;
+ }

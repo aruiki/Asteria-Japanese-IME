@@ -1,0 +1,450 @@
+// IMKInputController サブクラス。
+// RomajiConverter / InputStateMachine / EngineBridge (libasteria_engine_ffi.dylib) /
+// CandidatePanelController を単一プロセス内で直接接続し、
+// ADR 0067 に沿った AI ファーストな入力・変換体験を提供する。
+#if os(macOS)
+import AppKit
+import AsteriaCore
+import InputMethodKit
+
+@objc(AsteriaInputController)
+public final class AsteriaInputController: IMKInputController, CandidatePanelDelegate {
+    private var stateMachine = InputStateMachine()
+    private var romajiConverter = RomajiConverter()
+    private let candidatePanel = CandidatePanelController()
+    private let settingsModel = SettingsModel()
+    private let engineBridge: EngineBridge?
+    private var timeoutTimer: Timer?
+    private var currentCandidates: [Candidate] = []
+    private var currentClient: Any?
+    private var lastConversionReading: String = ""
+    private var lastConversionLeftContext: String = ""
+    private var lastFirstCandidate: String = ""
+    private let workerQueue = DispatchQueue(label: "com.asteria.inputmethod.worker", qos: .userInteractive)
+
+    public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
+        self.engineBridge = EngineBridge.shared
+        super.init(server: server, delegate: delegate, client: inputClient)
+        candidatePanel.delegate = self
+        candidatePanel.setPageSize(settingsModel.settings.candidatePageSize)
+        currentClient = inputClient
+    }
+
+    deinit {
+        timeoutTimer?.invalidate()
+    }
+
+    // MARK: - IMKStateSetting
+
+    public override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        currentClient = sender
+        candidatePanel.setPageSize(settingsModel.settings.candidatePageSize)
+        refreshContext(from: sender)
+        let settings = settingsModel.settings
+        if let bridge = engineBridge {
+            workerQueue.async {
+                bridge.warmUp(settings: settings)
+            }
+        }
+    }
+
+    public override func deactivateServer(_ sender: Any!) {
+        timeoutTimer?.invalidate()
+        timeoutTimer = nil
+        romajiConverter.reset()
+        clearLearningContext()
+        let actions = stateMachine.deactivate()
+        apply(actions, client: sender ?? currentClient)
+        currentClient = nil
+        super.deactivateServer(sender)
+    }
+
+    /// 英数 / かな などの入力ソース切替 (`TISInputSource` ID)。
+    public override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        if let modeID = value as? String {
+            let newMode: InputMode = modeID.hasSuffix(".Roman") ? .direct : .hiragana
+            if newMode == .direct {
+                flushRomajiIntoStateMachine(client: sender ?? currentClient)
+            }
+            let actions = stateMachine.setMode(newMode)
+            apply(actions, client: sender ?? currentClient)
+        }
+        super.setValue(value, forTag: tag, client: sender)
+    }
+
+    // MARK: - IMKServerInput
+
+    public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event else { return false }
+        currentClient = sender
+
+        guard event.type == .keyDown else {
+            return false
+        }
+
+        // Ctrl / Command 併用のショートカットはアプリ側へ渡す。
+        let flags = event.modifierFlags
+        if flags.contains(.command) || flags.contains(.control) {
+            return false
+        }
+
+        refreshContext(from: sender)
+
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let keyEvent = translateKeyEvent(event) else {
+            return false
+        }
+
+        // かな入力中のローマ字合成は InputStateMachine の前段で即時に処理する。
+        if stateMachine.mode != .direct {
+            switch keyEvent {
+            case .character(let chars):
+                if isIdleOrComposing {
+                    let emitted = romajiConverter.feed(chars)
+                    if !emitted.isEmpty {
+                        let actions = stateMachine.handle(.character(emitted), now: now)
+                        apply(actions, client: sender)
+                    }
+                    updateComposingPreedit(client: sender)
+                    return true
+                }
+
+            case .backspace:
+                if isIdleOrComposing && romajiConverter.backspace() {
+                    updateComposingPreedit(client: sender)
+                    return true
+                }
+
+            case .space, .enter:
+                if isIdleOrComposing {
+                    flushRomajiIntoStateMachine(client: sender)
+                }
+
+            case .escape:
+                romajiConverter.reset()
+
+            case .eisuu:
+                flushRomajiIntoStateMachine(client: sender)
+
+            default:
+                break
+            }
+        }
+
+        // 変換要求・確定時に学習対象コンテキストを控える。
+        if case .space = keyEvent, case .composing(let reading, _) = stateMachine.phase {
+            lastConversionReading = reading
+            lastConversionLeftContext = stateMachine.leftContext
+            lastFirstCandidate = ""
+        }
+
+        let actions = stateMachine.handle(keyEvent, now: now)
+        if actions == [.passThrough] {
+            return false
+        }
+        apply(actions, client: sender)
+        return true
+    }
+
+    public override func commitComposition(_ sender: Any!) {
+        let client = sender ?? currentClient
+        flushRomajiIntoStateMachine(client: client)
+        let actions = stateMachine.handle(.enter, now: ProcessInfo.processInfo.systemUptime)
+        apply(actions, client: client)
+        super.commitComposition(sender)
+    }
+
+    // MARK: - CandidatePanelDelegate
+
+    public func candidatePanel(_ controller: CandidatePanelController, didSelectIndex index: Int) {
+        guard currentCandidates.indices.contains(index) else { return }
+        let chosen = currentCandidates[index].surface
+        let reading = lastConversionReading
+        let leftContext = lastConversionLeftContext
+        let first = lastFirstCandidate
+        let actions = stateMachine.deactivate()
+        apply(actions, client: currentClient)
+        if let client = currentClient as? IMKTextInput {
+            client.insertText(chosen, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        }
+        recordLearning(reading: reading, leftContext: leftContext, chosen: chosen, first: first)
+        clearLearningContext()
+    }
+
+    // MARK: - ローマ字合成ヘルパー
+
+    private var isIdleOrComposing: Bool {
+        switch stateMachine.phase {
+        case .idle, .composing:
+            return true
+        case .waitingForAI, .converting:
+            return false
+        }
+    }
+
+    private var currentCommittedReading: String {
+        if case .composing(let reading, _) = stateMachine.phase {
+            return reading
+        }
+        return ""
+    }
+
+    private func flushRomajiIntoStateMachine(client sender: Any?) {
+        let flushed = romajiConverter.flush()
+        guard !flushed.isEmpty else { return }
+        let actions = stateMachine.handle(.character(flushed), now: ProcessInfo.processInfo.systemUptime)
+        apply(actions, client: sender)
+    }
+
+    private func updateComposingPreedit(client sender: Any?) {
+        let combined = currentCommittedReading + romajiConverter.pending
+        let textClient = sender as? IMKTextInput
+        if combined.isEmpty {
+            textClient?.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
+            return
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor.labelColor,
+        ]
+        let marked = NSAttributedString(string: combined, attributes: attrs)
+        textClient?.setMarkedText(
+            marked,
+            selectionRange: NSRange(location: combined.count, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+        )
+    }
+
+    // MARK: - キー変換
+
+    private func translateKeyEvent(_ event: NSEvent) -> InputKeyEvent? {
+        switch event.keyCode {
+        case 36, 76: // Return / Enter
+            return .enter
+        case 49: // Space
+            return .space
+        case 51: // Backspace (Delete)
+            return .backspace
+        case 53: // Escape
+            return .escape
+        case 126: // Up Arrow
+            return .up
+        case 125: // Down Arrow
+            return .down
+        case 102: // JIS 英数
+            return .eisuu
+        case 104: // JIS かな
+            return .kana
+        default:
+            if let chars = event.characters, !chars.isEmpty {
+                return .character(chars)
+            }
+            return nil
+        }
+    }
+
+    // MARK: - 文脈取得
+
+    private func refreshContext(from sender: Any?) {
+        guard let client = sender as? IMKTextInput else { return }
+        let sel = client.selectedRange()
+        guard sel.location != NSNotFound, sel.location > 0 else { return }
+        let length = min(sel.location, 256)
+        let range = NSRange(location: sel.location - length, length: length)
+        if let attributed = client.attributedSubstring(from: range) {
+            let left = attributed.string
+            let actions = stateMachine.setContext(leftContext: left)
+            if !actions.isEmpty {
+                apply(actions, client: sender)
+            }
+        }
+    }
+
+    // MARK: - 副作用の適用
+
+    private func apply(_ actions: [InputAction], client sender: Any?) {
+        let textClient = sender as? IMKTextInput
+
+        for action in actions {
+            switch action {
+            case .passThrough:
+                break
+
+            case .updatePreedit(let reading, let cursor, let isWaitingForAI):
+                let displayReading: String
+                let displayCursor: Int
+                if isWaitingForAI || reading.isEmpty {
+                    displayReading = reading
+                    displayCursor = cursor
+                } else {
+                    displayReading = reading + romajiConverter.pending
+                    displayCursor = cursor + romajiConverter.pending.count
+                }
+
+                if displayReading.isEmpty {
+                    textClient?.setMarkedText(
+                        "",
+                        selectionRange: NSRange(location: 0, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                    )
+                } else {
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .underlineStyle: NSUnderlineStyle.single.rawValue,
+                        .underlineColor: isWaitingForAI ? NSColor.systemIndigo : NSColor.labelColor,
+                    ]
+                    let marked = NSAttributedString(string: displayReading, attributes: attrs)
+                    textClient?.setMarkedText(
+                        marked,
+                        selectionRange: NSRange(location: displayCursor, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                    )
+                }
+                if isWaitingForAI, let rect = caretRect(for: textClient) {
+                    candidatePanel.showWaiting(near: rect)
+                    startTimeoutTimer()
+                }
+
+            case .requestAIConversion(let generation, let reading, let leftContext):
+                dispatchAIConversion(generation: generation, reading: reading, leftContext: leftContext)
+
+            case .showCandidates(let candidates, let focusedIndex):
+                stopTimeoutTimer()
+                currentCandidates = candidates
+                if lastFirstCandidate.isEmpty, let first = candidates.first {
+                    lastFirstCandidate = first.surface
+                }
+                if let rect = caretRect(for: textClient) {
+                    candidatePanel.show(candidates: candidates, focusedIndex: focusedIndex, near: rect)
+                }
+
+            case .hideCandidates:
+                currentCandidates = []
+                candidatePanel.hide()
+
+            case .commit(let text):
+                stopTimeoutTimer()
+                textClient?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                recordLearning(
+                    reading: lastConversionReading,
+                    leftContext: lastConversionLeftContext,
+                    chosen: text,
+                    first: lastFirstCandidate
+                )
+                clearLearningContext()
+
+            case .commitWithoutAI(let reading, _):
+                stopTimeoutTimer()
+                textClient?.insertText(reading, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                clearLearningContext()
+
+            case .cancelPendingAI:
+                stopTimeoutTimer()
+                if let bridge = engineBridge {
+                    workerQueue.async {
+                        bridge.cancel()
+                    }
+                }
+
+            case .modeChanged:
+                break
+            }
+        }
+    }
+
+    private func caretRect(for client: IMKTextInput?) -> NSRect? {
+        guard let client else { return nil }
+        var rect = NSRect.zero
+        client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        if rect == .zero {
+            return NSRect(x: 200, y: 200, width: 1, height: 18)
+        }
+        return rect
+    }
+
+    private func startTimeoutTimer() {
+        timeoutTimer?.invalidate()
+        timeoutTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let actions = self.stateMachine.tick(now: now)
+            if !actions.isEmpty {
+                self.apply(actions, client: self.currentClient)
+            }
+        }
+    }
+
+    private func stopTimeoutTimer() {
+        timeoutTimer?.invalidate()
+        timeoutTimer = nil
+    }
+
+    private func clearLearningContext() {
+        lastConversionReading = ""
+        lastConversionLeftContext = ""
+        lastFirstCandidate = ""
+    }
+
+    private func recordLearning(reading: String, leftContext: String, chosen: String, first: String) {
+        guard settingsModel.settings.userLearningEnabled,
+              !reading.isEmpty,
+              !chosen.isEmpty,
+              let bridge = engineBridge else {
+            return
+        }
+        let effectiveFirst = first.isEmpty ? chosen : first
+        let segments = [LearnSegment(reading: reading, chosen: chosen, first: effectiveFirst)]
+        workerQueue.async {
+            bridge.learn(
+                reading: reading,
+                leftContext: leftContext.isEmpty ? nil : leftContext,
+                segments: segments
+            )
+        }
+    }
+
+    private func dispatchAIConversion(generation: UInt64, reading: String, leftContext: String) {
+        let bridge = engineBridge
+        let settings = settingsModel.settings
+        workerQueue.async { [weak self] in
+            var resultCandidates: [Candidate] = []
+            if let bridge {
+                _ = bridge.warmUp(settings: settings)
+                bridge.setThinkPreset(Int32(settings.thinkPreset))
+                do {
+                    let raw = try bridge.choose(
+                        reading: reading,
+                        leftContext: leftContext.isEmpty ? nil : leftContext,
+                        followingContext: nil,
+                        timeoutMs: AsteriaConstants.defaultTimeoutMs
+                    )
+                    resultCandidates = raw.map { entry in
+                        Candidate(
+                            surface: entry.surface,
+                            reading: entry.reading,
+                            source: CandidateSource(rawValue: entry.source) ?? .lattice
+                        )
+                    }
+                } catch {
+                    // エンジン未準備・失敗時は空で返し、状態機械が commitWithoutAI で打鍵を守る。
+                    resultCandidates = []
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let actions = self.stateMachine.receiveAIResult(
+                    generation: generation,
+                    reading: reading,
+                    leftContext: leftContext,
+                    candidates: resultCandidates
+                )
+                self.apply(actions, client: self.currentClient)
+            }
+        }
+    }
+}
+#endif

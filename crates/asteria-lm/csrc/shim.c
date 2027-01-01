@@ -293,6 +293,68 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
         }
     }
 }
+#elif defined(__APPLE__)
+static void select_static_metal_gpu(int use_gpu, int allow_integrated) {
+    g_dyn.use_gpu = use_gpu;
+    g_dyn.allow_integrated = allow_integrated;
+    g_dyn.has_gpu = 0;
+    g_dyn.is_integrated = 0;
+    g_dyn.is_cuda = 0;
+    g_dyn.gpu_vram = 0;
+    g_dyn.gpu_name[0] = '\0';
+    g_dyn.gpu_dev = NULL;
+
+    const char * force = getenv("ASTERIA_LM_DEVICE");
+    if (!use_gpu || (force && strcmp(force, "cpu") == 0)) {
+        return;
+    }
+
+    size_t count = ggml_backend_dev_count();
+    ggml_backend_dev_t best = NULL;
+    size_t best_mem = 0;
+    int picked_igpu = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        size_t free_b = 0, total_b = 0;
+        ggml_backend_dev_memory(dev, &free_b, &total_b);
+        if (!best || total_b > best_mem) {
+            best = dev;
+            best_mem = total_b;
+            picked_igpu = 0;
+        }
+    }
+    if (!best && allow_integrated) {
+        for (size_t i = 0; i < count; i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+            size_t free_b = 0, total_b = 0;
+            ggml_backend_dev_memory(dev, &free_b, &total_b);
+            if (!best || total_b > best_mem) {
+                best = dev;
+                best_mem = total_b;
+                picked_igpu = 1;
+            }
+        }
+    }
+    if (best) {
+        g_dyn.has_gpu = 1;
+        g_dyn.is_integrated = picked_igpu;
+        g_dyn.is_cuda = 0;
+        g_dyn.gpu_vram = best_mem;
+        g_dyn.gpu_dev = best;
+        const char * desc = ggml_backend_dev_description(best);
+        if (!desc || desc[0] == '\0') {
+            desc = ggml_backend_dev_name(best);
+        }
+        if (desc && desc[0] != '\0') {
+            snprintf(g_dyn.gpu_name, sizeof(g_dyn.gpu_name), "%s", desc);
+        } else {
+            snprintf(g_dyn.gpu_name, sizeof(g_dyn.gpu_name), "%s", "Apple Metal");
+        }
+    }
+}
 #endif
 
 static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int allow_integrated) {
@@ -381,6 +443,15 @@ dyn_fail:
             }
         }
     }
+#elif defined(__APPLE__)
+    (void) dir;
+    if (!g_dyn.initialized_static) {
+        llama_log_set(asteria_lm_quiet, NULL);
+        llama_backend_init();
+        g_dyn.initialized_static = 1;
+    }
+    select_static_metal_gpu(use_gpu, allow_integrated);
+    return 0;
 #else
     (void) dir;
     (void) use_gpu;
@@ -404,7 +475,13 @@ int32_t asteria_lm_init_runtime(const char * dir, int use_gpu, int allow_integra
 void asteria_lm_init(void) {
     lm_lifecycle_lock();
     if (!g_dyn.active && !g_dyn.initialized_static) {
+#if defined(__APPLE__)
+        const char * force = getenv("ASTERIA_LM_DEVICE");
+        int use_gpu = !(force && strcmp(force, "cpu") == 0);
+        (void) asteria_lm_init_runtime_locked(NULL, use_gpu, use_gpu);
+#else
         (void) asteria_lm_init_runtime_locked(NULL, 0, 0);
+#endif
     }
     lm_lifecycle_unlock();
 }
@@ -414,11 +491,19 @@ int32_t asteria_lm_using_dynamic(void) {
 }
 
 int32_t asteria_lm_has_gpu(void) {
+#if defined(__APPLE__)
+    return (g_dyn.active || g_dyn.initialized_static) && g_dyn.has_gpu;
+#else
     return g_dyn.active && g_dyn.has_gpu;
+#endif
 }
 
 int32_t asteria_lm_gpu_is_integrated(void) {
+#if defined(__APPLE__)
+    return (g_dyn.active || g_dyn.initialized_static) && g_dyn.is_integrated;
+#else
     return g_dyn.active && g_dyn.is_integrated;
+#endif
 }
 
 int32_t asteria_lm_gpu_is_cuda(void) {
@@ -426,11 +511,19 @@ int32_t asteria_lm_gpu_is_cuda(void) {
 }
 
 size_t asteria_lm_gpu_vram_bytes(void) {
+#if defined(__APPLE__)
+    return (g_dyn.active || g_dyn.initialized_static) ? g_dyn.gpu_vram : 0;
+#else
     return g_dyn.active ? g_dyn.gpu_vram : 0;
+#endif
 }
 
 const char * asteria_lm_gpu_name(void) {
+#if defined(__APPLE__)
+    return (g_dyn.active || g_dyn.initialized_static) ? g_dyn.gpu_name : "";
+#else
     return g_dyn.active ? g_dyn.gpu_name : "";
+#endif
 }
 
 struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
@@ -453,7 +546,13 @@ struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
     } else {
         struct llama_model_params params = llama_model_default_params();
         params.vocab_only = vocab_only != 0;
+#if defined(__APPLE__)
+        const char * force = getenv("ASTERIA_LM_DEVICE");
+        int want_gpu = g_dyn.use_gpu && g_dyn.has_gpu && !(force && strcmp(force, "cpu") == 0);
+        params.n_gpu_layers = (!params.vocab_only && want_gpu) ? 999 : 0;
+#else
         params.n_gpu_layers = 0;
+#endif
         model = llama_model_load_from_file(path, params);
     }
     lm_lifecycle_unlock();

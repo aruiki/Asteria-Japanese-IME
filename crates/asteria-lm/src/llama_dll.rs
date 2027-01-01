@@ -235,7 +235,38 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{GpuDeviceInfo, GpuKind};
+    use std::path::Path;
+
+    pub fn detect_gpu(_runtime_dir: &Path, allow_integrated: bool) -> GpuDeviceInfo {
+        let force_cpu = std::env::var("ASTERIA_LM_DEVICE").as_deref() == Ok("cpu");
+        if force_cpu {
+            return GpuDeviceInfo::default();
+        }
+        // macOS では静的リンクした Metal バックエンドのデバイス情報を参照する。
+        let info = crate::RuntimeBackendInfo::current();
+        if !info.has_gpu || (info.is_integrated && !allow_integrated) {
+            return GpuDeviceInfo::default();
+        }
+        GpuDeviceInfo {
+            kind: if info.is_integrated {
+                GpuKind::Integrated
+            } else {
+                GpuKind::Discrete
+            },
+            name: if info.gpu_name.is_empty() {
+                "Apple Metal".to_owned()
+            } else {
+                info.gpu_name
+            },
+            total_vram_bytes: info.gpu_vram_bytes,
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod platform {
     use super::GpuDeviceInfo;
     use std::path::Path;

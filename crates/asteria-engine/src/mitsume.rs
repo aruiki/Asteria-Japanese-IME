@@ -110,13 +110,20 @@ impl Mitsume {
         }
     }
 
-    /// 同梱の mitsume を開く(GPU のない PC の主な変換。docs/adr/0096)。DLL は `runtime_dir` の
-    /// `mitsume_ggml.dll`、モデルは `model_dir` の `mitsume`。環境変数(`from_env`)があればそちらを使う。
+    /// 同梱の mitsume を開く(GPU のない PC の主な変換。docs/adr/0096)。ライブラリは `runtime_dir` の
+    /// プラットフォーム別共有ライブラリ(`mitsume_ggml.dll` / `libmitsume_ggml.dylib` / `libmitsume_ggml.so`)、
+    /// モデルは `model_dir` の `mitsume`。環境変数(`from_env`)があればそちらを使う。
     pub fn from_dirs(runtime_dir: &Path, model_dir: &Path) -> Option<Self> {
         if let Some(m) = Self::from_env() {
             return Some(m);
         }
-        let dll = runtime_dir.join("mitsume_ggml.dll");
+        #[cfg(target_os = "windows")]
+        const MITSUME_LIB_NAME: &str = "mitsume_ggml.dll";
+        #[cfg(target_os = "macos")]
+        const MITSUME_LIB_NAME: &str = "libmitsume_ggml.dylib";
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        const MITSUME_LIB_NAME: &str = "libmitsume_ggml.so";
+        let dll = runtime_dir.join(MITSUME_LIB_NAME);
         let model = model_dir.join("mitsume");
         if !dll.is_file() || !model.join("lexicon.dict").is_file() {
             return None;
@@ -225,7 +232,7 @@ impl Drop for Mitsume {
     }
 }
 
-/// 同梱の mitsume_ggml.dll が動く CPU か(AVX2・FMA・F16C)。
+/// 同梱の mitsume ライブラリが動く CPU か(x86_64 は AVX2・FMA・F16C、arm64 は許可)。
 pub fn cpu_supports_mitsume() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -233,7 +240,11 @@ pub fn cpu_supports_mitsume() -> bool {
             && std::arch::is_x86_feature_detected!("fma")
             && std::arch::is_x86_feature_detected!("f16c")
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         false
     }

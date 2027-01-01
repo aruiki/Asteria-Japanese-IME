@@ -42,6 +42,16 @@ fn main() {
             },
         );
     }
+    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target == "macos" {
+        // Apple Silicon / macOS では Metal と Accelerate を既定で有効にする。
+        // CUDA / Vulkan は明示的な指定がなければ無効のままにする。
+        config
+            .define("GGML_METAL", "ON")
+            .define("GGML_ACCELERATE", "ON")
+            .define("GGML_CUDA", "OFF")
+            .define("GGML_VULKAN", "OFF");
+    }
     let dst = config
         .profile("Release")
         .define("BUILD_SHARED_LIBS", "OFF")
@@ -67,16 +77,32 @@ fn main() {
         .include(root.join("ggml/include"))
         .compile("asteria_lm_shim");
 
-    for lib in ["llama", "ggml", "ggml-cpu", "ggml-base"] {
+    for lib in ["llama", "ggml", "ggml-cpu"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
-    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target == "macos" {
+        for opt_lib in ["ggml-metal", "ggml-blas"] {
+            let file_name = format!("lib{opt_lib}.a");
+            if ["lib", "lib64"]
+                .iter()
+                .any(|dir| dst.join(dir).join(&file_name).exists())
+            {
+                println!("cargo:rustc-link-lib=static={opt_lib}");
+            }
+        }
+    }
+    println!("cargo:rustc-link-lib=static=ggml-base");
     match target.as_str() {
         "linux" => {
             println!("cargo:rustc-link-lib=dylib=stdc++");
             println!("cargo:rustc-link-lib=dylib=m");
         }
-        "macos" => println!("cargo:rustc-link-lib=dylib=c++"),
+        "macos" => {
+            println!("cargo:rustc-link-lib=dylib=c++");
+            for fw in ["Metal", "MetalKit", "Foundation", "Accelerate"] {
+                println!("cargo:rustc-link-lib=framework={fw}");
+            }
+        }
         // ggml-cpu が CPU の情報をレジストリから読む。
         "windows" => println!("cargo:rustc-link-lib=dylib=advapi32"),
         _ => {}
