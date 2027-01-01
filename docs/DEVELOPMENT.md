@@ -174,7 +174,7 @@ Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を
    空になり、ヘッダーだけの変更では作り直されない(版を変えても、中のプログラムが古い版のままだった。2027-01-01)。`--disk_cache` を付ければ、
    消した後でも 2〜3 分で作れる。
 4. テスト: CI(`mozc-windows.yml`)の「テストする」の一覧から `//win32`・`//renderer/win32` を除き(`//win32/tip:asteria_refresh_test` は残す)、`//mac:mozc_imk_input_controller_test`・
-   `//mac:keycode_map_test`・`//mac:renderer_receiver_test`・`//mac:asteria_text_area_test`・`//mac:asteria_mistake_mark_test`・`//mac:asteria_mark_window_test`・
+   `//mac:keycode_map_test`・`//mac:renderer_receiver_test`・`//mac:asteria_text_area_test`・`//mac:asteria_mistake_mark_test`・`//mac:asteria_mark_window_test`・`//mac:asteria_proofread_test`・
    `//renderer:asteria_window_position_macos_test`・
    `//renderer:candidate_view_macos_test`・`//gui/asteria_mac/settings_ui:settings_model_test` を足す。`//gui/asteria_mac` の `settings_test` と `settings_service_test` は、
    Qt の部品を探す場所の都合で `bazelisk test` では始まらない。`bazelisk build` してから、できたファイルを直接動かす(`QT_QPA_PLATFORM=offscreen`)。
