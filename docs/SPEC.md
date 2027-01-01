@@ -589,7 +589,7 @@ ATOKの使用感を決める補助機能として、予測入力、誤入力補�
 | OS | 設定 | データ(学習・辞書・ログ) | 同梱の辞書・モデル |
 | --- | --- | --- | --- |
 | Windows | `%APPDATA%\Asteria\` | `%LOCALAPPDATA%\Asteria\` | `%ProgramFiles%\Asteria\data\` |
-| macOS | `~/Library/Application Support/Asteria/` | 同左 | アプリバンドル内 `Contents/Resources/` |
+| macOS | `~/Library/Application Support/Asteria/` | 同左 | アプリバンドル内 `Contents/Resources/`。AI のモデルは `/Library/Application Support/Asteria/Models/` |
 | Linux | `$XDG_CONFIG_HOME/asteria/` | `$XDG_DATA_HOME/asteria/` | `/usr/share/asteria/` |
 
 | ファイル | 内容 |

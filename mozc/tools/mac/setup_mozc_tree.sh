@@ -5,7 +5,7 @@
 #   1. google/mozc の固定したコミット(mozc-windows.yml の MOZC_COMMIT)に 0001〜0003 を当て、手元だけのコミットと
 #      印(asteria-base)を残す。その上に mac/0004 を当てる。0004 の中身は、いつも「asteria-base との差」になる
 #   2. Mozc の依存を取得する。Xcode があれば Qt も作る
-#   3. 製品と同じ辞書の材料を src/data/kotori に、変換サーバーが読む AI のモデル・辞書・dylib を src/data/asteria_mac に置く
+#   3. Asteria のアイコンを作り、製品と同じ辞書の材料を src/data/kotori に、変換サーバーが読む AI のモデル・辞書・dylib を src/data/asteria_mac に置く
 #      (Windows の CI と同じ道具)
 #   --patches-only は 1 だけを行う(パッチが当たるかの確認用)
 # 途中で止まったら、そのまま実行し直せる。作業ツリーがあれば 1 は飛ばす。
@@ -41,7 +41,11 @@ if [ ! -e "$tree" ]; then
 /src/data/kotori/name_lexicon.tsv
 /src/data/asteria_mac/asteria_system.dict
 /src/data/asteria_mac/*.dylib
+/src/data/asteria_mac/LICENSE
 /src/data/asteria_mac/LICENSE-llama.cpp.txt
+/src/data/asteria_mac/LICENSE-rust-crates.txt
+/src/data/asteria_mac/mitsume/english.dat
+/src/data/asteria_mac/mitsume/LICENSE
 /src/data/single_kanji/single_kanji_extra.tsv
 /src/third_party
 /src/third_party_cache
@@ -67,16 +71,27 @@ src="$tree/src"
 data="$src/data/kotori"
 runtime="$src/data/asteria_mac"
 
+# 版の先頭 2 つを、公開の版(mozc/VERSION)に合わせる。設定画面などに出る。Windows の MSI と同じ道具を使う。
+"$py" "$root/mozc/tools/set_msi_version.py" "$src/version.bzl" --version-file "$root/mozc/VERSION"
+
 # --- 2. Mozc の依存 ---
 (cd "$src" && "$py" build_tools/update_deps.py)
 if xcodebuild -version > /dev/null 2>&1; then
-  [ -d "$src/third_party/qt/lib" ] || (cd "$src" && "$py" build_tools/build_qt.py --release --confirm_license)
+  # 前に作った Qt に、macOS の見た目の部品(パッチの build_qt.py で作る)がなければ、作り直す。
+  [ -f "$src/third_party/qt/plugins/styles/libqmacstyle.dylib" ] || (
+    # ビルドした人のフォルダの名前(Qt の __FILE__)を、配る物に残さない。
+    cd "$src"
+    map="-ffile-prefix-map=$src/third_party/qt_src=qt"
+    CFLAGS="$map" CXXFLAGS="$map" OBJCFLAGS="$map" OBJCXXFLAGS="$map" \
+      "$py" build_tools/build_qt.py --release --confirm_license
+  )
 else
   echo "Xcode がないので Qt を飛ばした。設定画面と pkg は作れない" >&2
 fi
 
-# --- 3. 辞書・モデル・dylib ---
+# --- 3. アイコン・辞書・モデル・dylib ---
 cd "$root"
+mozc/tools/mac/make_icons.sh "$src"
 git submodule update --init --depth 1 third_party/llama.cpp
 if [ ! -f "$data/fast_collocations.txt" ]; then
   # 前に別の作業ツリーで作ったものがあると止まるので、作り直す(取得した原文は使い回す)。
@@ -90,16 +105,15 @@ fi
 
 mozc/tools/mac/build_llama.sh
 mozc/tools/mac/build_models.sh
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p asteria-engine-ffi
+mozc/tools/mac/build_engine.sh
 bash data/dict-src/fetch.sh
 cp "$data/short_lexicon.tsv" "$data/name_lexicon.tsv" data/dict-src/mozc/
 cargo run --release --locked -p asteria-dictc -- data/dict-src/mozc target/asteria/system.dict
 
-cp target/mac/runtime/*.dylib target/mac/runtime/LICENSE-llama.cpp.txt "$runtime/"
+cp target/mac/runtime/*.dylib target/mac/runtime/LICENSE-{llama.cpp,rust-crates}.txt "$runtime/"
 cp target/kotori/{zenz-v2.5-small-q8_0,genmai-310M-q8_0,tinyswallow-1.5b-q5_k_m}.gguf "$runtime/"
+cp LICENSE "$runtime/LICENSE"  # Asteria 本体の使用許諾(AGPL-3.0)。アプリと、インストーラーの最初の画面に入る
+mkdir -p "$runtime/mitsume"
+cp target/kotori/mitsume/{english.dat,LICENSE} "$runtime/mitsume/"
 cp target/asteria/system.dict "$runtime/asteria_system.dict"
-# ビルドした場所のパスが中に残るので、名前だけにする。書き換えると署名が合わなくなるので付け直す。
-cp target/release/libasteria_engine_ffi.dylib "$runtime/asteria_engine.dylib"
-install_name_tool -id @rpath/asteria_engine.dylib "$runtime/asteria_engine.dylib"
-codesign --force --sign - "$runtime/asteria_engine.dylib"
 echo "できた: $tree" >&2

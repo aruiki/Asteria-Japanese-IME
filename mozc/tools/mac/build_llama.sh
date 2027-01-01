@@ -37,7 +37,10 @@ patch -d "$work" -p1 --forward < "$build/llama_oom.patch"
 patch -d "$work" -p1 --forward < "$root/mozc/tools/mac/llama_metal_exit.patch"
 
 # dylib は互いを同じフォルダから探す(@loader_path)。Metal のシェーダーは dylib の中に入れる。
+# ビルドした人のフォルダの名前を、配る物に残さない。
+map="-ffile-prefix-map=$work=llama.cpp"
 cmake -S "$work" -B "$build" \
+  -DCMAKE_C_FLAGS="$map" -DCMAKE_CXX_FLAGS="$map" -DCMAKE_OBJC_FLAGS="$map" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
@@ -55,10 +58,14 @@ cmake --build "$build" --target llama -j "$(sysctl -n hw.ncpu)" > "$build/build.
 for name in "${libs[@]}"; do
   cp -fL "$build/bin/$name.dylib" "$out/$name.dylib"
 done
-# よその場所の dylib を読む作りになっていないか確かめる。
+# よその場所の dylib を読む作りになっていないか、ビルドした人のフォルダの名前が残っていないかを確かめる。
 for name in "${libs[@]}"; do
   if otool -L "$out/$name.dylib" | tail -n +2 | grep -vE '^\s+(@rpath/|@loader_path/|/usr/lib/|/System/Library/)'; then
     echo "$name.dylib が同梱していないものを読む" >&2
+    exit 1
+  fi
+  if strings - "$out/$name.dylib" | grep -qF "$HOME/"; then
+    echo "$name.dylib にホームのパスが残っている" >&2
     exit 1
   fi
 done
