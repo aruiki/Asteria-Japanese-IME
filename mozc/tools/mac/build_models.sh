@@ -56,4 +56,25 @@ if [ ! -f "$out/tinyswallow-1.5b-q5_k_m.gguf" ]; then
   cmake --build "$tools" --target llama-quantize -j "$(sysctl -n hw.ncpu)" >> "$tools.log" 2>&1
   PYTHON="$py" bash "$root/training/llm/make.sh" "$tools/bin/llama-quantize"
 fi
-ls -l "$out"/*.gguf >&2
+# 英単語の出やすさの表(mitsume の english.dat)と使用許諾。Mac では mitsume で変換しないが、この表は GPU のある PC でも
+# エンジンが使う(docs/adr/0102)。ないと、日本語に混ぜて打った英単語が「ギテュb」のように崩れる。
+mkdir -p "$out/mitsume"
+revision="$(sed -n 's/^REVISION="\(.*\)"$/\1/p' "$root/training/mitsume/fetch.sh")"
+for name in english.dat LICENSE; do
+  expected="$(awk -v n="$name" '$2 == n { print $1 }' "$root/training/mitsume/mitsume-v1-medium.sha256")"
+  dest="$out/mitsume/$name"
+  [ -n "$revision" ] && [ -n "$expected" ] || { echo "training/mitsume から $name の版か SHA-256 を読めない" >&2; exit 1; }
+  if [ -f "$dest" ] && [ "$(shasum -a 256 "$dest" | cut -d' ' -f1)" = "$expected" ]; then
+    continue
+  fi
+  echo "取得: mitsume/$name" >&2
+  curl -fsSL --retry 3 -o "$dest.part" "https://huggingface.co/sizumita/mitsume-v1-medium/resolve/$revision/$name"
+  actual="$(shasum -a 256 "$dest.part" | cut -d' ' -f1)"
+  if [ "$actual" != "$expected" ]; then
+    rm -f "$dest.part"
+    echo "SHA-256 が一致しない: mitsume/$name (期待 $expected, 実際 $actual)" >&2
+    exit 1
+  fi
+  mv "$dest.part" "$dest"
+done
+ls -l "$out"/*.gguf "$out"/mitsume/* >&2

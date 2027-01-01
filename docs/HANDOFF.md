@@ -15,6 +15,10 @@
 - **設定「前に入力した文を先に出す」を足し、外来語の一覧のいらない候補を減らした**([503 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/503)・
   [528 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/528)、[ADR 0131](adr/0131-past-inputs-while-typing.md)、[記録](verification/candidate-list-20270102.md))。
   オンにすると、1 文字目から、前に確定した文が変換の結果の上に出る(既定はオフ)。「ＬＯＶＥアンドピース」「栗エイト」のような候補は出さない。v5.23.0 で出す。
+- **winget に載せる情報を作れるようにした**(#509、[ADR 0139](adr/0139-winget.md)、`mozc/tools/winget.py`)。v5.22.0 で作ったものは `winget validate` を通る。
+  microsoft/winget-pkgs への提出は、メンテナが認めてから。
+- **決まり文句は、2〜3 か所の打ち間違いも直すようにした**([516 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/516)、[ADR 0132](adr/0132-typos-in-set-phrases.md)、
+  [記録](verification/set-phrase-typos-20270102.md))。自分たちで書いた 263 句の一覧に近い打ち方だけを見る。v5.23.0 で出す。
 - **入力中の窓の 1 番目を、いつも Space で出る文にし、カタカナ語の英語を 2 番目から出すようにした**([481 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/481)・
   [482 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/482)、[ADR 0122](adr/0122-first-row-is-the-answer.md)、[記録](verification/first-row-and-english-20261231.md))。
   窓は、手が止まって答えが決まったときだけ出す(利用者の選択、1/1)。手が止まった後も Space の後も、0.6 秒たっても決まらなければ「思考中...」と出す。

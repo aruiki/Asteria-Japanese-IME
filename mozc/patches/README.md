@@ -58,18 +58,28 @@ Mac だけのファイル:
 
 | ファイル | 目的 |
 | --- | --- |
-| `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。パスワード欄では学習しない |
-| `renderer/mac/CandidateView.mm` | 「思考中...」の行を選べないようにする |
+| `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。セキュア入力の間は学習しない。前の文を最大 256 文字読む |
+| `mac/asteria_text_area.*` | 変換中の文字が何行目まであるかをアプリに聞く(候補の窓を重ねないため) |
+| `gui/asteria_mac/*` | SwiftUI の設定画面(`settings_ui/`)と、その読み書き。Mac の GPU・AI の状態・メモリ。Qt の窓の見た目 |
+| `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
+| `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
-| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物 |
+| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。AI のモデルは別の部品にし、アプリだけの更新用の pkg も作る。入れ替えと削除のときに、launchd の古い登録を外す。変換サーバーと候補の窓は、アプリと同じ優先度(`ProcessType`)で動かす |
 
 Windows と共通のファイル:
 
 | ファイル | 目的 |
 | --- | --- |
 | `rewriter/llama_runtime.cc`、`rewriter/asteria_engine_client.*`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp とエンジンの dylib を実行時に読む。関数を引く行を変えずに済むよう、Mac で `HMODULE` と `GetProcAddress` を用意する |
-| `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方と、dylib の名前(`asteria_engine_client.h`) |
-| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる |
+| `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方、モデルを置く場所、dylib の名前(`asteria_engine_client.h`) |
+| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる。学習しない欄の文字を、取り消しや前の文に使わない |
+| `protocol/commands.proto`、`request/conversion_request.h`、`engine/engine_converter.cc` | 学習だけを止める欄の種類(`ASTERIA_NO_LEARNING`) |
+| `client/client.cc` | 通信に失敗したときのキーの記録を、Mac では書かない |
+| `gui/config_dialog/*`、`gui/base/*` | `gui/asteria_mac` を呼ぶ。Mac では明るい配色に固定しない |
+| `gui/about_dialog/*`、`gui/dictionary_tool/*` | 暗い配色でも読めるようにする |
+| `MODULE.bazel`、`bazel/BUILD.qt.bazel`、`build_tools/build_qt.py` | SwiftUI と、Qt の macOS のスタイルの部品を使う |
+| `renderer/BUILD.bazel` | 上の候補の窓の部品と試験 |
+| `rewriter/BUILD.bazel` | 英単語の表(`KotoriEnglish.tsv`)を pkg に入れられるようにする |
 | `base/const.h`、`base/system_util.cc`、`config.bzl` | 名前・ID・保存先 |
 | `build_defs.bzl`、`bazel/qt.bzl` | Mac のアプリを作るマクロで、`MozcConverter` などの名前を `AsteriaConverter` に替える(`server`・`renderer`・`gui/tool` の BUILD を変えないため) |
 | `win32/tip/BUILD.bazel` | `asteria_refresh` を Mac の入力部からも使えるようにする |
