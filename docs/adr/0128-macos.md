@@ -22,7 +22,8 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
 - **mitsume(GPU のない PC の変換)は入れない。** Apple シリコンの Mac には必ず GPU がある。ただし、英単語の出やすさの表(`english.dat`)だけは同梱する。
   日本語に混ぜて打った英単語を見分けるために、GPU のある PC でもエンジンが使う([ADR 0102](0102-english-words-as-readings.md))。
 - **見た目は、Windows 版に合わせず、macOS の標準に合わせる。** 基準は Apple の Human Interface Guidelines。色は意味の名前の色だけを使い、明暗・アクセントカラー・
-  「透明度を下げる」「コントラストを上げる」に従う。候補の窓は、半透明の素材(NSVisualEffectView)・角丸・アクセントカラーの選択にし、ロゴと枠は置かない。
+  「透明度を下げる」「コントラストを上げる」に従う。候補の窓は、macOS 26 以降は Liquid Glass(NSGlassEffectView)、
+  前の版はメニューと同じ半透明の素材(NSVisualEffectView)にし、選択はアクセントカラーにする。ロゴと枠は置かない。入力メニューの印は、並んで出る macOS のものと同じ大きさ(22 x 16)にする。
   動きは付けない(打つ速さを落とさないため)。
 - **設定画面は SwiftUI で作る。** ページの分け方・項目・文言は Windows 版([ADR 0084](0084-web-settings.md)、[ADR 0099](0099-settings-five-pages.md))と同じにし、読み書きも同じ
   `KotoriSettingsBridge` を通す。Windows で項目が増えたのに、Mac で出すか出さないかを決めていなければ、`settings_service_test` が落ちる。
@@ -31,8 +32,8 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
 ## 選ばなかったこと
 
 - **Windows 版の HTML の設定画面を、Mac の表示部品(WKWebView)で開く。** 直しは 1 か所で済むが、標準の部品でないので、スイッチ・選択・文字・読み上げが macOS と違ってしまう。
-- **候補の窓を Liquid Glass(NSGlassEffectView)にする。** 候補の窓はいつも文章の上に重なるので、後ろの字が透けて、番号や説明の小さな字が読みにくくなると考えた。
-
+- **macOS 26 以降でも、候補の窓を前からの半透明の素材のままにする。** 初めは、後ろの字が透けて番号や説明の小さな字が読みにくくなると考え、こちらにしていた。文章の上に並べて出すと、
+  後ろの字は強くぼけて、明るい配色でも暗い配色でも読めた(2027-01-01)。ほかの入力方式とも見た目が分かれるので、Liquid Glass に替えた。
 - **Swift で入力部を一から書く(SPEC の前の案)。** 確定・再変換・アプリごとのくせの扱いを、Mozc が長く直してきた分から作り直すことになる。Rust の TIP で同じことをして、
   不具合が続いたのでやめた(ADR 0093)。
 - **llama.cpp を静的につなぐ。** 変換サーバーとエンジンの両方に入り、Metal の部品がプロセスに 2 つできる。

@@ -62,7 +62,7 @@ Mac だけのファイル:
 | `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
 | `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
-| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。入れ替えと削除のときに、launchd の古い登録を外す |
+| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。入れ替えと削除のときに、launchd の古い登録を外す。変換サーバーと候補の窓は、アプリと同じ優先度(`ProcessType`)で動かす |
 
 Windows と共通のファイル:
 
