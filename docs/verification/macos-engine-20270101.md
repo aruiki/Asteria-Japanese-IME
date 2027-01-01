@@ -32,6 +32,10 @@ Windows の数字は 1 か月前の版なので、Mac の方が良いという�
 
 dylib のないフォルダを渡すと、CPU だけの計算に切り替わって動く(Low、idioms 25 問で 22 問)。
 
+## 終了時に落ちる件
+
+モデルを載せたままプロセスが終わると、ggml の Metal の片付けが `GGML_ASSERT([rsets->data count] == 0)` で `abort` していた(`converter_main` の異常終了の記録で確認)。変換サーバーはモデルを終了まで持つので、終わるたびに起きる。`mozc/tools/mac/llama_metal_exit.patch` で、終了時に機器を片付けないようにした。直した後は終了コード 0 で、異常終了の記録は増えない。
+
 ## テスト
 
 - 変更の前: macOS では `cargo test -p asteria-lm` のリンクが失敗していた(Accelerate と Metal をつないでいない)。

@@ -33,6 +33,8 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
     f.write("\n".join(line[1:] for line in lines[start:] if line.startswith("+")) + "\n")
 PY
 patch -d "$work" -p1 --forward < "$build/llama_oom.patch"
+# 終了時に落ちる件の直し(Mac だけ)。
+patch -d "$work" -p1 --forward < "$root/mozc/tools/mac/llama_metal_exit.patch"
 
 # dylib は互いを同じフォルダから探す(@loader_path)。Metal のシェーダーは dylib の中に入れる。
 cmake -S "$work" -B "$build" \
