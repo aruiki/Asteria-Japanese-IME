@@ -16,8 +16,11 @@
   [記録](verification/keys-do-not-wait-20270101.md))。変換サーバーが、使った回数などをファイルに書き終わるまで、アプリに返事をしなかったため。裏で書くようにした。書き込みを 8 秒止めると、
   前は確定の返事が 8 秒遅れ、今は遅れない。PR 484 の後に取り込む別の変更。
 - **小文字で打った英単語が全部大文字になるのを直した**([488 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/488)、[記録](verification/english-word-case-20270101.md))。「このMENUは」→「このmenuは」。
-  ふつうの英単語 243 文で、GPU ありは 102 → 212、GPU なしは 106 → 217。悪くなった文はない。
+  ふつうの英単語 243 文で、GPU ありは 102 → 214、GPU なしは 106 → 219。悪くなった文はない。
 - **AI のファイルを読み込めないとき、ホームにファイルの名前と直し方を出すようにした**([489 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/489)、[記録](verification/home-ai-status-20270101.md))。読み終えるまでは「準備しています」と出す。
+- **変換を待つ間に続けて押したキーが、消えたり順番が変わったりするのを直した**([490 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/490)、[ADR 0067](adr/0067-ai-first-candidate-publication.md)、
+  [記録](verification/keys-while-waiting-20270101.md))。1.5 秒待っても AI の答えが出ないと、次に押したキーが消えていた。今は 3 秒待って、AI なしの変換で確定し、キーをアプリに渡す。
+  Space を 2 回 → Enter を 2 回のとき、1 番目の候補で確定していたのも直した。
 - **ほかの案は、[486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)〜[491 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/491)に登録した**(GPU のない PC の精度、
   書き終えた文の校正、英単語の大文字、ホームの説明、速く打ったときの Enter、MultiType の弱い所)。
 - **次は、GPU のない PC の精度を上げる**(利用者の方針、12/31)。打ち間違いのある文が 70.8% で、公開ベンチの TEKITO は 75.7%。「明日の三時」が「朝の3時」になる、も直す。
@@ -54,7 +57,6 @@
 - **小文字で打ったふつうの英単語が、全部大文字になることがある**(v5.18.2 からある。「konomenuha」が「このMENUは」、「bag」が「BAG」、「nice」が「NICE」)。`mixed.rs` の
   `EnglishWords::get` が、`english.dat` でいちばん多い表記をそのまま使うため(「File」だけは「file」に戻している)。直したら、変換の前後比較が要る。
 - モデルを消してしまった PC で、ホームの「AI が動いていません」に、読み込めないファイルの名前が出ない(「( を読み込めません)」)。始めて 30 秒は「いつでも使えます」とも出る。v5.20.0 からある。変換は AI なしで続く。
-- **コマンドの窓で、間を空けずに打つと、最後の Enter が届かないことがある**(200 回に 1 回ほど。v5.20.0 でも起きる。[記録](verification/release-v5210-20261231.md))。原因はまだ調べていない。
 - 待つ間に押したキーの途中の直し(下の「まだ直していないこと」)。
 - 公開と main のビルドが、辞書の元のファイルを配る GitHub の混雑(503)で、始めてすぐ失敗することがあった(12/25〜26 に 4 回)。間を空けてやり直すようにした
   ([PR 433](https://github.com/aruiki/Asteria-Japanese-IME/pull/433)、`mozc/tools/retry_open.py`)。それでも落ちたら、実行をやり直せば通る。
