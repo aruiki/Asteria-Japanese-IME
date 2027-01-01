@@ -20,13 +20,13 @@
 </p>
 
 <p align="center">
-  <a href="https://stemstudio.dev/asteria">公式サイト</a>
+  <a href="https://asteria.stemstudio.dev/">公式サイト</a>
   &nbsp;·&nbsp;
   <a href="docs/USER_GUIDE.md">使い方</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/aruiki/Asteria-Japanese-IME/issues/new/choose">不具合・誤変換の報告</a>
   &nbsp;·&nbsp;
-  <a href="https://stemstudio.dev/asteria/support?from=readme">応援する</a>
+  <a href="https://asteria.stemstudio.dev/support?from=readme">応援する</a>
 </p>
 
 <br>
@@ -216,7 +216,7 @@ AI も辞書も PC の中にあります。変換にインターネットは使�
 
 ## 応援する
 
-Asteria は 1 人で作っています。よければ、[開発を応援するページ](https://stemstudio.dev/asteria/support?from=readme) をご覧ください。応援してもしなくても、使える機能は同じです。
+Asteria は 1 人で作っています。よければ、[開発を応援するページ](https://asteria.stemstudio.dev/support?from=readme) をご覧ください。応援してもしなくても、使える機能は同じです。
 
 <br>
 
