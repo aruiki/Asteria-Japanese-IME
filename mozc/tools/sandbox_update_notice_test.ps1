@@ -1,17 +1,20 @@
 ﻿<#
 .SYNOPSIS
-  新しい版のお知らせ(docs/adr/0105)を、Windows Sandbox の中で最初から最後まで試す。7 分ほど。窓が開くので、使っている人には先に知らせる。
+  新しい版のお知らせ(docs/adr/0105・0134)を、Windows Sandbox の中で最初から最後まで試す。7 分ほど。窓が開くので、使っている人には先に知らせる。
 
   1. -Old(公開中の版)を入れ、その上から -New を入れる。前の版の「SYSTEM で入れるタスク」と置き場が消え、確かめるタスクだけが
      利用者の権限で残ることを見る。
   2. 署名を壊した情報・前の形の情報・情報がないとき・同じ版・新しい版で、「確かめる」の答えを見る。
-  3. タスクを起こし、通知が版ごとに 1 回だけ出ること、設定で止まること、くじに外れた PC には出ないことを見る。
-  4. 通知と設定画面の「ダウンロード」を押し、ブラウザーが GitHub の Asteria-Setup.exe を受け取ることを見る(回線を使う。本物を受け取るが、開かない)。
+  3. タスクを起こし、知らせる窓が版ごとに 1 回だけ出ること、タスクが終わっても残ること、1 分で閉じること、設定で止まること、全画面のアプリが
+     前にあるときと、くじに外れた PC では出ないことを見る。
+  4. 窓の「ダウンロード」を押し、ブラウザーが GitHub の Asteria-Setup.exe を受け取ることを見る(回線を使う。本物を受け取るが、開かない)。
+     「今後は知らせない」でお知らせが止まること、設定画面を開いたときに変更点と一緒に知らせることを見る。
   5. 消して、タスクとフォルダーが残らないことを見る。
 
   お知らせの情報は、GitHub の代わりに Sandbox の中の http://localhost:8080 に置く。-Updater は、そこを見に行く試しの更新役:
   cargo rustc --release -p asteria-updater --bin asteria_updater --features test-source -- -C target-feature=+crt-static
   (ASTERIA_UPDATE_TEST_KEY に -Key の公開鍵)。-New を入れた後に差し替える。違うのは、見に行く先と鍵だけ。
+  -Tool を付けると、mozc_tool.exe も差し替える(インストーラーを組み立てずに、窓と設定画面を見るとき)。
 
   powershell -File mozc/tools/sandbox_update_notice_test.ps1 -Old D:\t\old.msi -New D:\t\new.msi -NewVersion 5.16.6660.100 `
     -Updater D:\t\asteria_updater_test.exe -Key D:\t\test.pem -Out D:\t\out
@@ -22,6 +25,7 @@ param(
   [Parameter(Mandatory = $true)][string]$New,
   [Parameter(Mandatory = $true)][string]$NewVersion,
   [Parameter(Mandatory = $true)][string]$Updater,
+  [string]$Tool,
   [Parameter(Mandatory = $true)][string]$Key,
   [Parameter(Mandatory = $true)][string]$Out,
   # 「ダウンロード」で開く、公開中の版。
@@ -39,7 +43,7 @@ Get-ChildItem $outFull -File | Remove-Item
 $work = "$outFull.work"
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$work\files", "$work\script" | Out-Null
-foreach ($pair in @(@($Old, 'old.msi'), @($New, 'new.msi'), @($Updater, 'updater.exe'))) {
+foreach ($pair in @(@($Old, 'old.msi'), @($New, 'new.msi'), @($Updater, 'updater.exe'), @($Tool, 'tool.exe'))) {
   if (-not $pair[0]) { continue }
   $src = (Resolve-Path $pair[0]).Path
   try { New-Item -ItemType HardLink -Path "$work\files\$($pair[1])" -Target $src | Out-Null } catch { Copy-Item $src "$work\files\$($pair[1])" }
@@ -52,13 +56,14 @@ sys.path.insert(0, r'$PSScriptRoot')
 import sign_update
 out, key = pathlib.Path(r'$work\files'), pathlib.Path(r'$((Resolve-Path $Key).Path)')
 def put(name, body): (out / name).write_bytes(sign_update.signed(body, key))
-new = sign_update.body('$Published', '5.99.1.100')
+new = sign_update.body('$Published', '5.99.1.100', changes=['決まり文句の打ち間違いを直します', '同じ読みの言葉を、文の前後から選び分けます', 'お知らせに、変わったところを書きます'])
 put('good.txt', new)
 put('few.txt', sign_update.body('$Published', '5.99.2.100', 1))
 put('same.txt', sign_update.body('$Published', '$NewVersion'))
 put('form1.txt', new.replace(b'asteria-update 2', b'asteria-update 1'))
 (out / 'bad.txt').write_bytes(sign_update.signed(new, key).replace(b'5.99.1.100', b'5.99.9.100', 1))
 "@
+$OutputEncoding = [Text.UTF8Encoding]::new($false)  # 変更点の日本語が ? にならないように
 $code | python -X utf8 -
 if ($LASTEXITCODE -ne 0) { throw 'お知らせの情報を作れない' }
 
@@ -90,11 +95,12 @@ Add-Type -Namespace Win -Name Api -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, int[] rect);
 [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
 "@
 [void][Win.Api]::SetProcessDPIAware()
-[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
 
 function Shot([string]$name) {
   $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -114,21 +120,41 @@ function Tasks([string]$when) {
     try {
       $x = [xml]$service.GetFolder('\Asteria').GetTask($t).Xml
       $who = $x.Task.Principals.Principal
-      "$t(動かす人 $($who.GroupId)$($who.UserId)、権限 $($who.RunLevel)、引数 $($x.Task.Actions.Exec.Arguments))"
+      "$t(動かす人 $($who.GroupId)$($who.UserId)、権限 $($who.RunLevel)、引数 $($x.Task.Actions.Exec.Arguments)、起こし方 $(@($x.Task.Triggers.ChildNodes | ForEach-Object { "$($_.LocalName) $($_.Delay)$($_.Repetition.Interval)" }) -join '+'))"
     } catch { }
   }
   Say "${when}: タスク [$($found -join '、')]、update フォルダー $(Test-Path "$dir\update")"
 }
 function Check { (Start-Process $exe -ArgumentList '--check', '--now' -Wait -PassThru).ExitCode }
-function Toasts { @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Aruiki.Asteria.Support')) }
+# 知らせる窓。なければ 0。
+function Notice {
+  $w = [Win.Api]::FindWindow([NullString]::Value, 'Asteria の新しい版')
+  if ($w -ne [IntPtr]::Zero -and [Win.Api]::IsWindowVisible($w)) { $w } else { [IntPtr]::Zero }
+}
+function Shown { if ((Notice) -ne [IntPtr]::Zero) { '出ている' } else { '出ていない' } }
+# 窓が出るまで待つ(20 秒まで)。初めての起動は遅い。
+function Appear {
+  $t = Get-Date
+  while ((Notice) -eq [IntPtr]::Zero -and ((Get-Date) - $t).TotalSeconds -lt 20) { Start-Sleep -Milliseconds 200 }
+  "$(Shown)($([Math]::Round(((Get-Date) - $t).TotalSeconds, 1)) 秒待った)"
+}
+# 窓が閉じるまでの秒数。
+function WaitClosed([int]$limit) {
+  $t = Get-Date
+  while ((Notice) -ne [IntPtr]::Zero -and ((Get-Date) - $t).TotalSeconds -lt $limit) { Start-Sleep -Milliseconds 300 }
+  [int]((Get-Date) - $t).TotalSeconds
+}
+# 前に確かめたことと、知らせたことを忘れさせる。
+function Forget { Remove-Item $state -ErrorAction SilentlyContinue }
 function RunTask {
   schtasks /run /tn \Asteria\UpdateCheck | Out-Null
   $service = New-Object -ComObject Schedule.Service; $service.Connect()
   $task = $service.GetFolder('\Asteria').GetTask('UpdateCheck')
   for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Milliseconds 500; if ($task.State -ne 4) { break } }
+  Start-Sleep 3
   $task.LastTaskResult
 }
-# 通知と設定画面のボタンは、部品を名前で探す方法では見つからない(Sandbox の中で試した)。いつも同じ所に出るので、場所で押す。
+# 窓と設定画面のボタンは、部品を名前で探す方法では見つからない(Sandbox の中で試した)。いつも同じ所に出るので、場所で押す。
 # 数は拡大率 100% での点。負の数は、画面の右下から。
 $scale = [Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX / 96
 function ClickAt([int]$x, [int]$y) {
@@ -142,6 +168,12 @@ function ClickWindow([int]$x, [int]$y) {
   $r = New-Object 'int[]' 4
   [void][Win.Api]::GetWindowRect([Win.Api]::GetForegroundWindow(), $r)
   ClickAt ([int]($r[0] / $scale) + $x) ([int]($r[1] / $scale) + $y)
+}
+# 知らせる窓の、右下から数えた場所を押す。
+function ClickNotice([int]$x, [int]$y) {
+  $r = New-Object 'int[]' 4
+  [void][Win.Api]::GetWindowRect((Notice), $r)
+  ClickAt ([int]($r[2] / $scale) + $x) ([int]($r[3] / $scale) + $y)
 }
 function WaitDownload([int]$count, [string]$from) {
   for ($i = 0; $i -lt 45; $i++) {
@@ -168,46 +200,79 @@ if (Test-Path C:\files\old.msi) { Install old; Tasks '前の版' }
 Install new
 Tasks '上から入れた後'
 Copy-Item C:\files\updater.exe $exe -Force
+if (Test-Path C:\files\tool.exe) {
+  Get-Process mozc_tool -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+  Copy-Item C:\files\tool.exe "$dir\mozc_tool.exe" -Force
+  Start-Process $exe -ArgumentList '--register' -Wait
+  Tasks '差し替えた後'
+}
 
 Say "情報がないとき: $(Check)(1 のはず)"
 foreach ($case in @(@('bad', '署名を壊した情報', 1), @('form1', '前の形の情報', 1), @('same', '同じ版', 0), @('good', '新しい版', 10))) {
   Copy-Item "C:\files\$($case[0]).txt" C:\www\notice.txt -Force
   Say "$($case[1]): $(Check)($($case[2]) のはず)"
 }
-Say "「確かめる」だけでは通知は出ない: $((Toasts).Count) 件(0 のはず)"
+Say "「確かめる」だけでは窓は出ない: $(Shown)"
 
 "[General]`r`nenabled=false" | Set-Content "$profileDir\update.ini" -Encoding ascii
-Remove-Item $state -ErrorAction SilentlyContinue
-Say "設定で切ったときのタスク: $(RunTask)(12 のはず)、通知 $((Toasts).Count) 件(0 のはず)"
+Forget
+Say "設定で切ったときのタスク: $(RunTask)(12 のはず)、窓は $(Shown)(出ないはず)"
 Remove-Item "$profileDir\update.ini"
 
-$result = RunTask
-$count = (Toasts).Count
-Toasts | ForEach-Object { $_.Content.GetXml() } | Out-File "$o\toast.xml" -Encoding utf8
-Say "新しい版があるときのタスク: $result(10 のはず)、通知 $count 件(1 のはず)"
-Start-Sleep 2; Shot 'toast'
-ClickAt -283 -93  # 「ダウンロード」
-WaitDownload 1 '通知'
+# 全画面のアプリの代わりに、画面の全体を覆う窓を前に出す。
+function FullScreen {
+  Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.FormBorderStyle = 'None'; `$f.WindowState = 'Maximized'; `$f.TopMost = `$true; `$f.BackColor = 'Black'; `$f.Add_Shown({ `$f.Activate() }); [void]`$f.ShowDialog()"
+}
+$game = FullScreen
+Start-Sleep 6
+Say "全画面のアプリが前にあるときのタスク: $(RunTask)(11 のはず)、窓は $(Shown)(出ないはず)"
+Shot 'full-screen'
+Stop-Process -Id $game.Id -Force; Start-Sleep 2
 
+$result = RunTask
+Say "新しい版があるときのタスク: $result(10 のはず)、窓は $(Appear)(出るはず)"
+Start-Sleep 1; Shot 'notice'
+Start-Sleep 10
+Say "タスクが終わって 10 秒後、窓は $(Shown)(残っているはず)"
 Say "20 時間たたないうちのタスク: $(RunTask)(0 のはず)"
-[Windows.UI.Notifications.ToastNotificationManager]::History.Clear('Aruiki.Asteria.Support')
+ClickNotice -366 -115  # 「ダウンロード」
+WaitDownload 1 '窓'
+Say "押した後、窓は $(Shown)(閉じるはず)"
+
 (Get-Content $state) -replace '^last_check=.*', 'last_check=1' | Set-Content $state -Encoding ascii
-Say "同じ版をもう一度見つけたタスク: $(RunTask)(10 のはず)、通知 $((Toasts).Count) 件(0 のはず)"
+Say "同じ版をもう一度見つけたタスク: $(RunTask)(10 のはず)、窓は $(Shown)(出ないはず)"
 Copy-Item C:\files\few.txt C:\www\notice.txt -Force
 "last_check=1`nlot=5.99.2.100 50" | Set-Content $state -Encoding ascii
-Say "くじに外れた PC のタスク: $(RunTask)(10 のはず)、通知 $((Toasts).Count) 件(0 のはず)"
+Say "くじに外れた PC のタスク: $(RunTask)(10 のはず)、窓は $(Shown)(出ないはず)"
 
-# 設定画面の「更新を確認」。
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+Copy-Item C:\files\good.txt C:\www\notice.txt -Force
+Forget
+Say "何も押さないとき: $(RunTask)、窓は $(Appear)、$(WaitClosed 90) 秒で閉じた(60 秒ほどのはず)"
+Forget
+$seen = "$(RunTask)、窓は $(Appear)"
+$game = FullScreen
+Say "窓が出ている間に全画面のアプリが前に来たとき: $seen、$(WaitClosed 40) 秒で閉じた(アプリの起動を含めて数秒のはず)"
+Shot 'full-screen-after'
+Stop-Process -Id $game.Id -Force; Start-Sleep 2
+Forget
+Say "もう一度: $(RunTask)、窓は $(Appear)"
+ClickNotice -258 -51  # 「今後は知らせない」
+Start-Sleep 2
+Say "「今後は知らせない」の後、窓は $(Shown)、設定 [$((Get-Content "$profileDir\update.ini" -ErrorAction SilentlyContinue) -join ' ')]、タスク $(RunTask)(12 のはず)"
+
+# 設定画面。お知らせを切ってあれば出さず、入れてあれば、開いたときに知らせる。
 if (Test-Path C:\webview2) {
   Copy-Item C:\webview2 C:\webview2-local -Recurse
   $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = 'C:\webview2-local'
 }
-Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force  # 前にあると、設定画面が隠れる
-Start-Process "$dir\mozc_tool.exe" -ArgumentList '--mode=config_dialog'
-Start-Sleep 12
-ClickWindow 117 238; Start-Sleep 1  # 「一般」のページ
-ClickWindow 802 675; Start-Sleep 5  # 「更新を確認」(専用 GPU のある PC での場所。ないと「メモリ」の欄が出ず、106 上になる)
-Shot 'settings'
+foreach ($case in 'off', 'on') {
+  if ($case -eq 'on') { Remove-Item "$profileDir\update.ini" -ErrorAction SilentlyContinue }
+  Start-Process "$dir\mozc_tool.exe" -ArgumentList '--mode=config_dialog'
+  Start-Sleep 15
+  Shot "settings-$case"
+  if ($case -eq 'off') { Get-Process mozc_tool -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+}
 [Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 300
 [Windows.Forms.SendKeys]::SendWait('{ENTER}')  # 「ダウンロード」(はじめは「キャンセル」が選ばれている)
 WaitDownload 2 '設定'

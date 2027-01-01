@@ -2,7 +2,7 @@
 
 use crate::info::Build;
 
-/// 新しい版があるかを確かめに行く間隔。タスクは 1 時間ごとに起きるが、これより短い間は通信しない。
+/// 新しい版があるかを確かめに行く間隔。1 日に何度サインインしても、これより短い間は通信しない。
 pub const CHECK_INTERVAL_SECONDS: u64 = 20 * 60 * 60;
 
 /// 利用者ごとの記録(`update-state.txt`)。前の版が書いた、知らない行は読み飛ばす。
@@ -10,7 +10,7 @@ pub const CHECK_INTERVAL_SECONDS: u64 = 20 * 60 * 60;
 pub struct CheckState {
     /// 最後に確かめに行った時刻(1970 年からの秒)。
     pub last_check: u64,
-    /// 通知を出した版。同じ版では 2 回出さない。
+    /// 起動した後の窓を出した版。同じ版では 2 回出さない。
     pub told: Option<Build>,
     /// 少しずつ知らせる版で、この PC が引いた数(0〜99)。版ごとに 1 回だけ引く。どこにも送らない。
     pub lot: Option<(Build, u8)>,
@@ -49,13 +49,13 @@ impl CheckState {
     }
 
     /// 今の割合(`percent`)で、この PC に `build` を知らせるか。割合が増えたときに外れないよう、引いた数を覚えておく。
-    pub fn should_tell(&mut self, build: Build, percent: u8, draw: impl FnOnce() -> u8) -> bool {
+    pub fn in_turn(&mut self, build: Build, percent: u8, draw: impl FnOnce() -> u8) -> bool {
         let drawn = match self.lot {
             Some((b, drawn)) if b == build => drawn,
             _ => draw() % 100,
         };
         self.lot = Some((build, drawn));
-        drawn < percent && self.told != Some(build)
+        drawn < percent
     }
 
     /// 確かめに行く時か。時計が戻されていたら確かめる。
@@ -93,24 +93,15 @@ mod tests {
     }
 
     #[test]
-    fn tells_about_each_version_once() {
-        let mut state = CheckState::default();
-        assert!(state.should_tell(NEW, 100, || 0));
-        state.told = Some(NEW);
-        assert!(!state.should_tell(NEW, 100, || 0));
-        assert!(state.should_tell(NEXT, 100, || 0));
-    }
-
-    #[test]
     fn a_few_computers_hear_about_a_new_version_first() {
         let mut state = CheckState::default();
-        assert!(!state.should_tell(NEW, 10, || 42));
+        assert!(!state.in_turn(NEW, 10, || 42));
         // 同じ版では引き直さない。割合が上がれば知らせ、下がらない限り外れない。
-        assert!(!state.should_tell(NEW, 42, || 0));
-        assert!(state.should_tell(NEW, 43, || 99));
-        assert!(state.should_tell(NEW, 100, || 99));
+        assert!(!state.in_turn(NEW, 42, || 0));
+        assert!(state.in_turn(NEW, 43, || 99));
+        assert!(state.in_turn(NEW, 100, || 99));
         // 次の版では引き直す。
-        assert!(state.should_tell(NEXT, 10, || 109));
+        assert!(state.in_turn(NEXT, 10, || 109));
         assert_eq!(state.lot, Some((NEXT, 9)));
         // 壊れた記録は、引いていないのと同じ。
         assert_eq!(CheckState::parse("lot=5.13.6620.100 100").lot, None);

@@ -1,6 +1,6 @@
 # 0105. 新しい版は知らせるだけにし、受け取りはブラウザー、入れるのは利用者がする
 
-- 状態: 採用
+- 状態: 採用(2 の知らせ方と 3 のタスクの起こし方は [0134](0134-update-window-with-changes.md) で置き換え)
 - 日付: 2026-12-25
 - 関係: [0098](0098-auto-update.md)(自動で入れる。2・3 と、4 のうち「SYSTEM が入れる」ところをここで置き換える)、
   [#425](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)、`docs/SPEC.md` の REQ-12-4・16.3
