@@ -47,8 +47,11 @@ function Set-Protection {
 }
 Set-Protection
 Wait-Defender
-Update-MpSignature
-# 定義の更新の後、Defender が自分で起動し直すことがある。
+# 動き出した Defender が自分で更新している間は、更新を頼むと失敗する(0x80070652)。定義が新しいかは、後で check_scanner が見る。
+foreach ($i in 1..6) {
+  try { Update-MpSignature; break } catch { Write-Host "定義の更新を待つ: $($_.Exception.Message)"; Start-Sleep 15 }
+}
+# 更新の後、Defender が自分で起動し直すことがある。
 Start-Sleep 20
 Wait-Defender
 Set-Protection
@@ -124,8 +127,11 @@ def scan(scanner, files, work: pathlib.Path, check) -> None:
     for top in files:
         inner = extract(top, work / "ext" / top.stem) if top.suffix.lower() == ".msi" else []
         for path in [top, *inner]:
-            with path.open("rb") as f:
-                sha = hashlib.file_digest(f, "sha256").hexdigest()
+            try:
+                with path.open("rb") as f:
+                    sha = hashlib.file_digest(f, "sha256").hexdigest()
+            except OSError as e:  # 常時の保護が検出したファイルは、開く前に止められる
+                sha = f"読めない({e.strerror})"
             code, out = scan_file(scanner, path)
             clean = is_clean(code, out)
             check(clean, (top.name if path == top else f"{top.name} の {path.name}") + f"  {sha}"
