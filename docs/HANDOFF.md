@@ -23,8 +23,9 @@
   Space を 2 回 → Enter を 2 回のとき、1 番目の候補で確定していたのも直した。
 - **ほかの案は、[486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)〜[491 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/491)に登録した**(GPU のない PC の精度、
   書き終えた文の校正、英単語の大文字、ホームの説明、速く打ったときの Enter、MultiType の弱い所)。
-- **次は、GPU のない PC の精度を上げる**(利用者の方針、12/31)。打ち間違いのある文が 70.8% で、公開ベンチの TEKITO は 75.7%。「明日の三時」が「朝の3時」になる、も直す。
-  `1ji` が「1次」、`2ji` が「2次」になるのもここで直す(v5.21.0 から。GPU でも起きる)。
+- **味見ベンチ V2 の外れを見て、書き方を直した**(利用者の最優先。[記録](verification/ajimee-v2-20270101.md)、[ADR 0125](adr/0125-numbers-in-digits.md))。GPU ありは 85.0% → 86.8%、GPU なしは 85.5% → 85.8%。
+  助数詞の付く数を算用数字に、凄い → すごい、わかる → 分かる、「公開して公開した」→「公開して後悔した」など。利用者の希望は 90%。今の 2 つの AI の選び方を変えるだけでは 88.9% が上限なので、次は AI の学習で上げる。
+- **GPU のない PC の打ち間違い・時刻・数字を直した**([486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)、[記録](verification/cpu-accuracy-20270101.md))。「明日の3時」が「朝の3時」、`1ji` が「1次」になるのも直した(後の方は GPU でも起きていた)。
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
 - **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
   始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
