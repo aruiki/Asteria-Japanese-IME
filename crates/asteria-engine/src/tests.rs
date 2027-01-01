@@ -1463,6 +1463,62 @@ fn choose_words_without_gpu(
     (result.choices[0].clone(), asked)
 }
 
+/// かな入力(JIS 配列)で、Shift が遅れて「ょ」が「よ」になった(#497)。
+#[test]
+fn late_shift_in_kana_input_is_fixed() {
+    let typed = ("g94fwyg", "きようはてんき");
+    let (top, _) = choose_without_gpu(
+        typed.0,
+        typed.1,
+        &[
+            ("きようはてんき", "起用は天気", -40.0),
+            ("きょうはてんき", "今日は天気", -20.0),
+        ],
+        &no_cancel(),
+    );
+    assert_eq!(top.surface(), "今日は天気");
+    assert_eq!(top.reading, "キョウハテンキ");
+    assert_eq!(top.source, Source::Corrected);
+
+    // 直した文がはっきり上回らなければ、打ったまま。
+    let (top, _) = choose_without_gpu(
+        typed.0,
+        typed.1,
+        &[
+            ("きようはてんき", "起用は天気", -21.0),
+            ("きょうはてんき", "今日は天気", -20.0),
+        ],
+        &no_cancel(),
+    );
+    assert_eq!(top.surface(), "起用は天気");
+}
+
+/// かな入力で、文の終わりの「。」が「る」になった。付けた「。」と重なっても、「。」1 つの文として比べる。
+#[test]
+fn late_shift_on_the_closing_mark_is_fixed() {
+    let mut b = DictBuilder::new();
+    for (r, s, cost) in [
+        ("テンキ", "天気", 1000),
+        ("。", "。", 100),
+        ("ル", "る", 4000),
+    ] {
+        b.add(r, s, 1, 1, cost, 0).unwrap();
+    }
+    b.set_connection(2, 2, vec![0; 4]).unwrap();
+    let dict = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+    let (keys, reading) = ("wyg..", "テンキル。");
+    let fixer = crate::TypoFixer::default();
+    let kana = crate::kana_keys::KanaTyped::of(keys, reading).unwrap();
+    let cancel = no_cancel();
+    let plan = fixer.prepare_kana(&dict, keys, &kana, reading, &cancel);
+    let mut scorer = TableScorer(&[("天気。", 9.0), ("天気。。", -9.0)]);
+    let got = fixer
+        .decide(&dict, plan.unwrap(), &mut scorer, "天気る。", "", &cancel)
+        .unwrap();
+    assert_eq!(got.surface, "天気。。");
+    assert_eq!(got.reading, "テンキ。。");
+}
+
 /// GPU のない PC では、直した読みを変換し直し、点数がはっきり上回るときだけ直す。
 #[test]
 fn typo_is_checked_by_converting_again_without_gpu() {
