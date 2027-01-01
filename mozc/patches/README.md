@@ -44,3 +44,30 @@ Mozc や llama.cpp を上げるときは、この表で「何を守る変更か�
 | --- | --- | --- |
 | `data/kotori/*` | 同梱するモデル(zenz-v2.5-small・medium、TinySwallow-1.5B。ファイルはビルドの前に置く)、NOTICE、使用許諾、インストーラの画像 | 0016、0017、0024、0043 |
 | `win32/installer/*` | モデル・llama.cpp の DLL・ショートカットを MSI に入れる | 0016、0017、0018 |
+
+## mac/0004-asteria-macos(Mac 版だけ。docs/adr/0128、作業カード 111)
+
+0001〜0003 の後に当てる。Windows のビルドは `mozc/patches/*.patch` だけを当てるので、ここの変更は Windows 版に入らない。
+作り直しは `mozc/tools/mac/make_patch.sh`。0001〜0003 を変えて当たらなくなったら、CI の「Mac patches」が落ちる。
+
+0002 と同じファイルを変えると当たらなくなりやすいので、できるだけ Mac だけのファイルに書き、共通のファイルでは、もとの行を書き換えずに足す。
+
+Mac だけのファイル:
+
+| ファイル | 目的 |
+| --- | --- |
+| `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。パスワード欄では学習しない |
+| `renderer/mac/CandidateView.mm` | 「思考中...」の行を選べないようにする |
+| `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
+| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物 |
+
+Windows と共通のファイル:
+
+| ファイル | 目的 |
+| --- | --- |
+| `rewriter/llama_runtime.cc`、`rewriter/asteria_engine_client.*`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp とエンジンの dylib を実行時に読む。関数を引く行を変えずに済むよう、Mac で `HMODULE` と `GetProcAddress` を用意する |
+| `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方と、dylib の名前(`asteria_engine_client.h`) |
+| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる |
+| `base/const.h`、`base/system_util.cc`、`config.bzl` | 名前・ID・保存先 |
+| `build_defs.bzl`、`bazel/qt.bzl` | Mac のアプリを作るマクロで、`MozcConverter` などの名前を `AsteriaConverter` に替える(`server`・`renderer`・`gui/tool` の BUILD を変えないため) |
+| `win32/tip/BUILD.bazel` | `asteria_refresh` を Mac の入力部からも使えるようにする |
