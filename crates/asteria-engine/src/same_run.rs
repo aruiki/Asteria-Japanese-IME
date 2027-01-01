@@ -6,6 +6,7 @@
 //!
 //! - 同じ読みの名詞が、助詞だけをはさんで 3 つ以上続くのに、同じ語が 2 回以上ある。→ どれも違う語にする。5 つ以上なら、
 //!   離れた所の 1 組だけは同じでもよい(貴社の記者が汽車で貴社に帰社した)。
+//! - 同じ動詞を「〜して〜した」と重ねている(公開して公開した)。→ 違う語にする(公開して後悔した)。人の文では、53 万文に 1 つだけだった。
 //! - 「する」の付かない名詞に「する」が付いている(記者した)。→ 「する」の付く名詞にする(帰社した)。
 //!
 //! どの語を当てるかは AI に任せる。形に合う文だけを並べ、その中で AI がいちばん高く見る文を選ぶ。
@@ -55,7 +56,7 @@ struct Noun {
 pub struct Fix {
     /// 形に合う文(よく使う語の順)。
     pub texts: Vec<String>,
-    /// 同じ読みの名詞が 3 つ以上続くか。そうでなければ「する」だけの直し。
+    /// 同じ読みの名詞の並びか。そうでなければ「する」だけの直し。
     pub run: bool,
 }
 
@@ -165,7 +166,7 @@ pub fn find(dict: &Dictionary, reading: &str, surface: &str, left: &str) -> Opti
         .collect();
 
     if repeated {
-        if let Some(run) = longest_run(&places, surface) {
+        if let Some(run) = longest_run(&places, surface).or_else(|| done_twice(&places, surface)) {
             let texts = all_different(dict, surface, &places[run]);
             if !texts.is_empty() {
                 return Some(Fix { texts, run: true });
@@ -222,6 +223,23 @@ fn longest_run(places: &[Place], surface: &str) -> Option<std::ops::Range<usize>
     let stressed = kinds.len() == 1 && (run.start..run.end - 1).all(|i| between(i) == "の");
     let allowed = usize::from(run.len() >= PAIR_FROM && texts.windows(2).all(|w| w[0] != w[1]));
     (kinds.len() + allowed < texts.len() && !stressed).then_some(run)
+}
+
+/// 同じ動詞を「〜して〜した」と重ねた所。「回転して回転して」のように続ける言い方は見ない。
+fn done_twice(places: &[Place], surface: &str) -> Option<std::ops::Range<usize>> {
+    let same = |a: &Place, b: &Place| surface[a.at.clone()] == surface[b.at.clone()];
+    (1..places.len())
+        .find(|&i| {
+            let (first, second) = (&places[i - 1], &places[i]);
+            let between = &surface[first.at.end..second.at.start];
+            second.suru
+                && same(first, second)
+                && first.reading == second.reading
+                && matches!(between, "して" | "して、")
+                && !surface[second.at.end..].starts_with("して")
+                && !(i >= 2 && same(&places[i - 2], first))
+        })
+        .map(|i| i - 1..i + 1)
 }
 
 /// `words` の次に `next` を置いてよいか。`pair` なら、離れた所の 1 組だけは同じ語でもよい。
