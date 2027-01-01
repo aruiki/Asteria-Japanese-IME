@@ -51,6 +51,13 @@ const MAX_ACRONYM: usize = 5;
 const CHANNEL: f64 = -1.0;
 /// 一覧にない英語は、同じくらいなら一覧の語(GitHub)を選ぶ。
 const UNLISTED_CHANNEL: f64 = CHANNEL - 1.0;
+/// 看板や題名の書き方(「MENU」「NICE」)が多いだけで、ふつうの英単語。カタカナ英語辞書に小文字の表記がない語を置く。
+const ORDINARY: &str = " alone arms arrows begin blast blaze bomb bombs books boys breeze brew bunny citizen coins \
+    colors comp death deli demo dive door dreams eve gas gates generations glow grow guilty gun guys \
+    hearts heroes keen lips lovers loud mice mom now off omen pan pants pen popup rise shine ships sold stag \
+    stores sum ten toy tribe twice who works wow zoo ";
+/// カタカナ英語辞書に小文字の表記があっても、日本語の文では略語や名前として書く語。
+const ABBREVIATIONS: &str = " asp bios cf dram fax fj it line lzh midi nat ns pf qwerty sjis tnn ";
 /// 読みの中で英単語を表す文字(私用領域)。`n` 番目の英単語は、ここから `n` つ後ろの文字。
 pub(crate) const MARK: char = '\u{E000}';
 
@@ -257,6 +264,34 @@ fn phrases(
     }
 }
 
+/// 一番多い表記 `usual` が、文の頭(「File」)や看板・題名(「MENU」「JAPAN」)の書き方なら、文の中での表記。
+/// `spelling` はカタカナ英語辞書の表記、`forms` はよく出る順の表記。
+fn plain<'a>(
+    key: &'a str,
+    spelling: Option<&'a str>,
+    usual: &str,
+    mut forms: std::str::Split<'_, char>,
+) -> Option<&'a str> {
+    let listed = |words: &str| words.split(' ').any(|word| word == key);
+    if usual.get(1..) == key.get(1..) {
+        return spelling.filter(|spelling| *spelling == key);
+    }
+    if usual.bytes().any(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    if listed(ORDINARY) {
+        return Some(key);
+    }
+    match spelling {
+        Some(spelling) if spelling == key => (!listed(ABBREVIATIONS)).then_some(key),
+        // 「Japan」のように、頭だけが大文字の語。
+        Some(spelling) if spelling.get(1..) == key.get(1..) => {
+            forms.any(|form| form == spelling).then_some(spelling)
+        }
+        _ => None,
+    }
+}
+
 impl EnglishWords {
     /// カタカナ英語辞書(KotoriEnglish.tsv)の語を足す。
     pub fn add_lexicon(&mut self, lexicon: &EnglishLexicon) {
@@ -290,9 +325,7 @@ impl EnglishWords {
         };
         let form = match (name, forms.clone().next().filter(|form| !form.is_empty())) {
             (Some(name), _) => name,
-            // ふつうの英単語は、文の頭などの「File」が多くても、打ったとおり「file」。
-            (None, Some(usual)) if spelling == Some(key) && usual.get(1..) == key.get(1..) => key,
-            (None, Some(usual)) => usual,
+            (None, Some(usual)) => plain(key, spelling, usual, forms).unwrap_or(usual),
             (None, None) => spelling.unwrap_or(key),
         };
         Some((form, cost))
@@ -724,10 +757,11 @@ mod tests {
              tokyo\t11583\tTOKYO\tTokyo\ttokyo\nimage\t1816\timage\tImage\njapan\t19345\tJAPAN\tJapan\tjapan\n\
              push\t914\tpush\tPUSH\ngithub\t2050\tGitHub\tGithub\tgithub\npython\t4997\tPython\tpython\nno\t9\tno\n\
              pc\t75448\tPC\tpc\nok\t59548\tOK\tok\nhp\t30744\tHP\thp\nweb\t99999\tWeb\tweb\tWEB\n\
+             menu\t1240\tMENU\tmenu\tMenu\nit\t34689\tIT\tit\tIt\nbooks\t900\tBOOKS\tBooks\tbooks\nikea\t900\tIKEA\n\
              #en grams 1\nxyz\t5\n",
         );
         words.add_lexicon(&EnglishLexicon::parse_tsv(
-            "ジャパン\tJapan\nメール\tmail\nクライアント\tclient\n",
+            "ジャパン\tJapan\nメール\tmail\nクライアント\tclient\nメニュー\tmenu\nイット\tit\nイケア\tIkea\n",
         ));
         words
     }
@@ -755,7 +789,13 @@ mod tests {
         assert_eq!(form("mail").as_deref(), Some("mail"));
         assert_eq!(form("pdf").as_deref(), Some("PDF"));
         assert_eq!(form("tokyo").as_deref(), Some("TOKYO"));
-        assert_eq!(form("japan").as_deref(), Some("JAPAN"));
+        // 看板や題名の「JAPAN」「MENU」「BOOKS」が多くても、文の中での表記にする。
+        assert_eq!(form("japan").as_deref(), Some("Japan"));
+        assert_eq!(form("menu").as_deref(), Some("menu"));
+        assert_eq!(form("books").as_deref(), Some("books"));
+        // 略語と、ほかの表記がない名前は大文字のまま。
+        assert_eq!(form("it").as_deref(), Some("IT"));
+        assert_eq!(form("ikea").as_deref(), Some("IKEA"));
         assert_eq!(form("xyz"), None);
         // よく出る語ほど安い。
         assert!(words.get("test").unwrap().1 < words.get("client").unwrap().1);
