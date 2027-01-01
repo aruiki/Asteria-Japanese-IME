@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mac 版に同梱する選び直しのエンジン(asteria_engine.dylib)を作る(docs/adr/0093、0128)。
+# Mac 版に同梱する選び直しのエンジン(asteria_engine.dylib)と、エンジンが使う Rust のライブラリの使用許諾
+# (LICENSE-rust-crates.txt)を作る(docs/adr/0093、0128)。
 #
 # 使い方: build_engine.sh [出力ディレクトリ]   (既定は target/mac/runtime。build_llama.sh と同じ所)
 set -euo pipefail
@@ -25,4 +26,6 @@ if strings - "$lib" | grep -qF "$HOME/"; then
   echo "$lib にホームのパスが残っている" >&2
   exit 1
 fi
+cargo fetch --locked --target aarch64-apple-darwin
+python3 mozc/tools/mac/make_rust_licenses.py --engine "$lib" "$out/LICENSE-rust-crates.txt"
 echo "エンジンを $lib に作った" >&2
