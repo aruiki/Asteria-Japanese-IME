@@ -22989,6 +22989,77 @@ index fbff8075b..87584d261 100644
  
  # Convert without history
  
+diff --git a/src/data/test/session/scenario/delete_history.txt b/src/data/test/session/scenario/delete_history.txt
+index b17e3223e..eac4020f1 100644
+--- a/src/data/test/session/scenario/delete_history.txt
++++ b/src/data/test/session/scenario/delete_history.txt
+@@ -65,18 +65,18 @@ SEND_KEY	SPACE
+ EXPECT_PREEDIT	今日は晴れの感じです
+ SEND_KEY	ENTER
+ 
+-# Now both 今日は晴れ and 今日は晴れの感じです are shown.
++# Now 今日は晴れの感じです is shown.
+ SEND_KEYS	kyou
+ EXPECT_PREEDIT	きょう
+ 
+ # Shown in suggestions.
++# Asteria: 打っている間の候補には、文の途中までの断片(今日は晴れ)を出さない。
++# 断片は、TAB で広げた一覧に出る(#485)。
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日
+-EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
++EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れの感じです
+ 
+-# Select the one ending with ！.
+-SEND_KEY	TAB
+-SEND_KEY	TAB
++# Select 今日は晴れの感じです.
+ SEND_KEY	TAB
+ EXPECT_PREEDIT	今日は晴れの感じです
+ 
+@@ -133,16 +133,20 @@ SEND_KEY	SPACE
+ EXPECT_PREEDIT	今日は晴れの感じです
+ SEND_KEY	ENTER
+ 
+-# Now both 今日は晴れ and 今日は晴れの感じです are shown.
++# Now 今日は晴れの感じです is shown.
+ SEND_KEYS	kyou
+ EXPECT_PREEDIT	きょう
+ 
+ # Shown in suggestions.
++# Asteria: 打っている間の候補には、文の途中までの断片(今日は晴れ)を出さない。
++# 断片は、TAB で広げた一覧に出る(#485)。
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日
+-EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
++EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れの感じです
+ 
+-# Select 今日は晴れ.
++# Select 今日は晴れ.  It is in the expanded list.
++SEND_KEY	TAB
++SEND_KEY	TAB
+ SEND_KEY	TAB
+ SEND_KEY	TAB
+ EXPECT_PREEDIT	今日は晴れ
+@@ -202,15 +206,16 @@ SEND_KEY	SPACE
+ EXPECT_PREEDIT	今日は晴れの感じです
+ SEND_KEY	ENTER
+ 
+-# Now three candidates are suggested by きょう.
++# Now two candidates are suggested by きょう.
+ SEND_KEYS	kyou
+ EXPECT_PREEDIT	きょう
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日
+-EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
++EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	今日は晴れ
+ EXPECT_IN_ALL_CANDIDATE_WORDS	今日は晴れの感じです
+ 
+ # Select 今日.
+ SEND_KEY	TAB
++SEND_KEY	TAB
+ EXPECT_PREEDIT	今日
+ 
+ # Delete 今日は from the input history.
 diff --git a/src/data/test/session/scenario/input_mode.txt b/src/data/test/session/scenario/input_mode.txt
 index 463423feb..d6b6d37f2 100644
 --- a/src/data/test/session/scenario/input_mode.txt
@@ -40991,41 +41062,10 @@ index 200ef7201..e10ef0823 100644
    } else if (absl::GetFlag(FLAGS_mode) == "dictionary_tool") {
      return RunDictionaryTool(argc, argv);
 diff --git a/src/prediction/predictor.cc b/src/prediction/predictor.cc
-index 42b249a52..ad35372ab 100644
+index 42b249a52..f5fe37f17 100644
 --- a/src/prediction/predictor.cc
 +++ b/src/prediction/predictor.cc
-@@ -39,6 +39,7 @@
- #include "absl/algorithm/container.h"
- #include "absl/container/flat_hash_map.h"
- #include "absl/log/check.h"
-+#include "absl/strings/match.h"
- #include "absl/strings/string_view.h"
- #include "absl/types/span.h"
- #include "base/util.h"
-@@ -185,12 +186,32 @@ bool Predictor::Sync() { return user_history_predictor_->Sync(); }
- 
- bool Predictor::Reload() { return user_history_predictor_->Reload(); }
- 
-+// static
-+void Predictor::DropCutSentences(std::vector<Result>* results) {
-+  std::vector<bool> cut(results->size());
-+  for (size_t i = 0; i < results->size(); ++i) {
-+    const Result& part = (*results)[i];
-+    cut[i] = std::any_of(
-+        results->begin(), results->end(), [&part](const Result& whole) {
-+          return whole.value.size() > part.value.size() &&
-+                 absl::StartsWith(whole.value, part.value) &&
-+                 absl::StartsWith(whole.key, part.key);
-+        });
-+  }
-+  size_t i = 0;
-+  results->erase(std::remove_if(results->begin(), results->end(),
-+                                [&](const Result&) { return cut[i++]; }),
-+                 results->end());
-+}
-+
- std::vector<Result> Predictor::PredictForDesktop(
-     const ConversionRequest& request) const {
+@@ -190,7 +190,9 @@ std::vector<Result> Predictor::PredictForDesktop(
    DCHECK(!IsMixedConversionEnabled(request));
  
    int prediction_size = kPredictionSizeForDesktop;
@@ -41036,57 +41076,34 @@ index 42b249a52..ad35372ab 100644
      prediction_size =
          std::clamp<int>(request.config().suggestions_size(), 1, 9);
    }
-@@ -198,7 +219,11 @@ std::vector<Result> Predictor::PredictForDesktop(
+@@ -198,7 +200,11 @@ std::vector<Result> Predictor::PredictForDesktop(
    std::vector<Result> user_history_results, dictionary_results;
  
    ConversionRequest::Options options = request.options();
 -  options.max_user_history_prediction_candidates_size = prediction_size;
-+  // Asteria: 前に入力した文は、途中までの断片(「青い猫は」「青い猫は3」)と一緒に届く。断片が件数を埋めて、文の全部が
-+  // 出ないことがあったので、多めに受け取り、断片を除いてから件数にそろえる(#485)。
++  // Asteria: 前に入力した文の断片(「青い猫は」「青い猫は3」)が件数を埋めて、文の全部が出ないことがあった。断片は
++  // UserHistoryPredictor が除くので、多めに頼み、残ったものを件数にそろえる(#485)。
 +  constexpr int kHistoryToTrim = 5;
 +  options.max_user_history_prediction_candidates_size =
 +      suggestion ? prediction_size * kHistoryToTrim : prediction_size;
    options.max_user_history_prediction_candidates_size_for_zero_query =
        prediction_size;
    ConversionRequest request_for_prediction =
-@@ -209,6 +234,10 @@ std::vector<Result> Predictor::PredictForDesktop(
+@@ -209,6 +215,9 @@ std::vector<Result> Predictor::PredictForDesktop(
  
    user_history_results =
        user_history_predictor_->Predict(request_for_prediction);
-+  if (suggestion) DropCutSentences(&user_history_results);
 +  if (user_history_results.size() > prediction_size) {
 +    user_history_results.resize(prediction_size);
 +  }
  
    // Do not call dictionary_predictor if the size of candidates get
    // >= suggestions_size.
-diff --git a/src/prediction/predictor.h b/src/prediction/predictor.h
-index d30fa24a8..ab2a6bc26 100644
---- a/src/prediction/predictor.h
-+++ b/src/prediction/predictor.h
-@@ -109,6 +109,9 @@ class Predictor : public PredictorInterface {
-       std::vector<Result> user_history_results,
-       std::vector<Result> dictionary_results) const;
- 
-+  // Asteria: 前に入力した文のうち、ほかの文の途中までの断片を除く(#485)。
-+  static void DropCutSentences(std::vector<Result>* results);
-+
-   // The results with WEAK_USER_HISTORY_PREDICTION are demoted so that they
-   // are not ranked at the top.
-   static void DemoteWeakUserHistory(const ConversionRequest& request,
 diff --git a/src/prediction/predictor_test.cc b/src/prediction/predictor_test.cc
-index 543548630..bd3158ae9 100644
+index 543548630..e2b6e687e 100644
 --- a/src/prediction/predictor_test.cc
 +++ b/src/prediction/predictor_test.cc
-@@ -161,6 +161,7 @@ class PredictorTestPeer : public testing::TestPeer<Predictor> {
-       : testing::TestPeer<Predictor>(predictor) {}
-   PEER_METHOD(MixCandidates);
-   PEER_STATIC_METHOD(DemoteWeakUserHistory);
-+  PEER_STATIC_METHOD(DropCutSentences);
- };
- 
- class MixedDecodingPredictorTest : public ::testing::Test {
-@@ -324,7 +325,8 @@ TEST_F(PredictorTest, CallPredictorsForSuggestion) {
+@@ -324,7 +324,8 @@ TEST_F(PredictorTest, CallPredictorsForSuggestion) {
        *modules_,
        // -1 as UserHistoryPredictor returns 1 result.
        std::make_unique<CheckCandSizeDictionaryPredictor>(suggestions_size - 1),
@@ -41096,41 +41113,22 @@ index 543548630..bd3158ae9 100644
                                                            suggestions_size));
    const ConversionRequest convreq =
        CreateConversionRequest(ConversionRequest::SUGGESTION);
-@@ -546,6 +548,29 @@ TEST_F(MixedDecodingPredictorTest, MixCandidates) {
-   }
- }
- 
-+// Asteria: 前に入力した文の断片は、文の全部があれば除く。読みの違う語は残す(#485)。
-+TEST_F(PredictorTest, CutSentencesFromHistoryAreDropped) {
-+  std::vector<Result> results;
-+  for (const auto& [key, value] :
-+       std::vector<std::pair<std::string, std::string>>{
-+           {"あおねこ", "青猫"},
-+           {"あおいねこは", "青い猫は"},
-+           {"あおいねこはさん", "青い猫は3"},
-+           {"あおいねこはさんじにねる", "青い猫は3時に寝る"},
-+           {"せい", "青"},
-+           {"あおいそら", "青い空"}}) {
-+    Result result;
-+    result.key = key;
-+    result.value = value;
-+    results.push_back(std::move(result));
-+  }
-+  PredictorTestPeer::DropCutSentences(&results);
-+  std::vector<std::string> values;
-+  for (const Result& result : results) values.push_back(result.value);
-+  EXPECT_EQ(values, (std::vector<std::string>{"青猫", "青い猫は3時に寝る", "青",
-+                                              "青い空"}));
-+}
-+
- TEST_F(MixedDecodingPredictorTest, DemoteWeakUserHistoryTest) {
-   const ConversionRequest convreq =
-       CreateConversionRequest(ConversionRequest::SUGGESTION);
 diff --git a/src/prediction/user_history_predictor.cc b/src/prediction/user_history_predictor.cc
-index be9b93cd2..a4134c941 100644
+index be9b93cd2..d065eecc1 100644
 --- a/src/prediction/user_history_predictor.cc
 +++ b/src/prediction/user_history_predictor.cc
-@@ -1737,9 +1737,21 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
+@@ -1339,7 +1339,10 @@ bool UserHistoryPredictor::LookupEntry(
+ 
+     // The new entry was input within 10 seconds.
+     // TODO(taku): This is a simple heuristics.
++    // Asteria: 同じ言葉を続けて確定しても、2 つつないだ候補(平面図平面図)は作らない(#485)。
+     if (next_entry != nullptr && !next_entry->key().empty() &&
++        (next_entry->key() != last_entry->key() ||
++         next_entry->value() != last_entry->value()) &&
+         abs(static_cast<int32_t>(next_entry->last_access_time() -
+                                  last_entry->last_access_time())) <= 10 &&
+         !StartsWithPunctuation(next_entry->value()) &&
+@@ -1737,9 +1740,21 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
    // Current LRU-based candidates = ["東京は"]
    //   target="東京" -> Replace "東京は" and "東京"
  
@@ -41155,11 +41153,53 @@ index be9b93cd2..a4134c941 100644
    };
  
    auto is_redandant = [&](absl::string_view target,
+@@ -1802,6 +1817,33 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
+     inserted_char_coverage += value_len;
+   }
+ 
++  // Asteria: 1 回の確定で入力した文の全部があれば、その途中までの断片(「青い猫は」「青い猫は3」)を除く(#485)。
++  // 別々に確定した言葉をつないだ候補(「平面図」を 2 回で「平面図平面図」)は文とみなさない。断片と同じ形でも、それだけで
++  // 確定した文や、文より後に使った言葉は残す。
++  if (whole_sentences) {
++    std::vector<const Entry*> kept;
++    kept.reserve(entries.size());
++    for (const Entry* part : entries) {
++      const ConstEntrySnapshot part_stored = storage_.Lookup(*part);
++      const bool is_sentence =
++          part_stored && part_stored->inner_segment_boundary_size() > 1;
++      const bool is_cut =
++          !is_sentence && absl::c_any_of(entries, [&](const Entry* whole) {
++            if (whole->value().size() <= part->value().size() ||
++                !whole->value().starts_with(part->value()) ||
++                !whole->key().starts_with(part->key())) {
++              return false;
++            }
++            const ConstEntrySnapshot stored = storage_.Lookup(*whole);
++            return stored && stored->inner_segment_boundary_size() > 1 &&
++                   (!part_stored || part_stored->last_access_time() <=
++                                        stored->last_access_time());
++          });
++      if (!is_cut) kept.push_back(part);
++    }
++    entries = std::move(kept);
++  }
++
+   std::vector<Result> results;
+   results.reserve(entries.size());
+ 
 diff --git a/src/prediction/user_history_predictor_test.cc b/src/prediction/user_history_predictor_test.cc
-index 7b22afefd..fb1da73db 100644
+index 7b22afefd..6eee6fa0c 100644
 --- a/src/prediction/user_history_predictor_test.cc
 +++ b/src/prediction/user_history_predictor_test.cc
-@@ -5153,6 +5153,10 @@ TEST_F(UserHistoryPredictorTest, RemoveRedundantCandidates) {
+@@ -102,6 +102,7 @@ using ::mozc::config::Config;
+ using ::mozc::dictionary::MockDictionary;
+ using ::mozc::dictionary::UserDictionaryInterface;
+ using ::testing::_;
++using ::testing::Contains;
+ using ::testing::ElementsAre;
+ using ::testing::Invoke;
+ using ::testing::Return;
+@@ -5153,6 +5154,71 @@ TEST_F(UserHistoryPredictorTest, RemoveRedundantCandidates) {
             {"東京", "東京駅", "大阪駅", "大阪"});
    run_test({"東京は", "東京", "大阪", "大阪駅"}, {"東京", "大阪", "大阪駅"});
    run_test({"東京", "東京は", "大阪駅", "大阪"}, {"東京", "大阪駅", "大阪"});
@@ -41167,6 +41207,67 @@ index 7b22afefd..fb1da73db 100644
 +  run_test({"お世話になっております", "お世話になっ", "お世話"},
 +           {"お世話になっております", "お世話になっ", "お世話"});
 +  run_test({"行きます", "行き"}, {"行きます", "行き"});
++}
++
++// Asteria: 1 回の確定で入力した文があれば、その断片は出さない。別々に確定した言葉は、つながっても断片とみなさない(#485)。
++TEST_F(UserHistoryPredictorTest, CutSentencesAreNotSuggested) {
++  using Words = std::vector<std::pair<std::string, std::string>>;
++  ScopedClockMock clock(absl::FromUnixSeconds(1));
++  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
++
++  // `words` の文節を、1 回の確定で入力する。
++  auto commit = [&](const Words& words) {
++    clock->Advance(absl::Seconds(2));
++    SegmentsProxy segments_proxy;
++    const ConversionRequest convreq =
++        SetUpInputForConversion(words[0].first, &composer_, &segments_proxy);
++    segments_proxy.AddCandidate(0, words[0].second);
++    for (size_t i = 1; i < words.size(); ++i) {
++      segments_proxy.AddSegment(words[i].first);
++      segments_proxy.AddCandidate(i, words[i].second);
++    }
++    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
++  };
++  auto suggest = [&](absl::string_view key) {
++    SegmentsProxy segments_proxy;
++    SetUpInputForSuggestion(key, &composer_, &segments_proxy);
++    ConversionRequest::Options options = {
++        .request_type = ConversionRequest::SUGGESTION,
++        .max_user_history_prediction_candidates_size = 15,
++    };
++    std::vector<std::string> values;
++    for (const Result& result :
++         predictor->Predict(CreateConversionRequestWithOptions(
++             composer_, std::move(options), segments_proxy))) {
++      values.push_back(result.value);
++    }
++    return values;
++  };
++
++  const Words kSentence = {
++      {"きょうは", "今日は"}, {"はれの", "晴れの"}, {"かんじです", "感じです"}};
++  commit(kSentence);
++  commit(kSentence);
++  EXPECT_THAT(suggest("きょう"), ElementsAre("今日は晴れの感じです"));
++
++  // 断片と同じ形でも、後から使った言葉は残る。
++  commit({{"きょうは", "今日は"}});
++  commit({{"きょうは", "今日は"}});
++  EXPECT_THAT(suggest("きょう"), Contains("今日は"));
++  EXPECT_THAT(suggest("きょう"), Contains("今日は晴れの感じです"));
++
++  // 同じ言葉を続けて確定しても、言葉そのものが残る。
++  commit({{"へいめんず", "平面図"}});
++  commit({{"へいめんず", "平面図"}});
++  EXPECT_THAT(suggest("へいめ"), ElementsAre("平面図"));
++
++  // 1 回で確定した文は、それで始まる長い文があっても残る。
++  const Words kShort = {{"かいぎに", "会議に"}, {"でます", "出ます"}};
++  const Words kLong = {
++      {"かいぎに", "会議に"}, {"でます", "出ます"}, {"ので", "ので"}};
++  for (const Words& words : {kShort, kShort, kLong, kLong}) commit(words);
++  EXPECT_THAT(suggest("かいぎ"), Contains("会議に出ます"));
++  EXPECT_THAT(suggest("かいぎ"), Contains("会議に出ますので"));
  }
  
  TEST_F(UserHistoryPredictorTest, NumberCounterSuffixPrecedingHistory) {
