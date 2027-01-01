@@ -40,6 +40,13 @@ class BuildTest(unittest.TestCase):
         rows, cost = build([], mozc, [], (), words)
         self.assertEqual(rows, [f"せいけん\t{WORD_ID}\t{WORD_ID}\t{cost}\t精検"])
 
+    def test_counters_take_the_pos_and_cost_of_counters(self):
+        mozc = [f"とうきょう\t{POS_ID}\t{POS_ID}\t5000\t東京", "にわ\t2046\t2011\t5200\t二話",
+                "にわ\t2046\t2011\t7000\t二把", "さんわ\t2046\t2011\t5400\t三話"]
+        words = read_additions(["にわ\t二羽\t数え方", "にわ\t二話\t数え方"])
+        rows, _ = build([], mozc, [], (), words)
+        self.assertEqual(rows, ["にわ\t2046\t2011\t5400\t二羽"])
+
     def test_word_list_is_well_formed(self):
         lines = WORD_ADDITIONS.read_text(encoding="utf-8").splitlines()
         pairs = [tuple(x.split("\t")[:2]) for x in lines if x and not x.startswith("#")]

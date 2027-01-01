@@ -1654,6 +1654,18 @@ fn choose_words_without_gpu(
     rows: &'static [(&'static str, &'static str, f32)],
     cancel: &CancelToken,
 ) -> (Choice, Vec<String>) {
+    let (choices, asked) = choices_without_gpu(words, keys, reading, rows, cancel);
+    (choices[0].clone(), asked)
+}
+
+/// 同じく、候補の全部。
+fn choices_without_gpu(
+    words: &str,
+    keys: &str,
+    reading: &str,
+    rows: &'static [(&'static str, &'static str, f32)],
+    cancel: &CancelToken,
+) -> (Vec<Choice>, Vec<String>) {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut e = Engine::new(dict(), None, ScoreWeights::default(), DEFAULT_K);
     if !words.is_empty() {
@@ -1674,7 +1686,7 @@ fn choose_words_without_gpu(
     let result = e.choose(&request, cancel);
     assert_eq!(result.ai, AiOutcome::Ranked);
     let asked = asked.lock().unwrap().clone();
-    (result.choices[0].clone(), asked)
+    (result.choices, asked)
 }
 
 /// かな入力(JIS 配列)で、Shift が遅れて「ょ」が「よ」になった(#497)。
@@ -1694,8 +1706,9 @@ fn late_shift_in_kana_input_is_fixed() {
     assert_eq!(top.reading, "キョウハテンキ");
     assert_eq!(top.source, Source::Corrected);
 
-    // 直した文がはっきり上回らなければ、打ったまま。
-    let (top, _) = choose_without_gpu(
+    // 直した文がはっきり上回らなければ、打ったまま。直した文は最後に足す(並べる所は lm_rewriter.cc が決める)。
+    let (choices, _) = choices_without_gpu(
+        "",
         typed.0,
         typed.1,
         &[
@@ -1704,7 +1717,11 @@ fn late_shift_in_kana_input_is_fixed() {
         ],
         &no_cancel(),
     );
-    assert_eq!(top.surface(), "起用は天気");
+    assert_eq!(choices[0].surface(), "起用は天気");
+    let last = choices.last().unwrap();
+    assert_eq!(last.surface(), "今日は天気");
+    assert_eq!(last.reading, "キョウハテンキ");
+    assert_eq!(last.source, Source::Corrected);
 }
 
 /// かな入力で、文の終わりの「。」が「る」になった。付けた「。」と重なっても、「。」1 つの文として比べる。

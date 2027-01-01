@@ -90,6 +90,8 @@ const SURE_RATING: f64 = 8.0;
 fn convert_usual_rating() -> f64 {
     knobs::number("ASTERIA_ENGINE_USUAL_RATING", 1.0)
 }
+/// Shift の遅れとして別の候補に並べるのに要る良さ(自然対数)。打ったとおりの読みより、もっともらしいもの。
+const LATE_SHIFT_RATING: f64 = 0.0;
 /// よくある打ち間違いとみなす起こりやすさ(自然対数)。「ん」の打ち方の癖と、かな入力の Shift の遅れ([`shift_slips`])。
 fn usual_channel() -> f64 {
     knobs::number("ASTERIA_ENGINE_USUAL_CHANNEL", -3.0)
@@ -525,6 +527,24 @@ impl TypoFixer {
             cancel,
         )?;
         Some(self.fixed(dict, plan, best.hypothesis, best.surface))
+    }
+
+    /// かな入力で Shift を押すのが 1 か所だけ遅れたと読める文(「びよういん」の「病院」)と、その読み。打ったとおりの文を 1 番目に
+    /// 残すときに、別の候補として並べる(#497)。打ったとおりより、辞書だけで見てもっともらしいものだけ。
+    pub fn late_shift(
+        &self,
+        dict: &Dictionary,
+        plan: &TypoPlan,
+        typed_surface: &str,
+    ) -> Option<(String, String)> {
+        let guess = (plan.best(false, Some(Kind::Typo)).into_iter())
+            .find(|g| g.hypothesis.channel > usual_channel() && g.rating > LATE_SHIFT_RATING)?;
+        let base = Base::new(dict, &plan.typed_reading, typed_surface);
+        let made = expand(dict, base.as_ref(), std::iter::once(guess), 1);
+        Some((
+            guess.hypothesis.reading.clone(),
+            made.into_iter().next()?.surface,
+        ))
     }
 
     /// 仮説 `hypothesis` で直した文 `surface`。英単語を混ぜた文の読みは、打ったまま(画面の読みと同じ)にする。

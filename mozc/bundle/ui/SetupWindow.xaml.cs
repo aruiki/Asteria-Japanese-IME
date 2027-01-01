@@ -65,7 +65,7 @@ namespace Asteria.Setup
             if (_m.Page != SetupPage.Progress) _tips.Stop();
         }
 
-        // 残り時間は、進行中の画面になってからの経過時間と % から見積もる(1 秒ごとに書き直す)。
+        // 残り時間は、受け取り始めてからの経過時間と受け取った割合から見積もる(1 秒ごとに書き直す)。
         private DateTime? _progressStart;
         private readonly System.Windows.Threading.DispatcherTimer _clock =
             new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -73,10 +73,12 @@ namespace Asteria.Setup
 
         private void UpdateRemaining()
         {
-            if (_m.Page != SetupPage.Progress)
+            if (_m.Page != SetupPage.Progress || _m.DownloadPercent < 0 || _m.DownloadPercent >= 100)
             {
                 _clock.Stop();
                 _progressStart = null;
+                // 入れている間は、Windows がファイルを確かめ終えるまで、進み具合が動かないことがある(#509)。
+                RemainingText.Text = _m.Page == SetupPage.Progress && _m.DownloadPercent >= 100 ? "数分かかることがあります" : "";
                 return;
             }
             if (_progressStart == null)
@@ -87,7 +89,7 @@ namespace Asteria.Setup
                 _clock.Start();
             }
             TimeSpan elapsed = PreviewElapsed ?? (DateTime.UtcNow - _progressStart.Value);
-            RemainingText.Text = ProgressText.Remaining(elapsed, _m.Percent);
+            RemainingText.Text = ProgressText.Remaining(elapsed, _m.DownloadPercent);
         }
 
         private void OnClock(object sender, EventArgs e) => UpdateRemaining();
