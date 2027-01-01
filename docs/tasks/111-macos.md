@@ -1,0 +1,26 @@
+# 111: Mac(Apple シリコン)で使える版を作る
+
+- 仕様: SPEC 10.2、REQ-4-3、REQ-10-8
+- 前提: なし
+
+## 目的
+
+AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入力ができるようにする。作りと理由は [ADR 0127](../adr/0127-macos.md)。
+
+## 段階
+
+1. Rust のエンジンを Metal で動かす([記録](../verification/macos-engine-20270101.md))
+2. Mozc の変換サーバーを Mac でビルドする(`mozc/patches/mac/`)
+3. 入力部と pkg
+
+## 今回しないこと
+
+校正、MultiType、間違いの点線、HTML の設定画面、更新の知らせ、Intel の Mac、署名と公証、公開。
+
+## 完了条件
+
+- [x] エンジンの精度と速さを Metal で測り、Windows の記録と比べる
+- [ ] Mozc の単体テスト(Windows 専用のものを除く)が Mac で通る
+- [ ] `eval_all.sh`・`session_eval.py` の結果を記録する
+- [ ] pkg の導入・入力・削除を確かめる
+- [ ] テキストエディット・Safari・Chrome・Terminal・VS Code・Slack で、文字の消失・二重入力・順番の入れ替わりがない

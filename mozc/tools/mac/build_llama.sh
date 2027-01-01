@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Mac 版に同梱する llama.cpp の dylib(Metal と CPU)を、固定したコミット(third_party/llama.cpp、b11259)から作る
+# (docs/adr/0127)。Windows 版と同じく、変換サーバーと asteria_engine が実行時に同じものを読む。
+# 大きなバッファを確保できないときに落ちない直し(mozc/patches/0002 の src/bazel/llama_oom.patch)も、Windows 版と同じに当てる。
+#
+# 使い方: build_llama.sh [出力ディレクトリ]   (既定は target/mac/runtime)
+# 出力: libllama.dylib libggml.dylib libggml-base.dylib libggml-cpu.dylib libggml-metal.dylib
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+out="${1:-$root/target/mac/runtime}"
+src="$root/third_party/llama.cpp"
+work="$root/target/mac/llama-src"
+build="$root/target/mac/llama-build"
+libs=(libllama libggml libggml-base libggml-cpu libggml-metal)
+
+[ "$(uname -s)-$(uname -m)" = "Darwin-arm64" ] || { echo "Apple シリコンの Mac で実行する" >&2; exit 1; }
+[ -f "$src/CMakeLists.txt" ] || { echo "$src がない。git submodule update --init を実行する" >&2; exit 1; }
+
+# 作業ツリーを汚さないよう、写しに直しを当てる。
+mkdir -p "$work" "$build" "$out"
+rsync -a --delete --exclude .git "$src/" "$work/"
+python3 - "$root/mozc/patches/0002-kotori-lm-rerank.patch" "$build/llama_oom.patch" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read()
+head = "diff --git a/src/bazel/llama_oom.patch b/src/bazel/llama_oom.patch\n"
+assert text.count(head) == 1, "0002 に llama_oom.patch がない"
+body = text.split(head, 1)[1].split("\ndiff --git a/src/", 1)[0]
+lines = body.split("\n")
+start = next(i for i, line in enumerate(lines) if line.startswith("@@ ")) + 1
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    f.write("\n".join(line[1:] for line in lines[start:] if line.startswith("+")) + "\n")
+PY
+patch -d "$work" -p1 --forward < "$build/llama_oom.patch"
+
+# dylib は互いを同じフォルダから探す(@loader_path)。Metal のシェーダーは dylib の中に入れる。
+cmake -S "$work" -B "$build" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON \
+  -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+  -DCMAKE_INSTALL_RPATH=@loader_path \
+  -DBUILD_SHARED_LIBS=ON \
+  -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
+  -DGGML_BLAS=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF \
+  -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
+  -DLLAMA_OPENSSL=OFF > "$build/configure.log"
+cmake --build "$build" --target llama -j "$(sysctl -n hw.ncpu)" > "$build/build.log"
+
+for name in "${libs[@]}"; do
+  cp -fL "$build/bin/$name.dylib" "$out/$name.dylib"
+done
+# よその場所の dylib を読む作りになっていないか確かめる。
+for name in "${libs[@]}"; do
+  if otool -L "$out/$name.dylib" | tail -n +2 | grep -vE '^\s+(@rpath/|@loader_path/|/usr/lib/|/System/Library/)'; then
+    echo "$name.dylib が同梱していないものを読む" >&2
+    exit 1
+  fi
+done
+cp -f "$src/LICENSE" "$out/LICENSE-llama.cpp.txt"
+echo "llama.cpp の dylib を $out に作った" >&2

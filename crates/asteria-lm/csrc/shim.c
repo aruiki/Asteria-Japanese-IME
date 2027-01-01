@@ -2,9 +2,9 @@
  * llama.cpp の API を、構造体を値渡ししない単純な関数に包む(docs/adr/0006)。
  * Rust 側で llama.cpp の構造体の配置を写さずに済むようにする。
  *
- * Windows で同梱の llama.dll / ggml*.dll (CUDA / Vulkan / CPU-AVX2) が
- * 存在する場合は動的ロードへ切り替え、無い環境(単体テスト・CI)では
- * 静的リンクの llama.cpp へ自動フォールバックする。
+ * Windows で同梱の llama.dll / ggml*.dll (CUDA / Vulkan / CPU-AVX2)、macOS で同梱の
+ * libllama.dylib / libggml*.dylib (Metal) が存在する場合は動的ロードへ切り替え、
+ * 無い環境(単体テスト・CI)では静的リンクの llama.cpp へ自動フォールバックする。
  */
 #include <math.h>
 #include <stddef.h>
@@ -18,12 +18,25 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
 #endif
 
 #include "llama.h"
 #include "ggml-backend.h"
 
 #define ASTERIA_LLAMA_BUILD "b11259"
+
+/* 実行時に llama.cpp を読み込む OS。読み方だけが違い、引く関数と GPU の選び方は同じ。 */
+#if defined(_WIN32)
+#define ASTERIA_LM_DYNAMIC 1
+typedef HMODULE lm_module;
+#define LM_SYM(mod, name) ((void *) GetProcAddress((mod), (name)))
+#elif defined(__APPLE__)
+#define ASTERIA_LM_DYNAMIC 1
+typedef void * lm_module;
+#define LM_SYM(mod, name) dlsym((mod), (name))
+#endif
 
 /* Asteria: アイドル解放からの復帰(主モデル読込直後にバックグラウンドの判定役読込と並走する場面)や
  * 解放時の競合を防ぐため、ランタイム初期化・モデル/コンテキストの生成と破棄を直列化する。 */
@@ -157,10 +170,6 @@ static HMODULE load_dir_dll(const wchar_t * wdir, const wchar_t * name) {
     return mod;
 }
 
-static int is_cuda_name(const char * name) {
-    return name != NULL && strncmp(name, "CUDA", 4) == 0;
-}
-
 static void try_load_cuda_addon(const char * dir, const wchar_t * wdir) {
     const char * dis_a = getenv("ASTERIA_LM_CUDA");
     const char * dis_k = getenv("KOTORI_LM_CUDA");
@@ -218,6 +227,79 @@ static void try_load_cuda_addon(const char * dir, const wchar_t * wdir) {
         }
     }
     free(wcdir);
+}
+#endif
+
+#ifdef ASTERIA_LM_DYNAMIC
+static int is_cuda_name(const char * name) {
+    return name != NULL && strncmp(name, "CUDA", 4) == 0;
+}
+
+#if defined(__APPLE__)
+/* 同梱の dylib だけを読む(名前だけを渡して DYLD_LIBRARY_PATH などから拾わない)。読んだものは
+ * プロセスの終わりまで持つ(Metal の後片付けの途中で外さない)。 */
+static lm_module load_dir_dylib(const char * dir, const char * name) {
+    size_t len = strlen(dir) + strlen(name) + 2;
+    char * full = (char *) malloc(len);
+    if (!full) return NULL;
+    snprintf(full, len, "%s/%s", dir, name);
+    lm_module mod = dlopen(full, RTLD_NOW | RTLD_LOCAL);
+    free(full);
+    return mod;
+}
+#endif
+
+/* 読み込んだ 3 つのライブラリから使う関数を引く。1 つでも足りなければ 0。 */
+static int resolve_runtime(lm_module llama, lm_module ggml, lm_module base) {
+#define RESOLVE_LLAMA(field, sym, ty) \
+    g_dyn.field = (ty) LM_SYM(llama, #sym); \
+    if (!g_dyn.field) return 0
+#define RESOLVE_MOD(mod, field, sym, ty) \
+    g_dyn.field = (ty) LM_SYM((mod), #sym); \
+    if (!g_dyn.field) return 0
+
+    RESOLVE_LLAMA(p_log_set, llama_log_set, fn_llama_log_set);
+    RESOLVE_LLAMA(p_backend_init, llama_backend_init, fn_llama_backend_init);
+    RESOLVE_LLAMA(p_model_default_params, llama_model_default_params, fn_llama_model_default_params);
+    RESOLVE_LLAMA(p_model_load_from_file, llama_model_load_from_file, fn_llama_model_load_from_file);
+    RESOLVE_LLAMA(p_model_free, llama_model_free, fn_llama_model_free);
+    RESOLVE_LLAMA(p_model_get_vocab, llama_model_get_vocab, fn_llama_model_get_vocab);
+    RESOLVE_LLAMA(p_model_meta_val_str, llama_model_meta_val_str, fn_llama_model_meta_val_str);
+    RESOLVE_LLAMA(p_vocab_n_tokens, llama_vocab_n_tokens, fn_llama_vocab_n_tokens);
+    RESOLVE_LLAMA(p_tokenize, llama_tokenize, fn_llama_tokenize);
+    RESOLVE_LLAMA(p_vocab_get_text, llama_vocab_get_text, fn_llama_vocab_get_text);
+    RESOLVE_LLAMA(p_token_to_piece, llama_token_to_piece, fn_llama_token_to_piece);
+    RESOLVE_LLAMA(p_vocab_bos, llama_vocab_bos, fn_llama_vocab_bos);
+    RESOLVE_LLAMA(p_vocab_eos, llama_vocab_eos, fn_llama_vocab_eos);
+    RESOLVE_LLAMA(p_vocab_get_add_bos, llama_vocab_get_add_bos, fn_llama_vocab_get_add_bos);
+    RESOLVE_LLAMA(p_vocab_is_eog, llama_vocab_is_eog, fn_llama_vocab_is_eog);
+    RESOLVE_LLAMA(p_context_default_params, llama_context_default_params, fn_llama_context_default_params);
+    RESOLVE_LLAMA(p_init_from_model, llama_init_from_model, fn_llama_init_from_model);
+    RESOLVE_LLAMA(p_free, llama_free, fn_llama_free);
+    RESOLVE_LLAMA(p_get_memory, llama_get_memory, fn_llama_get_memory);
+    RESOLVE_LLAMA(p_memory_clear, llama_memory_clear, fn_llama_memory_clear);
+    RESOLVE_LLAMA(p_memory_seq_cp, llama_memory_seq_cp, fn_llama_memory_seq_cp);
+    RESOLVE_LLAMA(p_memory_seq_rm, llama_memory_seq_rm, fn_llama_memory_seq_rm);
+    RESOLVE_LLAMA(p_batch_init, llama_batch_init, fn_llama_batch_init);
+    RESOLVE_LLAMA(p_batch_free, llama_batch_free, fn_llama_batch_free);
+    RESOLVE_LLAMA(p_decode, llama_decode, fn_llama_decode);
+    RESOLVE_LLAMA(p_synchronize, llama_synchronize, fn_llama_synchronize);
+    RESOLVE_LLAMA(p_get_logits_ith, llama_get_logits_ith, fn_llama_get_logits_ith);
+
+    RESOLVE_MOD(ggml, p_load_all, ggml_backend_load_all_from_path, fn_ggml_backend_load_all_from_path);
+    g_dyn.p_load_backend = (fn_ggml_backend_load) LM_SYM(
+        ggml, "ggml_backend_load");
+    RESOLVE_MOD(ggml, p_dev_count, ggml_backend_dev_count, fn_ggml_backend_dev_count);
+    RESOLVE_MOD(ggml, p_dev_get, ggml_backend_dev_get, fn_ggml_backend_dev_get);
+    RESOLVE_MOD(base, p_dev_type, ggml_backend_dev_type, fn_ggml_backend_dev_type);
+    RESOLVE_MOD(base, p_dev_memory, ggml_backend_dev_memory, fn_ggml_backend_dev_memory);
+    g_dyn.p_dev_desc = (fn_ggml_backend_dev_description) LM_SYM(
+        base, "ggml_backend_dev_description");
+    g_dyn.p_dev_name = (fn_ggml_backend_dev_name) LM_SYM(
+        base, "ggml_backend_dev_name");
+#undef RESOLVE_LLAMA
+#undef RESOLVE_MOD
+    return 1;
 }
 
 static void select_best_gpu(int use_gpu, int allow_integrated) {
@@ -316,56 +398,7 @@ static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int
                 HMODULE ggml = load_dir_dll(wdir, L"ggml.dll");
                 HMODULE llama = load_dir_dll(wdir, L"llama.dll");
 
-                if (base && ggml && llama) {
-#define RESOLVE_LLAMA(field, sym, ty) \
-    g_dyn.field = (ty) (void *) GetProcAddress(llama, #sym); \
-    if (!g_dyn.field) goto dyn_fail
-#define RESOLVE_MOD(mod, field, sym, ty) \
-    g_dyn.field = (ty) (void *) GetProcAddress((mod), #sym); \
-    if (!g_dyn.field) goto dyn_fail
-
-                    RESOLVE_LLAMA(p_log_set, llama_log_set, fn_llama_log_set);
-                    RESOLVE_LLAMA(p_backend_init, llama_backend_init, fn_llama_backend_init);
-                    RESOLVE_LLAMA(p_model_default_params, llama_model_default_params, fn_llama_model_default_params);
-                    RESOLVE_LLAMA(p_model_load_from_file, llama_model_load_from_file, fn_llama_model_load_from_file);
-                    RESOLVE_LLAMA(p_model_free, llama_model_free, fn_llama_model_free);
-                    RESOLVE_LLAMA(p_model_get_vocab, llama_model_get_vocab, fn_llama_model_get_vocab);
-                    RESOLVE_LLAMA(p_model_meta_val_str, llama_model_meta_val_str, fn_llama_model_meta_val_str);
-                    RESOLVE_LLAMA(p_vocab_n_tokens, llama_vocab_n_tokens, fn_llama_vocab_n_tokens);
-                    RESOLVE_LLAMA(p_tokenize, llama_tokenize, fn_llama_tokenize);
-                    RESOLVE_LLAMA(p_vocab_get_text, llama_vocab_get_text, fn_llama_vocab_get_text);
-                    RESOLVE_LLAMA(p_token_to_piece, llama_token_to_piece, fn_llama_token_to_piece);
-                    RESOLVE_LLAMA(p_vocab_bos, llama_vocab_bos, fn_llama_vocab_bos);
-                    RESOLVE_LLAMA(p_vocab_eos, llama_vocab_eos, fn_llama_vocab_eos);
-                    RESOLVE_LLAMA(p_vocab_get_add_bos, llama_vocab_get_add_bos, fn_llama_vocab_get_add_bos);
-                    RESOLVE_LLAMA(p_vocab_is_eog, llama_vocab_is_eog, fn_llama_vocab_is_eog);
-                    RESOLVE_LLAMA(p_context_default_params, llama_context_default_params, fn_llama_context_default_params);
-                    RESOLVE_LLAMA(p_init_from_model, llama_init_from_model, fn_llama_init_from_model);
-                    RESOLVE_LLAMA(p_free, llama_free, fn_llama_free);
-                    RESOLVE_LLAMA(p_get_memory, llama_get_memory, fn_llama_get_memory);
-                    RESOLVE_LLAMA(p_memory_clear, llama_memory_clear, fn_llama_memory_clear);
-                    RESOLVE_LLAMA(p_memory_seq_cp, llama_memory_seq_cp, fn_llama_memory_seq_cp);
-                    RESOLVE_LLAMA(p_memory_seq_rm, llama_memory_seq_rm, fn_llama_memory_seq_rm);
-                    RESOLVE_LLAMA(p_batch_init, llama_batch_init, fn_llama_batch_init);
-                    RESOLVE_LLAMA(p_batch_free, llama_batch_free, fn_llama_batch_free);
-                    RESOLVE_LLAMA(p_decode, llama_decode, fn_llama_decode);
-                    RESOLVE_LLAMA(p_synchronize, llama_synchronize, fn_llama_synchronize);
-                    RESOLVE_LLAMA(p_get_logits_ith, llama_get_logits_ith, fn_llama_get_logits_ith);
-
-                    RESOLVE_MOD(ggml, p_load_all, ggml_backend_load_all_from_path, fn_ggml_backend_load_all_from_path);
-                    g_dyn.p_load_backend = (fn_ggml_backend_load) (void *) GetProcAddress(
-                        ggml, "ggml_backend_load");
-                    RESOLVE_MOD(ggml, p_dev_count, ggml_backend_dev_count, fn_ggml_backend_dev_count);
-                    RESOLVE_MOD(ggml, p_dev_get, ggml_backend_dev_get, fn_ggml_backend_dev_get);
-                    RESOLVE_MOD(base, p_dev_type, ggml_backend_dev_type, fn_ggml_backend_dev_type);
-                    RESOLVE_MOD(base, p_dev_memory, ggml_backend_dev_memory, fn_ggml_backend_dev_memory);
-                    g_dyn.p_dev_desc = (fn_ggml_backend_dev_description) (void *) GetProcAddress(
-                        base, "ggml_backend_dev_description");
-                    g_dyn.p_dev_name = (fn_ggml_backend_dev_name) (void *) GetProcAddress(
-                        base, "ggml_backend_dev_name");
-#undef RESOLVE_LLAMA
-#undef RESOLVE_MOD
-
+                if (base && ggml && llama && resolve_runtime(llama, ggml, base)) {
                     g_dyn.p_log_set(asteria_lm_quiet, NULL);
                     g_dyn.p_load_all(dir);
                     try_load_cuda_addon(dir, wdir);
@@ -375,11 +408,29 @@ static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int
                     free(wdir);
                     return 1;
                 }
-dyn_fail:
                 free(wdir);
                 memset(&g_dyn, 0, sizeof(g_dyn));
             }
         }
+    }
+#elif defined(__APPLE__)
+    if (g_dyn.active) {
+        select_best_gpu(use_gpu, allow_integrated);
+        return 1;
+    }
+    if (dir && dir[0] != '\0') {
+        lm_module base = load_dir_dylib(dir, "libggml-base.dylib");
+        lm_module ggml = base ? load_dir_dylib(dir, "libggml.dylib") : NULL;
+        lm_module llama = ggml ? load_dir_dylib(dir, "libllama.dylib") : NULL;
+        if (llama && resolve_runtime(llama, ggml, base)) {
+            /* Metal と CPU は libggml.dylib が直接つないでいるので、p_load_all は呼ばない。 */
+            g_dyn.p_log_set(asteria_lm_quiet, NULL);
+            g_dyn.p_backend_init();
+            g_dyn.active = 1;
+            select_best_gpu(use_gpu, allow_integrated);
+            return 1;
+        }
+        memset(&g_dyn, 0, sizeof(g_dyn));
     }
 #else
     (void) dir;

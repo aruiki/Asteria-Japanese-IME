@@ -42,6 +42,14 @@ fn main() {
             },
         );
     }
+    // macOS の既定では Metal・BLAS・Accelerate が入り、静的ライブラリのほかにフレームワークもつなぐことになる。
+    // GPU は実行時に読む dylib(mozc/tools/mac/build_llama.sh)が受け持つので、ここは CPU だけにする(docs/adr/0127)。
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        config
+            .define("GGML_METAL", "OFF")
+            .define("GGML_BLAS", "OFF")
+            .define("GGML_ACCELERATE", "OFF");
+    }
     let dst = config
         .profile("Release")
         .define("BUILD_SHARED_LIBS", "OFF")
