@@ -13,6 +13,7 @@ import ctypes
 import ctypes.wintypes as w
 import http.server
 import json
+import msvcrt
 import os
 import shutil
 import subprocess
@@ -190,7 +191,7 @@ class App:
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
         self.marker = f"asteria-{name}-{int(time.time() * 1000) % 10**8}"
-        self.proc = self.hwnd = None
+        self.proc = self.hwnd = self.reopened = None
 
     def launch(self):
         raise NotImplementedError
@@ -399,11 +400,13 @@ class Web(App):
         exe = next((p for p in self.paths if Path(p).is_file()), None)
         need(exe, "このブラウザーが入っていない")
         self.state = {"seq": 0, "value": "", "log": []}
+        self.asked = 0
         app = self
         page = PAGE.replace("MARKER", self.marker).replace("FIELD", self.field).encode()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                app.asked += 1
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -422,6 +425,20 @@ class Web(App):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.proc = subprocess.Popen([exe, *self.options(tempfile.mkdtemp()), f"http://127.0.0.1:{self.server.server_port}/"])
+
+    def start(self):
+        try:
+            super().start()
+        except Failed as e:
+            if self.hwnd:
+                raise
+            # 2026-12-31 20:30〜21:30(UTC)に、Edge がページを開かないまま止まることが 3 回あった(まだ打つ前)。原因は分かっていない。
+            # 後で前の版・Asteria なしと並べて数えたときは、どれも 0 回だった。1 回だけ開き直し、そのことを表の下に書く。
+            self.reopened = f"{e}。ページを取りに来た回数 {self.asked}"
+            print(f"    {self.name}: {self.reopened}。開き直す", flush=True)
+            shot(self.out / f"{self.name}-start-0.png")
+            self.close()
+            super().start()
 
     def text(self):
         return self.state["value"]
@@ -981,17 +998,118 @@ def katakana_key(a):
 
 
 def tab_prediction(a):
-    """入力中の候補を Tab で選び、見えていた文字がそのまま入る(#309)"""
+    """Tab を押してから「生成中...」を経てできた一覧の、見えていた文字がそのまま入る(#309、#485)"""
     a.d.type("arigatougo")
     need(wait(a.d.candidates, 5), "入力中の候補の窓が出ない")
     time.sleep(0.5)
-    a.d.press("tab", gap=0.6)
+    a.d.press("tab", gap=0.1)
+    shot(a.out / f"{a.name}-tab-0.png")  # 見え方は画像で見る。作っている間と、できた一覧。
+    need(a.d.candidates(), "作っている間に窓が消えた")
+    time.sleep(4.0)
+    shot(a.out / f"{a.name}-tab-1.png")
+    need(a.d.candidates(), "一覧の窓が出ない")
     seen = a.text()  # ブラウザーでは、確定前の文字も読める
     a.d.press("enter")
     got = a.settled()
     need(got.startswith(("ありがとう", "有難う", "有り難う")) and got.count("ご") <= 1 and len(got) <= 16, f"候補が 1 つだけ入るはず: {got!r}")
     need(not isinstance(a, Web) or got == seen, f"見えていた {seen!r} と違うものが入った: {got!r}")
     return got
+
+
+def tab_at_once(a):
+    """窓が出る前に Tab を押しても、Space で出る文(二歩 ではなく 日本)が一覧の先頭に来て、Enter で入る(#485)"""
+    a.d.type("nihon")
+    a.d.press("tab", gap=0.1)
+    need(wait(a.d.candidates, 5), "一覧の窓が出ない")
+    time.sleep(4.0)
+    shot(a.out / f"{a.name}-tab-at-once.png")  # 見え方は画像で見る。
+    a.d.press("enter", gap=0.5)
+    return "日本"
+
+
+def tab_escape(a):
+    """「生成中...」の間の Esc は、作るのだけをやめ、打った文字を残す(#485)"""
+    a.d.type("asuhaamegahurisoudesu")
+    need(wait(a.d.candidates, 5), "入力中の候補の窓が出ない")
+    a.d.press("tab", gap=0.05)
+    a.d.press("esc", gap=1.0)
+    a.d.press("space", gap=2.0)
+    a.d.press("enter", gap=0.5)
+    a.flush()
+    t = a.settled()
+    # 速い PC では、Esc の前に一覧ができていることもある。そのときも、打った文字に戻るだけ。
+    need("雨が降りそう" in t and t.count("雨") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
+
+
+def window_while_waiting(a):
+    """手を止めると候補の窓が出て、続きを打つと消え(#481)、また止めると出たまま残り、Space で変換できる"""
+    a.d.type("asuhaamega")
+    need(wait(a.d.candidates, 5), "手を止めても候補の窓が出ない")
+    a.d.type("hu")
+    need(wait(lambda: not a.d.candidates(), 2, 0.01), "続きを打っても候補の窓が残っている")
+    a.d.type("risoudesu")
+    need(wait(a.d.candidates, 5), "また手を止めても候補の窓が出ない")
+    for i in range(3):  # 見え方は画像で見る。答えが出る前・途中・出た後。
+        shot(a.out / f"{a.name}-waiting-{i}.png")
+        time.sleep(0.2 if i == 0 else 4.0)
+    need(a.d.candidates(), "答えが出た後に候補の窓がない")
+    a.d.press("space", gap=2.0)
+    a.d.press("enter", gap=0.5)
+    need(wait(lambda: not a.d.candidates(), 5), "確定しても候補の窓が残っている")
+    a.flush()
+    t = a.settled()
+    need("雨が降りそう" in t and t.count("雨") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
+
+
+_server_jobs = {}  # 変換サーバーのプロセス番号 → その CPU を絞る入れ物(Windows のジョブ)
+
+
+@contextlib.contextmanager
+def slow_server(cpus):
+    """遅い PC の代わり。変換サーバーが使える CPU の時間を、CPU cpus 個ぶんまでに絞る。使わせる CPU を 1 つにするだけでは、速い機械
+    (EPYC 9V45 など)は「思考中...」が出る前に答えを出す。その CPU をほかの仕事と取り合わせると、AI の計算がほとんど進まなくなる。"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.OpenProcess.restype = ctypes.c_void_p
+    pid = int(asteria_pids()["mozc_server.exe"])
+    if pid not in _server_jobs:
+        job, process = k.CreateJobObjectW(None, None), k.OpenProcess(0x101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        need(process and k.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(process)),
+             f"CPU を絞れない: {ctypes.get_last_error()}")
+        k.CloseHandle(ctypes.c_void_p(process))
+        _server_jobs[pid] = job
+
+    def limit(rate):  # JobObjectCpuRateControlInformation。1 は有効、4 は上限を超えたら次の区切りまで動かさない。
+        value = (w.DWORD * 2)(5 if rate else 0, rate)
+        need(k.SetInformationJobObject(ctypes.c_void_p(_server_jobs[pid]), 15, value, ctypes.sizeof(value)),
+             f"CPU を絞れない: {ctypes.get_last_error()}")
+    limit(max(1, round(cpus * 10000 / os.cpu_count())))
+    try:
+        yield
+    finally:
+        limit(0)
+
+
+def slow_pc(a):
+    """遅い PC でも、Space の答えを待つ間は「思考中...」が出たまま残り(点滅しない)、答えが出ると消える"""
+    with slow_server(0.4):
+        a.d.type("ashitanokaiginosiryouwogogosanjimadeniokuttekudasai", gap=0.03)
+        a.d.press("space", gap=0)
+        t0 = time.monotonic()
+        need(wait(a.d.candidates, 6, 0.02), "待っている間に「思考中...」の窓が出ない")
+        shown = time.monotonic()
+        for i in range(3):  # 見え方は画像で見る。
+            time.sleep(0.15)
+            shot(a.out / f"{a.name}-slow-space-{i}.png")
+        need(wait(lambda: not a.d.candidates(), 40, 0.01), "答えが出ても「思考中...」の窓が残っている")
+        print(f"    窓が出るまで {shown - t0:.2f} 秒、消えるまで {time.monotonic() - t0:.2f} 秒", flush=True)
+        need(not wait(a.d.candidates, 0.6, 0.01), "待っている間に「思考中...」の窓が消えたり出たりする")
+        a.d.press("enter", gap=0.5)
+    a.flush()
+    t = a.settled()
+    need("会議" in t and "資料" in t and t.count("会議") == 1, f"変換した文が 1 回だけ入るはず: {t!r}")
+    return t
 
 
 def red_line(a):
@@ -1577,7 +1695,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
          window_below_lines,
-         katakana_key, tab_prediction, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
+         katakana_key, tab_prediction, tab_at_once, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
 LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
@@ -1606,6 +1724,31 @@ def shot(path):
 
 def asteria_pids():
     return {r[0]: r[1] for r in tasklist() if r[0].lower() in ("mozc_server.exe", "mozc_renderer.exe")}
+
+
+def crashes():
+    """Asteria のプログラムが落ちた記録(Windows のイベントログ)。落ちた時刻、プログラム、部品、場所、種類。"""
+    script = ("Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'; Id=1000} -ErrorAction SilentlyContinue |"
+              " Sort-Object TimeCreated | ForEach-Object { $p = $_.Properties.Value;"
+              " '{0:HH:mm:ss} {1} {2} +0x{3} 0x{4}' -f $_.TimeCreated, $p[0], $p[3], $p[7], $p[6] }")
+    return [x for x in run(["powershell", "-NoProfile", "-Command", script], ok=(0, 1)).splitlines() if "mozc_" in x]
+
+
+def dump_if_stuck(a, path):
+    """アプリの窓が 1 秒返事をしなければ、アプリと変換サーバーの今の中身を書き出す(どこで待っているかを、後で調べるため)。"""
+    answer = ctypes.c_size_t()
+    if a.d.u.SendMessageTimeoutW(w.HWND(a.hwnd), 0, 0, 0, 0x2, 1000, ctypes.byref(answer)):  # WM_NULL、SMTO_ABORTIFHUNG
+        return False
+    k, h = ctypes.WinDLL("kernel32"), ctypes.WinDLL("dbghelp")
+    k.OpenProcess.restype = ctypes.c_void_p
+    pids = {"app": a.d.pid(a.hwnd), "server": asteria_pids().get("mozc_server.exe", 0)}
+    for name, pid in pids.items():
+        process = k.OpenProcess(0x1F0FFF, False, int(pid))
+        if process:
+            with open(f"{path}-{name}.dmp", "wb") as f:
+                h.MiniDumpWriteDump(ctypes.c_void_p(process), int(pid), ctypes.c_void_p(msvcrt.get_osfhandle(f.fileno())), 0, None, None, None)
+            k.CloseHandle(ctypes.c_void_p(process))
+    return True
 
 
 def ime_ready(a, keys="kana", want="かな"):
@@ -1654,6 +1797,8 @@ def run_case(a, case, folder):
             shot(folder / f"{a.name}-{case.__name__}-{attempt}.png")
             shown = error_dialogs(a.d)
             error = str(e) if not shown or "エラーの窓" in str(e) else f"{e}(エラーの窓: {shown[0][1]})"
+            if dump_if_stuck(a, folder / "dumps" / f"{a.name}-{case.__name__}-{attempt}"):
+                error += "(窓が固まっている)"
             row["attempts"].append({"ok": False, "error": error, "log": getattr(a, "state", {}).get("log")})
         row["attempts"][-1]["seconds"] = round(time.monotonic() - started, 1)
         if attempt == 0 and row["attempts"][0]["ok"]:
@@ -1674,6 +1819,8 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
         a.other.start()
         ime_ready(a.other, *warm)
         a.start()
+        if a.reopened:
+            result["reopened"] = a.reopened
         if multitype:
             result["cases"].append(opens_ready(a, out))
         if a.first == "かな" or not a.only:
@@ -1693,6 +1840,9 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
             print(f"  {name:14}{row['case']:20}{row['result']:6}{errors[0] if errors else ''}", flush=True)
         after = asteria_pids()
         result["restarted"] = sorted(k for k in before if after.get(k) != before[k])
+        if result["restarted"]:
+            result["crashes"] = crashes()
+            print(f"  {name}: 途中で入れ替わった {result['restarted']} {result['crashes']}", flush=True)
         for case in [c for c in cases if c in LAST]:
             result["cases"].append(run_case(a, case, out))
             print(f"  {name:14}{case.__name__:20}{result['cases'][-1]['result']}", flush=True)
@@ -1896,7 +2046,9 @@ def report(results):
         if r.get("error"):
             lines.append(f"- {r['app']}: 続けられない — {r['error']}")
         if r.get("restarted"):
-            lines.append(f"- {r['app']}: 途中で入れ替わったプロセス {r['restarted']}(落ちた?)")
+            lines.append(f"- {r['app']}: 途中で入れ替わったプロセス {r['restarted']}(落ちた記録: {'、'.join(r['crashes']) or 'なし'})")
+        if r.get("reopened"):
+            lines.append(f"- {r['app']}: はじめは開かず、開き直した — {r['reopened']}")
         if r.get("tip_loaded") is False:
             lines.append(f"- {r['app']}: Asteria の部品が読み込まれていない")
         lines += [f"- {r['app']} {c['case']}: {t['error']}" for c in r["cases"] for t in c["attempts"] if not t["ok"]]
@@ -1916,6 +2068,14 @@ def prepare(msi, out):
     console = [x if x != "/target:winexe" else "/target:exe" for x in csc]
     run([*console, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'ConsoleHost.exe'}", str(bench / "AppHosts.cs")])
     run([*csc, f"/out:{out / 'ExcelLikeProbe.exe'}", str(bench / "ExcelLikeProbe.cs")])
+    # 変換サーバーが落ちたら、どこで落ちたかを調べられるように、Windows に中身を書き出させる。CPU によって使う部品が違うので、名前も残す。
+    dumps = out / "dumps"
+    dumps.mkdir(exist_ok=True)
+    run(["icacls", str(dumps), "/grant", "*S-1-1-0:(OI)(CI)F", "/setintegritylevel", "(OI)(CI)low"])
+    key = r"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\mozc_server.exe"
+    for value in (("DumpFolder", "REG_EXPAND_SZ", str(dumps)), ("DumpType", "REG_DWORD", "1"), ("DumpCount", "REG_DWORD", "3")):
+        run(["reg", "add", key, "/v", value[0], "/t", value[1], "/d", value[2], "/f"])
+    print("CPU:", os.environ.get("PROCESSOR_IDENTIFIER"), run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"]).strip(), flush=True)
     for one in msi:
         print(f"導入: {one}", flush=True)
         run(["msiexec", "/i", str(one), "/qn", "/norestart", "/L*v", str(out / f"install-{one.stem}.log")], ok=(0, 3010),

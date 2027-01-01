@@ -41,7 +41,8 @@ BUNDLED = ["mozc_server.exe", "mozc_tool.exe", "mozc_renderer.exe", "mozc_tip64.
            "NOTICE-third-party.txt", "LICENSE-llama.cpp.txt", "LICENSE-llvm-openmp.txt", "LICENSE-GPL-3.0.txt",
            "documents/credits_en.html"]
 # 入れない物。ggml-rpc.dll は別の PC に計算を任せる通信の部品(REQ-15-1、作業カード 41)。
-ABSENT = ["ggml-rpc.dll"]
+# ggml-cpu-sapphirerapids.dll は、AMX のある CPU で、モデルを片付けるたびに変換サーバーを落とす(b11259 の誤り)。
+ABSENT = ["ggml-rpc.dll", "ggml-cpu-sapphirerapids.dll"]
 MAX_MSI_BYTES = int(1.8 * 2**30)
 RELEASE_LIST_LIMIT = 100
 
