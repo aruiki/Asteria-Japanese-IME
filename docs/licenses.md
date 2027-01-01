@@ -7,7 +7,7 @@
 
 | 構成要素 | ライセンス | 備考 |
 | --- | --- | --- |
-| Asteria のソースコード(Mozc への変更 `mozc/patches`、`crates`、道具) | AGPL-3.0-only | Copyright (C) 2026 aruiki, stemstudio.jp。`LICENSE`。2026-12-02 から(それより前に公開した版は Apache-2.0 OR MIT のまま) |
+| Asteria のソースコード(Mozc への変更 `mozc/patches`、`crates`、道具) | AGPL-3.0-only | Copyright (C) 2026 aruiki, stemstudio.jp。`LICENSE`。2026-12-02 から(それより前に公開した版は Apache-2.0 OR MIT のまま)。Mac 版は、全文をアプリの `Contents/Resources/LICENSE` に入れ、インストーラーの最初の画面でも見せる |
 | キーマップ・ローマ字表(`data/keymaps`、`data/romaji/ms-ime.tsv`) | AGPL-3.0-only | 本プロジェクトで作成 |
 | Mozc のローマ字表にだけある打ち方(`data/romaji/mozc-extra.tsv`) | BSD-3-Clause(Copyright Google Inc.) | google/mozc の `data/preedit/romanji-hiragana.tsv` から、MS-IME の表と違うものだけを抜き出した。著作権の表示は Mozc と同じ |
 | Mozc の元のコード | BSD-3-Clause(Google) | Asteria の変更を当てても、Mozc の部分は元のライセンスのまま |
