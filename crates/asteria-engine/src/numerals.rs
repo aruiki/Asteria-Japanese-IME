@@ -132,12 +132,6 @@ fn arabic(run: &[char]) -> Option<(u64, String)> {
     (value > 0).then_some((value, text))
 }
 
-/// `chars` の先頭の漢数字を算用数字にしたものと、その文字数。数でなければ `None`。
-pub(crate) fn digits_at(chars: &[char]) -> Option<(String, usize)> {
-    let len = number_len(chars);
-    arabic(&chars[..len]).map(|(_, digits)| (digits, len))
-}
-
 /// 「数 + 助数詞」1 つ。
 struct Counted {
     counter: &'static str,
