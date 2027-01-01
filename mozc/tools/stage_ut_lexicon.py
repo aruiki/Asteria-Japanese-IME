@@ -11,6 +11,7 @@ name_lexicon.tsv を作って置く(カード 99、docs/verification/new-words-u
   から加える(#295)。品詞とコストは公開辞書の語と同じ。Mozc の辞書にすでにある組は入れない。
   AI もこの一覧を読み、この語を別の語に変えない(rewriter/lm_rewriter.cc)。
 - どの辞書にもない一般の語は mozc/tools/word_additions.tsv から加える。品詞は名詞・一般で、AI はこの語を特別扱いしない。
+  数え方(二羽・二膳。3 列目が「数え方」)は、品詞を Mozc の「二話」と同じ 数 + 助数詞 に、コストを同じ組の語の中央値にする(#504)。
 
 使い方: python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src <Mozc>/src --out <出力先>... [--cache <取得済みの .bz2>]
 短文の語彙を先に <Mozc>/src/data/kotori/short_lexicon.tsv へ置いておく。
@@ -29,6 +30,8 @@ URL = f"https://raw.githubusercontent.com/utuhiro78/mozcdic-ut-jawiki/{COMMIT}/m
 SHA256 = "0a90916bd50f9945eeb2eef9878ff3b49801e1fcbcc57360fef99cdbbe5a9a59"
 POS_ID = 1920  # 名詞,固有名詞,一般
 WORD_ID = 1851  # 名詞,一般
+COUNTER_IDS = (2046, 2011)  # 名詞,数,漢数字 + 名詞,接尾,助数詞
+COUNTER = "数え方"
 WORD_ADDITIONS = Path(__file__).with_name("word_additions.tsv")
 COST_OFFSET = 1000
 MAX_READING = 40
@@ -53,7 +56,8 @@ def read_additions(lines):
         p = line.split("\t")
         if len(p) < 2 or not p[0] or not p[1]:
             raise ValueError(f"name_additions.tsv の {n} 行目の形が違う: {line!r}")
-        out.append(f"{p[0]}\t0000\t0000\t0\t{p[1]}")
+        counter = len(p) > 2 and p[2].strip() == COUNTER
+        out.append(f"{p[0]}\t0000\t0000\t0\t{p[1]}" + (f"\t{COUNTER}" if counter else ""))
     return out
 
 
@@ -81,12 +85,14 @@ def surname_variants(mozc_lines):
 def build(ut_lines, mozc_lines, short_lines, additions=(), words=()):
     """mozcdic-ut の行から、Mozc にない組だけを TSV の行にする(順序は入力のまま、重複は先を残す)。
     手で足す固有名詞(additions)と一般の語(words)は最後に加える。"""
-    known, costs = set(), []
+    known, costs, counter_costs = set(), [], []
     for line in mozc_lines:
-        r, lid, _rid, cost, s = line.split("\t")[:5]
+        r, lid, rid, cost, s = line.split("\t")[:5]
         known.add((r, s))
         if int(lid) == POS_ID:
             costs.append(int(cost))
+        elif (int(lid), int(rid)) == COUNTER_IDS:
+            counter_costs.append(int(cost))
     for line in short_lines:
         p = line.split("\t")
         if len(p) >= 5:
@@ -103,7 +109,11 @@ def build(ut_lines, mozc_lines, short_lines, additions=(), words=()):
         if any(c in r + s for c in "\t\r\n\0"):
             continue
         seen.add((r, s))
-        out.append(f"{r}\t{pos}\t{pos}\t{cost}\t{s}")
+        if p[-1] == COUNTER:
+            left, right = COUNTER_IDS
+            out.append(f"{r}\t{left}\t{right}\t{int(statistics.median(counter_costs))}\t{s}")
+        else:
+            out.append(f"{r}\t{pos}\t{pos}\t{cost}\t{s}")
     for r, c, s in surname_variants(mozc_lines):
         if (r, s) not in known and (r, s) not in seen:
             seen.add((r, s))
