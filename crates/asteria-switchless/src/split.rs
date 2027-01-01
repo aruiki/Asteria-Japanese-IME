@@ -10,7 +10,7 @@ use std::sync::Arc;
 use asteria_composer::RomajiTable;
 use asteria_dict::Dictionary;
 
-use crate::english::{is_common, opens_sentence, EnglishTable};
+use crate::english::{is_common, opens_sentence, opens_sentence_like_kana, EnglishTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -257,7 +257,11 @@ impl Splitter<'_> {
     /// Space を、変換ではなく英単語の区切りとみなすか。日本語の続きに打った英単語は、ふつうに変換する(「昨日club」)。
     /// 行の始めの 1 語は、英文の始まりと分かるときだけ区切りにする。「github」の後は、日本語が続くことが多い(「githubに」)。
     pub fn space_ends_word(&self, keys: &str, left: &str) -> bool {
-        let english = match Before::of(left) {
+        let before = Before::of(left);
+        if before == Before::Nothing && opens_sentence_like_kana(keys) {
+            return true;
+        }
+        let english = match before {
             Before::Japanese => false,
             Before::English(_) => true,
             Before::Nothing => opens_sentence(keys) || ends_in_english(left),
