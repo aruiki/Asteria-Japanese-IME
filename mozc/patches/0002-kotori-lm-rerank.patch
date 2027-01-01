@@ -34800,10 +34800,10 @@ index 000000000..3e5eeacf3
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..0d432659d
+index 000000000..7b80b7bdc
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,790 @@
+@@ -0,0 +1,803 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -34905,6 +34905,7 @@ index 000000000..0d432659d
 +    {"kotori_romaji_english", 0, 0},
 +    {"asteria_ai_model", 0, 1},
 +    {"asteria_accurate_on_integrated_gpu", 0, 0},
++    {"asteria_gpu", 0, 200},
 +    {"asteria_release_idle_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
 +    {"asteria_settings_theme", 0, 2},
@@ -35057,6 +35058,9 @@ index 000000000..0d432659d
 +      case FieldDescriptor::CPPTYPE_UINT32:
 +        json[field.name] = static_cast<int>(reflection->GetUInt32(config, f));
 +        break;
++      case FieldDescriptor::CPPTYPE_STRING:
++        json[field.name] = QString::fromStdString(reflection->GetString(config, f));
++        break;
 +      default:
 +        break;
 +    }
@@ -35199,6 +35203,13 @@ index 000000000..0d432659d
 +          reflection->SetUInt32(&config, f, static_cast<uint32_t>(number));
 +        }
 +        break;
++      case FieldDescriptor::CPPTYPE_STRING: {
++        // max は長さの上限。
++        if (!value.isString() || value.toString().size() > field->max) return false;
++        const std::string text = value.toString().toStdString();
++        if (text != reflection->GetString(config, f)) reflection->SetString(&config, f, text);
++        break;
++      }
 +      default:
 +        return false;
 +    }
@@ -35322,6 +35333,7 @@ index 000000000..0d432659d
 +    notices.append(QString::fromUtf8("キーの設定は、新しく開いたアプリから有効になります。"));
 +  }
 +  const bool ai_model_changed =
++      config.asteria_gpu() != base_.asteria_gpu() ||
 +      config.asteria_ai_model() != base_.asteria_ai_model() ||
 +      config.asteria_accurate_on_integrated_gpu() != base_.asteria_accurate_on_integrated_gpu();
 +  QString message;
@@ -35378,6 +35390,7 @@ index 000000000..0d432659d
 +  result["device"] = sample_->device;
 +  if (sample_->gpu_usable) result["gpuUsable"] = *sample_->gpu_usable;
 +  if (sample_->gpu_integrated) result["gpuIntegrated"] = *sample_->gpu_integrated;
++  result["gpus"] = QJsonArray::fromStringList(sample_->gpus);
 +  if (sample_->server_ram_mib) {
 +    result["memoryGb"] = *sample_->server_ram_mib / 1024.0;
 +  }
@@ -35696,10 +35709,10 @@ index 000000000..7eeb9eb25
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..c671ba3f0
+index 000000000..b995bff02
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,730 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -36073,6 +36086,26 @@ index 000000000..c671ba3f0
 +  EXPECT_EQ(saved.asteria_ai_model(), config::Config::ASTERIA_AI_ACCURATE);
 +}
 +
++// Asteria: AI を動かす GPU を選ぶと、名前を保存して、すぐに切り替えてもらう(docs/adr/0133)。
++TEST_F(KotoriSettingsBridgeTest, ChoosingGpuIsSavedAndSwitchesWithoutRestart) {
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  ASSERT_TRUE(config.contains("asteria_gpu"));
++  EXPECT_EQ(config.value("asteria_gpu").toString("x").toStdString(), "");
++  config::Config saved;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&saved), Return(true)));
++  EXPECT_CALL(client_, Reload()).Times(1).WillOnce(Return(true));
++  config["asteria_gpu"] = "NVIDIA GeForce RTX 3060 (2)";
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_EQ(saved.asteria_gpu(), "NVIDIA GeForce RTX 3060 (2)");
++  config["asteria_gpu"] = 1;  // 文字列でない
++  EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                   .value("ok")
++                   .toBool());
++}
++
 +// Asteria: 前の版で「内蔵 GPU で AI を動かす」をオフにした人には、軽量を選んだ形で見せる。高精度に替えれば内蔵 GPU も使う。
 +TEST_F(KotoriSettingsBridgeTest, OldIntegratedGpuSwitchBecomesLightModel) {
 +  config_.set_asteria_use_integrated_gpu(false);
@@ -36412,10 +36445,10 @@ index 000000000..c671ba3f0
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..480823f68
+index 000000000..53844a398
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,449 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -36611,6 +36644,7 @@ index 000000000..480823f68
 +  device.clear();
 +  gpu_usable.reset();
 +  gpu_integrated.reset();
++  gpus.clear();
 +  const KotoriStatus status = ReadKotoriStatus();
 +  const auto value = [&](const char *key) {
 +    const auto found = status.find(key);
@@ -36681,6 +36715,7 @@ index 000000000..480823f68
 +    if (!value("gpu_integrated").isEmpty()) {
 +      gpu_integrated = value("gpu_integrated") == QLatin1String("1");
 +    }
++    if (!value("gpus").isEmpty()) gpus = value("gpus").split(QLatin1Char('\t'));
 +    if ((ai_state == "llm" || ai_state == "zenz") && !value("missing").isEmpty()) {
 +      ai_state = "degraded";
 +    }
@@ -36865,10 +36900,10 @@ index 000000000..480823f68
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.h b/src/gui/config_dialog/kotori_settings_data.h
 new file mode 100644
-index 000000000..98e351d5a
+index 000000000..8550637b8
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,102 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -36877,6 +36912,7 @@ index 000000000..98e351d5a
 +
 +#include <QByteArray>
 +#include <QString>
++#include <QStringList>
 +#include <QtGlobal>
 +#include <array>
 +#include <map>
@@ -36925,6 +36961,7 @@ index 000000000..98e351d5a
 +  QString device;
 +  std::optional<bool> gpu_usable;
 +  std::optional<bool> gpu_integrated;  // 使える GPU が内蔵だけか(docs/adr/0127)
++  QStringList gpus;                // 選べる専用 GPU の名前(docs/adr/0133)
 +  std::optional<double> pc_cpu_load, pc_memory_load, server_cpu_load,
 +      server_ram_mib, ai_seconds;
 +  std::optional<quint64> ai_calls;
@@ -38318,10 +38355,10 @@ index 000000000..dc1aeb3b0
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..00d8da24e
+index 000000000..b24d152ae
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1557 @@
+@@ -0,0 +1,1573 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -38438,6 +38475,7 @@ index 000000000..00d8da24e
 +  const noUsableGpu = () => !!state.status && state.status.gpuUsable === false;
 +  // 使える GPU が内蔵だけ。高精度を選ぶまでは、軽量で動く(docs/adr/0127)。
 +  const onlyIntegratedGpu = () => !!state.status && state.status.gpuIntegrated === true;
++  const gpus = () => (state.status && state.status.gpus) || [];
 +  // 軽量の AI で動く。
 +  const lightAi = () => cfg().asteria_ai_model === 1 || noUsableGpu() || (onlyIntegratedGpu() && !cfg().asteria_accurate_on_integrated_gpu);
 +
@@ -38510,6 +38548,19 @@ index 000000000..00d8da24e
 +              },
 +              search: '内蔵 専用 VRAM メモリ 節約 ゲーム 軽い 速い Eco 変換の品質',
 +              disabledWhen: () => !cfg().kotori_lm_enabled || noUsableGpu(),
++            },
++            {
++              // docs/adr/0133。選べる GPU が 2 つ以上あるときだけ出す。選んだ GPU が今はなくても、その名前を見せる。
++              type: 'select', key: 'asteria_gpu', label: 'AI を動かす GPU', text: true,
++              options: () => {
++                const names = gpus().slice();
++                if (cfg().asteria_gpu && !names.includes(cfg().asteria_gpu)) names.push(cfg().asteria_gpu);
++                return [['', '自動'], ...names.map((name) => [name, name])];
++              },
++              desc: '自動では、メモリのいちばん大きい GPU で動かします。',
++              search: 'グラフィック ゲーム 画像生成 2 枚 専用 VRAM',
++              when: () => gpus().length > 1 || !!cfg().asteria_gpu,
++              disabledWhen: () => !cfg().kotori_lm_enabled || lightAi(),
 +            },
 +            {
 +              // 軽量の AI は、考える量を変えられない。
@@ -39031,12 +39082,12 @@ index 000000000..00d8da24e
 +    select.setAttribute('aria-labelledby', row.labelId);
 +    if (row.descId) select.setAttribute('aria-describedby', row.descId);
 +    select.addEventListener('change', () => {
-+      set(Number(select.value));
++      set(item.text ? select.value : Number(select.value));
 +      scheduleSave();
 +      refreshRows();
 +    });
 +    row.refresh = () => {
-+      const options = item.options.filter(item.filter || (() => true));
++      const options = optionsOf(item).filter(item.filter || (() => true));
 +      select.replaceChildren(...options.map(([v, label]) => h('option', { value: v, text: label })));
 +      select.value = String(get());
 +    };
@@ -39509,9 +39560,11 @@ index 000000000..00d8da24e
 +  // ---------------------------------------------------------------- 検索
 +  const normalize = (s) => (s || '').normalize('NFKC').toLowerCase();
 +
++  const optionsOf = (item) => (typeof item.options === 'function' ? item.options() : item.options) || [];
++
 +  function searchText(item) {
 +    return normalize([item.label, text(item.desc), item.example, item.search,
-+      ...(item.options || []).map(([, label]) => label),
++      ...optionsOf(item).map(([, label]) => label),
 +      ...(item.chips || []).flatMap(([, label, example]) => [label, example])].join(' '));
 +  }
 +
@@ -39727,7 +39780,7 @@ index 000000000..00d8da24e
 +    clearTimeout(statusTimer);
 +    const result = await call('status');
 +    if (result.ok) {
-+      const gpu = () => `${noUsableGpu()} ${onlyIntegratedGpu()}`;
++      const gpu = () => `${noUsableGpu()} ${onlyIntegratedGpu()} ${gpus().join()}`;
 +      const before = gpu();
 +      state.status = result;
 +      updateHome();
@@ -39813,7 +39866,7 @@ index 000000000..00d8da24e
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_live_conversion: false,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_multi_type_start: 0, asteria_key_bindings: [], asteria_ai_model: 0, asteria_accurate_on_integrated_gpu: false, asteria_show_predictions: true, asteria_suggest_past_inputs: false, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_multi_type_start: 0, asteria_key_bindings: [], asteria_ai_model: 0, asteria_accurate_on_integrated_gpu: false, asteria_gpu: '', asteria_show_predictions: true, asteria_suggest_past_inputs: false, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
 +      use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -41603,7 +41656,7 @@ index b0c1e6cf6..7d2195169 100644
  
  message Command {
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..a809d94a3 100644
+index 7d735374e..d6f7a09ab 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -41615,7 +41668,7 @@ index 7d735374e..a809d94a3 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,143 @@ message Config {
+@@ -360,6 +360,146 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -41735,6 +41788,9 @@ index 7d735374e..a809d94a3 100644
 +  // Asteria: 打っている途中に、前に入力した文のうち、打った読みで始まるものを、変換の結果より上に出す(#503、docs/adr/0131)。
 +  // 手を止めるのも、AI の答えも待たない。既定はオフ。
 +  optional bool asteria_suggest_past_inputs = 247 [default = false];
++  // Asteria: AI を動かす専用 GPU の名前(docs/adr/0133)。空なら、メモリのいちばん大きいものを自動で選ぶ。同じ名前の GPU が
++  // 2 枚あるときは、2 枚目を「名前 (2)」と書く。その GPU がなくなったら、自動で選ぶ。
++  optional string asteria_gpu = 248;
 +  // Asteria: MultiType の打ち始めの見せ方(docs/adr/0120)。LETTERS は、日本語と分かるまで打った英字のまま見せる。
 +  enum AsteriaMultiTypeStart {
 +    MULTI_TYPE_START_LETTERS = 0;
@@ -44709,10 +44765,10 @@ index 4bbcddeca..364776871 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..1057be3ca
+index 000000000..a28fe9bff
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,170 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -44852,6 +44908,8 @@ index 000000000..1057be3ca
 +/* 入力がないときに GPU のモデルを外すまでの秒数(0 以下 = 外さない[既定]、1 以上 = その秒数で解放)。
 + * open の前に engine = NULL で呼ぶと起動時の読み込みも省く。開いた engine に渡すと実行中に切り替わる。古い DLL にはない。 */
 +void asteria_engine_set_idle_unload(AsteriaEngine* engine, int seconds);
++/* AI を載せる専用 GPU を名前で選ぶ(NULL か空なら自動。その名前の GPU がなければ自動)。次の open から効く。古い DLL にはない。 */
++void asteria_engine_set_gpu(const char* name);
 +
 +/* 切り替えなし入力(docs/adr/0115)。打ったキーを、日本語の所と英語の所に分ける。変換のエンジンとは別に開き、
 + * どのスレッドから呼んでもよい。古い DLL にはない。 */
@@ -44883,10 +44941,10 @@ index 000000000..1057be3ca
 +#endif /* ASTERIA_ENGINE_H_ */
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
 new file mode 100644
-index 000000000..e8c68cc62
+index 000000000..5c0c02e0b
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,366 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -44944,6 +45002,7 @@ index 000000000..e8c68cc62
 +AsteriaEngineClient* g_clients[2] = {nullptr, nullptr};
 +bool g_tried[2] = {false, false};
 +int g_idle_unload = 0;  // SetIdleUnload の秒数
++std::string g_gpu;  // SetGpu の名前
 +
 +// 書き終えた文を調べている間、持っておくロック。Close は、これが空くのを待ってからエンジンを片付ける。
 +std::shared_mutex g_finding;
@@ -44984,6 +45043,7 @@ index 000000000..e8c68cc62
 +  decltype(&asteria_engine_set_think_preset) set_think_preset = nullptr;
 +  decltype(&asteria_engine_cancel) cancel = nullptr;
 +  decltype(&asteria_engine_set_idle_unload) set_idle_unload = nullptr;
++  decltype(&asteria_engine_set_gpu) set_gpu = nullptr;
 +  decltype(&asteria_engine_find_miswritten) find_miswritten = nullptr;
 +  decltype(&asteria_engine_miswritten_count) miswritten_count = nullptr;
 +  decltype(&asteria_engine_miswritten_begin) miswritten_begin = nullptr;
@@ -45045,6 +45105,8 @@ index 000000000..e8c68cc62
 +        ::GetProcAddress(module, "asteria_engine_cancel"));
 +    api.set_idle_unload = reinterpret_cast<decltype(api.set_idle_unload)>(
 +        ::GetProcAddress(module, "asteria_engine_set_idle_unload"));
++    api.set_gpu = reinterpret_cast<decltype(api.set_gpu)>(
++        ::GetProcAddress(module, "asteria_engine_set_gpu"));
 +    const bool usable = ok;
 +    load(api.miswritten_count, "asteria_engine_miswritten_count");
 +    load(api.miswritten_begin, "asteria_engine_miswritten_begin");
@@ -45063,6 +45125,7 @@ index 000000000..e8c68cc62
 +    const std::string runtime = EnvOr("ASTERIA_ENGINE_RUNTIME_DIR", runtime_dir);
 +    const std::string tier = EnvOr("ASTERIA_ENGINE_TIER", "standard");
 +    if (api.set_idle_unload != nullptr) api.set_idle_unload(nullptr, g_idle_unload);
++    if (api.set_gpu != nullptr) api.set_gpu(g_gpu.c_str());
 +    AsteriaEngine* engine = api.open(dict.c_str(), model_dir.c_str(), runtime.c_str(),
 +                                     tier.c_str(), gpu, nullptr, 1);
 +    if (engine == nullptr) {
@@ -45111,6 +45174,11 @@ index 000000000..e8c68cc62
 +  if (client != nullptr && client->api_->set_idle_unload != nullptr) {
 +    client->api_->set_idle_unload(static_cast<AsteriaEngine*>(client->engine_), seconds);
 +  }
++}
++
++void AsteriaEngineClient::SetGpu(const std::string& name) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_gpu = name;
 +}
 +
 +bool AsteriaEngineClient::AnyReady() {
@@ -45245,10 +45313,10 @@ index 000000000..e8c68cc62
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
 new file mode 100644
-index 000000000..b85fbcdbb
+index 000000000..5cfa527e0
 --- /dev/null
 +++ b/src/rewriter/asteria_engine_client.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -45309,6 +45377,8 @@ index 000000000..b85fbcdbb
 +  // しばらく変換がないときに GPU のモデルを外すまでの秒数(0 = 外さない。docs/adr/0117)。開いているエンジンにはすぐ効き、
 +  // 開く前に呼べば、次に開くエンジンは最初の変換までモデルを読まない。同じ値なら何もしない。古い DLL では何もしない。
 +  static void SetIdleUnload(int seconds);
++  // AI を載せる専用 GPU の名前(空なら自動。docs/adr/0133)。次に開くエンジンから効く。古い DLL では何もしない。
++  static void SetGpu(const std::string& name);
 +  // どれかのエンジンが、いま答えられるか(開いていなければ開かずに false)。
 +  static bool AnyReady();
 +
@@ -55889,19 +55959,23 @@ index 2e3a74abe..e97def9d5 100644
  
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..5991803e3
+index 000000000..07c9de9dc
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,495 @@
+@@ -0,0 +1,587 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
 +
++#include <algorithm>
 +#include <atomic>
 +#include <cstdlib>
 +#include <cstdio>
 +#include <cstring>
++#include <mutex>
 +#include <string>
++#include <utility>
++#include <vector>
 +
 +#include "llama.h"
 +
@@ -55925,6 +55999,15 @@ index 000000000..5991803e3
 +std::atomic<bool> g_allow_integrated{false};
 +// Asteria: GPU があっても使わない(LlamaForceCpu)。
 +std::atomic<bool> g_force_cpu{false};
++
++// Asteria: 利用者が選んだ GPU(LlamaWantGpu)。空なら自動。
++std::mutex g_wanted_mu;
++std::string g_wanted;  // g_wanted_mu を持って触る
++
++std::string WantedGpu() {
++  std::lock_guard<std::mutex> lock(g_wanted_mu);
++  return g_wanted;
++}
 +
 +// Kotori: CUDA の機器か(ggml-cuda の機器の名前は CUDA0、CUDA1 …。docs/adr/0088)。
 +bool IsCudaName(const char* name) {
@@ -55981,13 +56064,65 @@ index 000000000..5991803e3
 +  return gpu;
 +}
 +
++// Asteria: AI を載せられる専用 GPU の名前と機器(CUDA と Vulkan の両方に出るものは、両方)。同じ名前の GPU が 2 枚あるときは、
++// 2 枚目からを「名前 (2)」と呼ぶ(asteria-lm の shim.c の gpu_is_named と同じ決め方)。
++struct NamedGpu {
++  std::string label;
++  ggml_backend_dev_t dev;
++  bool cuda;
++};
++
++template <typename Count, typename Get, typename Type, typename Memory,
++          typename Name, typename Description>
++std::vector<NamedGpu> NamedGpus(Count count, Get get, Type type, Memory memory,
++                                Name name, Description description) {
++  std::vector<NamedGpu> gpus;
++  std::vector<std::pair<std::string, bool>> seen;
++  for (size_t i = 0; i < count(); ++i) {
++    ggml_backend_dev_t dev = get(i);
++    const char* text = description(dev);
++    if (type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || text == nullptr) continue;
++    const bool cuda = IsCudaName(name(dev));
++    std::string label = text;
++    const auto nth = 1 + std::count(seen.begin(), seen.end(), std::make_pair(label, cuda));
++    seen.emplace_back(label, cuda);
++    if (nth > 1) label += " (" + std::to_string(nth) + ")";
++    size_t free = 0, total = 0;
++    memory(dev, &free, &total);
++    if (total >= kMinGpuMemory) gpus.push_back({std::move(label), dev, cuda});
++  }
++  return gpus;
++}
++
++// 利用者が選んだ GPU。選んでいないか、その GPU がなければ nullptr。CUDA と Vulkan の両方にあれば CUDA。
++ggml_backend_dev_t ChosenGpu(const std::vector<NamedGpu>& gpus) {
++  const std::string wanted = WantedGpu();
++  if (wanted.empty()) return nullptr;
++  ggml_backend_dev_t chosen = nullptr;
++  for (const NamedGpu& gpu : gpus) {
++    if (gpu.label == wanted && (chosen == nullptr || gpu.cuda)) chosen = gpu.dev;
++  }
++  return chosen;
++}
++
++std::vector<std::string> UniqueLabels(const std::vector<NamedGpu>& gpus) {
++  std::vector<std::string> labels;
++  for (const NamedGpu& gpu : gpus) {
++    if (std::find(labels.begin(), labels.end(), gpu.label) == labels.end()) {
++      labels.push_back(gpu.label);
++    }
++  }
++  return labels;
++}
++
 +// 専用 GPU があればそれを、なければ(許されていれば)内蔵 GPU を返す。
 +template <typename Count, typename Get, typename Type, typename Memory,
 +          typename Name>
 +ggml_backend_dev_t PickGpu(Count count, Get get, Type type, Memory memory,
-+                           Name name, bool* integrated) {
++                           Name name, const std::vector<NamedGpu>& gpus, bool* integrated) {
 +  *integrated = false;
 +  if (g_force_cpu.load()) return nullptr;
++  if (ggml_backend_dev_t chosen = ChosenGpu(gpus)) return chosen;
 +  ggml_backend_dev_t discrete = DiscreteGpu(count, get, type, memory, name);
 +  if (discrete != nullptr || !g_allow_integrated.load()) return discrete;
 +  ggml_backend_dev_t igpu = IntegratedGpu(count, get, type, memory, name);
@@ -56001,7 +56136,22 @@ index 000000000..5991803e3
 +
 +void LlamaForceCpu(bool force) { g_force_cpu.store(force); }
 +
++void LlamaWantGpu(const std::string& name) {
++  std::lock_guard<std::mutex> lock(g_wanted_mu);
++  g_wanted = name;
++}
++
 +#ifndef _WIN32
++
++namespace {
++// 機器の一覧は初めに 1 度だけ調べて覚える。
++const std::vector<NamedGpu>& Gpus() {
++  static const auto* gpus = new std::vector<NamedGpu>(
++      NamedGpus(ggml_backend_dev_count, ggml_backend_dev_get, ggml_backend_dev_type,
++                ggml_backend_dev_memory, ggml_backend_dev_name, ggml_backend_dev_description));
++  return *gpus;
++}
++}  // namespace
 +
 +bool EnsureLlamaRuntime(const std::string& dir) {
 +  static const bool ok = [] {
@@ -56015,13 +56165,13 @@ index 000000000..5991803e3
 +ggml_backend_dev_t LlamaGpuDevice() {
 +  bool integrated = false;
 +  return PickGpu(ggml_backend_dev_count, ggml_backend_dev_get, ggml_backend_dev_type,
-+                 ggml_backend_dev_memory, ggml_backend_dev_name, &integrated);
++                 ggml_backend_dev_memory, ggml_backend_dev_name, Gpus(), &integrated);
 +}
 +
 +bool LlamaGpuIsIntegrated() {
 +  bool integrated = false;
 +  PickGpu(ggml_backend_dev_count, ggml_backend_dev_get, ggml_backend_dev_type,
-+          ggml_backend_dev_memory, ggml_backend_dev_name, &integrated);
++          ggml_backend_dev_memory, ggml_backend_dev_name, Gpus(), &integrated);
 +  return integrated;
 +}
 +
@@ -56223,6 +56373,16 @@ index 000000000..5991803e3
 +  return true;
 +}
 +
++// 機器の一覧は、DLL を読めてから 1 度だけ調べて覚える。
++const std::vector<NamedGpu>& Gpus() {
++  static const std::vector<NamedGpu> none;
++  if (!g_loaded) return none;
++  static const auto* gpus = new std::vector<NamedGpu>(
++      NamedGpus(g_api.dev_count, g_api.dev_get, g_api.dev_type, g_api.dev_memory,
++                g_api.dev_name, g_api.dev_description));
++  return *gpus;
++}
++
 +}  // namespace
 +
 +bool EnsureLlamaRuntime(const std::string& dir) {
@@ -56237,14 +56397,14 @@ index 000000000..5991803e3
 +  if (!g_loaded) return nullptr;
 +  bool integrated = false;
 +  return PickGpu(g_api.dev_count, g_api.dev_get, g_api.dev_type, g_api.dev_memory,
-+                 g_api.dev_name, &integrated);
++                 g_api.dev_name, Gpus(), &integrated);
 +}
 +
 +bool LlamaGpuIsIntegrated() {
 +  if (!g_loaded) return false;
 +  bool integrated = false;
 +  PickGpu(g_api.dev_count, g_api.dev_get, g_api.dev_type, g_api.dev_memory,
-+          g_api.dev_name, &integrated);
++          g_api.dev_name, Gpus(), &integrated);
 +  return integrated;
 +}
 +
@@ -56285,6 +56445,8 @@ index 000000000..5991803e3
 +}
 +
 +#endif  // _WIN32
++
++std::vector<std::string> LlamaGpuChoices() { return UniqueLabels(Gpus()); }
 +
 +}  // namespace mozc
 +
@@ -56390,10 +56552,10 @@ index 000000000..5991803e3
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..077e6ce7c
+index 000000000..c6b6f6eec
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,64 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -56406,6 +56568,7 @@ index 000000000..077e6ce7c
 +#define MOZC_REWRITER_LLAMA_RUNTIME_H_
 +
 +#include <string>
++#include <vector>
 +
 +#include "ggml-backend.h"
 +
@@ -56434,6 +56597,11 @@ index 000000000..077e6ce7c
 +// Asteria: GPU があっても使わない(設定の AI モデルが「軽量」のとき。docs/adr/0119)。
 +// 次の読み込みから効く(読み込み済みのモデルはそのまま)。
 +void LlamaForceCpu(bool force);
++// Asteria: AI を載せる専用 GPU を名前で選ぶ(設定の「AI を動かす GPU」。docs/adr/0133)。空なら自動。その名前の GPU が
++// なければ自動で選ぶ。次の読み込みから効く(読み込み済みのモデルはそのまま)。
++void LlamaWantGpu(const std::string& name);
++// Asteria: 選べる専用 GPU の名前(メモリ 3 GiB 以上)。EnsureLlamaRuntime の後に呼ぶ。
++std::vector<std::string> LlamaGpuChoices();
 +// Asteria: この PC に、AI を載せられる GPU(専用か内蔵)があるか。上の 2 つの指定には左右されない
 +// (設定画面で「高精度」を選べるかを見せるため)。EnsureLlamaRuntime の後に呼ぶ。
 +bool LlamaGpuUsable();
@@ -56769,10 +56937,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..62052785e
+index 000000000..72002d5da
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7363 @@
+@@ -0,0 +1,7375 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -59015,6 +59183,8 @@ index 000000000..62052785e
 +  if (runtime) line("gpu_usable", LlamaGpuUsable() ? "1" : "0");
 +  // Asteria: その GPU が内蔵だけか。設定画面が、はじめの選び方を「軽量」と見せるのに使う(docs/adr/0127)。
 +  if (runtime) line("gpu_integrated", LlamaOnlyIntegratedGpu() ? "1" : "0");
++  // Asteria: 選べる GPU(docs/adr/0133)。
++  if (runtime) line("gpus", absl::StrJoin(LlamaGpuChoices(), "\t"));
 +  if (scorer_ != nullptr) line("zenz", base(loaded_path_));
 +  if (llm_ != nullptr) line("llm", base(llm_path_));
 +  // Asteria: High・Unreal の判定役(カード 90)。報告の「AI の状態」で、判定役が動いているかを見分ける。
@@ -59228,10 +59398,16 @@ index 000000000..62052785e
 +  const DeviceMode mode = WantedDeviceMode(config);
 +  LlamaAllowIntegratedGpu(mode == DeviceMode::kBest);
 +  LlamaForceCpu(mode == DeviceMode::kCpu);
-+  if (device_mode_.exchange(mode) == mode) return false;
++  const bool other_gpu = wanted_gpu_ != config.asteria_gpu();
++  if (other_gpu) {
++    wanted_gpu_ = config.asteria_gpu();
++    LlamaWantGpu(wanted_gpu_);
++    AsteriaEngineClient::SetGpu(wanted_gpu_);
++  }
++  if (device_mode_.exchange(mode) == mode && !other_gpu) return false;
 +  ResetModels();
-+  // エンジンも GPU の方を閉じる(GPU のメモリの大半はエンジンのモデル)。
-+  if (mode == DeviceMode::kCpu) AsteriaEngineClient::Close(1);
++  // エンジンも GPU の方を閉じる(GPU のメモリの大半はエンジンのモデル)。別の GPU を選んだときは、次の変換で開き直す。
++  if (mode == DeviceMode::kCpu || other_gpu) AsteriaEngineClient::Close(1);
 +  // GPU があるかの判定もすぐ直す(裏の読み込みを待つと、その間の変換が前の機器向けの形でモデルを選ぶ)。
 +  gpu_available_.store(mode != DeviceMode::kCpu && EnsureLlamaRuntime(runtime_dir_) &&
 +                       LlamaHasGpu());
@@ -59242,10 +59418,14 @@ index 000000000..62052785e
 +  // Asteria: 設定画面は、AI モデルを保存した後に Reload を頼む。打つのを待たずに切り替える(軽量にした人は、GPU の
 +  // メモリをすぐ空けたい)。ユーザー辞書の保存でも呼ばれるので、変わったときだけ動く。
 +  const config::Config config = config::ConfigHandler::GetCopiedConfig();
-+  if (!sync_load_ && config.kotori_lm_enabled() &&
-+      WantedDeviceMode(config) != device_mode_.load()) {
-+    RequestLoad(config);
++  if (sync_load_ || !config.kotori_lm_enabled()) return true;
++  // 変換の途中なら、別の GPU を選んだかは次の変換で見る(ApplyDeviceMode)。
++  bool other_gpu = false;
++  if (mutex_.TryLock()) {
++    other_gpu = wanted_gpu_ != config.asteria_gpu();
++    mutex_.Unlock();
 +  }
++  if (other_gpu || WantedDeviceMode(config) != device_mode_.load()) RequestLoad(config);
 +  return true;
 +}
 +
@@ -64138,10 +64318,10 @@ index 000000000..62052785e
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..b6a096b39
+index 000000000..7129df2ae
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,911 @@
+@@ -0,0 +1,913 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -64888,6 +65068,8 @@ index 000000000..b6a096b39
 +    kCpu,           // GPU を使わない(軽量)
 +  };
 +  static DeviceMode WantedDeviceMode(const config::Config& config);
++  // 読み込んだときの、設定の「AI を動かす GPU」(空なら自動)。
++  mutable std::string wanted_gpu_ ABSL_GUARDED_BY(mutex_);
 +  mutable std::atomic<DeviceMode> device_mode_{DeviceMode::kDiscreteOnly};
 +  bool identify_correction_models_ = false;
 +  // 変換で AI に使う時間の上限(ms、KOTORI_LM_BUDGET。0 なら上限なし、負なら GPU の有無で決める)。
@@ -65055,10 +65237,10 @@ index 000000000..b6a096b39
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..f71ba0efd
+index 000000000..91498839e
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1989 @@
+@@ -0,0 +1,2000 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -66391,6 +66573,17 @@ index 000000000..f71ba0efd
 +  config.set_asteria_ai_model(config::Config::ASTERIA_AI_LIGHT);
 +  EXPECT_TRUE(ApplyDeviceMode(config));
 +  EXPECT_FALSE(UsesGpu());
++}
++
++// Asteria: AI を動かす GPU を選ぶ(docs/adr/0133)。選び直すと読み直し、同じ名前なら読み直さない。
++TEST_F(LmRewriterGenerationTest, ChoosingAnotherGpuLoadsAgain) {
++  config::Config config = test_config();
++  EXPECT_FALSE(ApplyDeviceMode(config));
++  config.set_asteria_gpu("Radeon RX 7600");
++  EXPECT_TRUE(ApplyDeviceMode(config));
++  EXPECT_FALSE(ApplyDeviceMode(config));
++  config.clear_asteria_gpu();
++  EXPECT_TRUE(ApplyDeviceMode(config));
 +}
 +
 +TEST_F(LmRewriterGenerationTest, LightModelDoesNotReuseAccurateResults) {

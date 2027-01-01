@@ -303,6 +303,34 @@ static int resolve_runtime(lm_module llama, lm_module ggml, lm_module base) {
     return 1;
 }
 
+/* 使ってほしい GPU(名前。空なら自動)。select_best_gpu が見る。lm_lifecycle_lock の中で触る。 */
+static char g_wanted_gpu[256];
+
+/* 機器 index の名前が want か。同じ GPU が 2 枚あるときは、2 枚目からを「名前 (2)」と呼ぶ
+ * (rewriter/llama_runtime.cc の GpuLabel と同じ決め方)。 */
+static int gpu_is_named(size_t index, const char * want) {
+    if (!g_dyn.p_dev_desc) return 0;
+    ggml_backend_dev_t dev = g_dyn.p_dev_get(index);
+    const char * desc = g_dyn.p_dev_desc(dev);
+    if (!desc) return 0;
+    const int cuda = is_cuda_name(g_dyn.p_dev_name ? g_dyn.p_dev_name(dev) : NULL);
+    int nth = 1;
+    for (size_t i = 0; i < index; i++) {
+        ggml_backend_dev_t other = g_dyn.p_dev_get(i);
+        if (g_dyn.p_dev_type(other) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        if (is_cuda_name(g_dyn.p_dev_name ? g_dyn.p_dev_name(other) : NULL) != cuda) continue;
+        const char * same = g_dyn.p_dev_desc(other);
+        if (same && strcmp(same, desc) == 0) nth++;
+    }
+    char label[256];
+    if (nth == 1) {
+        snprintf(label, sizeof(label), "%s", desc);
+    } else {
+        snprintf(label, sizeof(label), "%s (%d)", desc, nth);
+    }
+    return strcmp(label, want) == 0;
+}
+
 static void select_best_gpu(int use_gpu, int allow_integrated) {
     g_dyn.use_gpu = use_gpu;
     g_dyn.allow_integrated = allow_integrated;
@@ -331,6 +359,7 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
     size_t best_mem = 0;
     int best_is_cuda = 0;
     int picked_igpu = 0;
+    int best_wanted = 0;
 
     for (size_t i = 0; i < count; i++) {
         ggml_backend_dev_t dev = g_dyn.p_dev_get(i);
@@ -341,9 +370,11 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
         const char * dev_name = g_dyn.p_dev_name ? g_dyn.p_dev_name(dev) : NULL;
         int cur_cuda = is_cuda_name(dev_name);
         size_t rank = total_b + (cur_cuda ? cuda_pref : 0);
-        /* 同じ専用 GPU が CUDA と Vulkan で見えた場合は CUDA を優先 (ADR 0088) */
-        if (!best || rank > best_rank) {
+        /* 利用者が選んだ GPU が先。同じ専用 GPU が CUDA と Vulkan で見えた場合は CUDA を優先 (ADR 0088) */
+        const int wanted = g_wanted_gpu[0] != '\0' && gpu_is_named(i, g_wanted_gpu);
+        if (!best || wanted > best_wanted || (wanted == best_wanted && rank > best_rank)) {
             best = dev;
+            best_wanted = wanted;
             best_rank = rank;
             best_mem = total_b;
             best_is_cuda = cur_cuda;
@@ -444,6 +475,12 @@ static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int
         g_dyn.initialized_static = 1;
     }
     return 0;
+}
+
+void asteria_lm_want_gpu(const char * name) {
+    lm_lifecycle_lock();
+    snprintf(g_wanted_gpu, sizeof(g_wanted_gpu), "%s", name ? name : "");
+    lm_lifecycle_unlock();
 }
 
 int32_t asteria_lm_init_runtime(const char * dir, int use_gpu, int allow_integrated) {

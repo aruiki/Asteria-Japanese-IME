@@ -76,6 +76,14 @@ pub fn init_runtime(
     RuntimeBackendInfo::current()
 }
 
+/// AI を載せる専用 GPU を名前で選ぶ(空なら自動)。次に `init_runtime` を呼んだときから効く。
+/// その名前の GPU がなければ、自動で選ぶ(docs/adr/0133)。
+pub fn want_gpu(name: &str) {
+    if let Ok(name) = CString::new(name) {
+        ffi::want_gpu(&name);
+    }
+}
+
 /// LM まわりのエラー。
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum LmError {
