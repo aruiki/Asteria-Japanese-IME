@@ -72,7 +72,8 @@ runtime="$src/data/asteria_mac"
 # --- 2. Mozc の依存 ---
 (cd "$src" && "$py" build_tools/update_deps.py)
 if xcodebuild -version > /dev/null 2>&1; then
-  [ -d "$src/third_party/qt/lib" ] || (
+  # 前に作った Qt に、macOS の見た目の部品(パッチの build_qt.py で作る)がなければ、作り直す。
+  [ -f "$src/third_party/qt/plugins/styles/libqmacstyle.dylib" ] || (
     # ビルドした人のフォルダの名前(Qt の __FILE__)を、配る物に残さない。
     cd "$src"
     map="-ffile-prefix-map=$src/third_party/qt_src=qt"

@@ -16,7 +16,7 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
 
 ## 今回しないこと
 
-校正、MultiType、間違いの点線、HTML の設定画面、更新の知らせ、Intel の Mac、署名と公証、公開。
+校正、MultiType、間違いの点線、更新の知らせ、Intel の Mac、署名と公証、公開。
 
 ## 完了条件
 

@@ -57,8 +57,10 @@ Mac だけのファイル:
 | ファイル | 目的 |
 | --- | --- |
 | `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。セキュア入力の間は学習しない。前の文を最大 256 文字読む |
-| `gui/asteria_mac/*` | 設定画面に Mac の GPU・AI の状態・メモリを出し、Mac で効かない項目を隠す |
-| `renderer/mac/CandidateView.mm` | 「思考中...」の行を選べないようにする |
+| `mac/asteria_text_area.*` | 変換中の文字が何行目まであるかをアプリに聞く(候補の窓を重ねないため) |
+| `gui/asteria_mac/*` | SwiftUI の設定画面(`settings_ui/`)と、その読み書き。Mac の GPU・AI の状態・メモリ。Qt の窓の見た目 |
+| `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
+| `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
 | `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。入れ替えと削除のときに、launchd の古い登録を外す |
 
@@ -71,7 +73,10 @@ Windows と共通のファイル:
 | `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる。学習しない欄の文字を、取り消しや前の文に使わない |
 | `protocol/commands.proto`、`request/conversion_request.h`、`engine/engine_converter.cc` | 学習だけを止める欄の種類(`ASTERIA_NO_LEARNING`) |
 | `client/client.cc` | 通信に失敗したときのキーの記録を、Mac では書かない |
-| `gui/config_dialog/*` | `gui/asteria_mac` を呼ぶ |
+| `gui/config_dialog/*`、`gui/base/*` | `gui/asteria_mac` を呼ぶ。Mac では明るい配色に固定しない |
+| `gui/about_dialog/*`、`gui/dictionary_tool/*` | 暗い配色でも読めるようにする |
+| `MODULE.bazel`、`bazel/BUILD.qt.bazel`、`build_tools/build_qt.py` | SwiftUI と、Qt の macOS のスタイルの部品を使う |
+| `renderer/BUILD.bazel` | 上の候補の窓の部品と試験 |
 | `rewriter/BUILD.bazel` | 英単語の表(`KotoriEnglish.tsv`)を pkg に入れられるようにする |
 | `base/const.h`、`base/system_util.cc`、`config.bzl` | 名前・ID・保存先 |
 | `build_defs.bzl`、`bazel/qt.bzl` | Mac のアプリを作るマクロで、`MozcConverter` などの名前を `AsteriaConverter` に替える(`server`・`renderer`・`gui/tool` の BUILD を変えないため) |

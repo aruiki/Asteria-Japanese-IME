@@ -19,7 +19,7 @@ index="$(git -C "$tree" rev-parse --absolute-git-dir)/index"
 cp "$index" "$work/index"
 export GIT_INDEX_FILE="$work/index"
 git -C "$tree" add -A -- . ':!src/data/single_kanji/variant_rule.txt' \
-  ':!src/data/images/mac/product_icon.icns' ':!src/data/images/mac/candidate_window_logo.tiff'
+  ':!src/data/images/mac/product_icon.icns'
 want="$(git -C "$tree" write-tree)"
 mkdir -p "$(dirname "$out")"
 git -C "$tree" -c core.quotepath=off diff --cached --binary --no-renames asteria-base > "$work/0004.patch"
