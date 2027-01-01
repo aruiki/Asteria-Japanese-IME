@@ -1,4 +1,4 @@
-# 0127. Mac 版は、Mozc の Mac の入力部に、Windows 版と同じエンジンと AI を載せる
+# 0128. Mac 版は、Mozc の Mac の入力部に、Windows 版と同じエンジンと AI を載せる
 
 - 状態: 採用(2027-01-01)
 - 関係: SPEC 10.2、REQ-4-3、REQ-10-8、REQ-10-9、[ADR 0012](0012-mozc-base.md)、[ADR 0067](0067-ai-first-candidate-publication.md)、
@@ -27,3 +27,9 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
   不具合が続いたのでやめた(ADR 0093)。
 - **llama.cpp を静的につなぐ。** 変換サーバーとエンジンの両方に入り、Metal の部品がプロセスに 2 つできる。
 - **MLX で動かす。** genmai の作者の IME は MLX を使っているが、モデルの形式と採点の手順が Windows 版と分かれ、精度を別々に確かめることになる。
+
+## 残ること
+
+- **M6(32 GB)のほかの Mac では、まだ確かめていない。** Metal は専用 GPU として数えられるので、Mac は高精度の AI で始まる。M1 や、メモリが 8 GB の Mac で重くないかは分からない。
+- **内蔵 GPU の扱いが、Windows 版と分かれる。** Windows の次の版では、使える GPU が内蔵だけの PC は、軽い AI(CPU)で始めるように変わる。内蔵 GPU で正解率が大きく下がった記録が
+  あったため([ADR 0127](0127-integrated-gpu-starts-light.md))。Mac に軽い AI(mitsume)を入れない判断は、このまま変えない。

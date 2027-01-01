@@ -236,8 +236,9 @@ static int is_cuda_name(const char * name) {
 }
 
 #if defined(__APPLE__)
-/* 同梱の dylib だけを読む(名前だけを渡して DYLD_LIBRARY_PATH などから拾わない)。読んだものは
- * プロセスの終わりまで持つ(Metal の後片付けの途中で外さない)。 */
+/* 同梱の dylib を、フォルダ付きのパスで読む(名前だけを渡すと、今のフォルダなども探す)。ただし、起動時に
+ * DYLD_LIBRARY_PATH があれば、パスを渡しても、そちらにある同じ名前のものを先に読む(man dlopen)。
+ * 読んだものはプロセスの終わりまで持つ(Metal の後片付けの途中で外さない)。 */
 static lm_module load_dir_dylib(const char * dir, const char * name) {
     size_t len = strlen(dir) + strlen(name) + 2;
     char * full = (char *) malloc(len);

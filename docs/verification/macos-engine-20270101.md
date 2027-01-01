@@ -1,6 +1,6 @@
 # Rust のエンジンを Mac の GPU(Metal)で動かした結果(2027-01-01)
 
-[ADR 0127](../adr/0127-macos.md) の段階 1。Mozc を通さず、エンジンだけを `asteria-ime-eval` で測った。
+[ADR 0128](../adr/0128-macos.md) の段階 1。Mozc を通さず、エンジンだけを `asteria-ime-eval` で測った。
 
 ## 条件
 

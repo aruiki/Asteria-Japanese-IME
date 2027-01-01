@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mac 版に同梱する llama.cpp の dylib(Metal と CPU)を、固定したコミット(third_party/llama.cpp、b11259)から作る
-# (docs/adr/0127)。Windows 版と同じく、変換サーバーと asteria_engine が実行時に同じものを読む。
+# (docs/adr/0128)。Windows 版と同じく、変換サーバーと asteria_engine が実行時に同じものを読む。
 # 大きなバッファを確保できないときに落ちない直し(mozc/patches/0002 の src/bazel/llama_oom.patch)も、Windows 版と同じに当てる。
 #
 # 使い方: build_llama.sh [出力ディレクトリ]   (既定は target/mac/runtime)

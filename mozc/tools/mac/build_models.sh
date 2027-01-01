@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mac 版に同梱する AI のモデル(GGUF)を作る(docs/adr/0127)。中身は Windows 版と同じ 3 つで、作り方も CI
+# Mac 版に同梱する AI のモデル(GGUF)を作る(docs/adr/0128)。中身は Windows 版と同じ 3 つで、作り方も CI
 # (.github/workflows/mozc-windows.yml の「モデルを作る」「LLM を作る」)と同じ。モデルはコミットしない。
 #
 # 使い方: build_models.sh   (先に build_llama.sh を実行する。出力は target/kotori/*.gguf)
