@@ -383,6 +383,11 @@ impl JudgeWorker {
         self.ready.load(AtomicOrdering::Acquire)
     }
 
+    /// まだ読み込んでいるか(読めたときも、読めなかったときも `false`)。
+    fn is_loading(&self) -> bool {
+        self.done_init.0.lock().is_ok_and(|done| !*done)
+    }
+
     fn wait_init(&self) {
         let (lock, cv) = &*self.done_init;
         if let Ok(mut done) = lock.lock() {
@@ -664,6 +669,10 @@ impl Scorer for MultiModelScorer {
             cancel.clone(),
         )?;
         rx.recv().ok().flatten()
+    }
+
+    fn lm_loading(&self) -> bool {
+        self.judge.as_ref().is_some_and(JudgeWorker::is_loading)
     }
 
     fn converter_scores(

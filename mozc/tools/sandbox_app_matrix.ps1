@@ -10,8 +10,11 @@
 
   -Python は Python を入れたフォルダー(venv ではない方)、-Packages は Pillow の入った site-packages。
   Chrome は、手元に入っていれば読み取り専用で見せる。Sandbox には Edge しか入っていない。メモ帳(ストア版)もない。
+  -Engine に engine_stub.dll(mozc/tools/engine_stub.rs)を渡すと、AI の代わりに使い、校正の AI の項目(proofread_ai…)も試す。
   結果は <Out> に入る(apps.md・apps.json・画面の *.png・log.txt)。同時に 1 つしか動かない。
   外れがあれば 1 で終わる。
+  途中でやめるときは、wsb list で出る番号を wsb stop --id に渡し、<Out> に done.txt を置く。次は 10 秒ほど空けて始める(すぐに始めると、
+  窓だけが開いて、中の Windows が起動しない)。
 #>
 param(
   [Parameter(Mandatory = $true)][string[]]$Msi,
@@ -20,6 +23,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Packages,
   [string]$Apps = 'edge,edge_editable,chrome,wpf,edit,richedit',
   [string]$Cases = '',
+  [string]$Engine = '',
   [int]$TimeoutMinutes = 30
 )
 $ErrorActionPreference = 'Stop'
@@ -41,10 +45,21 @@ $names = foreach ($m in $Msi) {
   "C:\msi\$leaf"
 }
 
+$setEngine = ''
+if ($Engine) {
+  Copy-Item (Resolve-Path $Engine).Path "$work\script\engine.dll"
+  # どのアプリから起動した変換サーバーも、代わりのエンジンを使う。mitsume は、エンジンを使うかどうかの見分けにだけ要る。
+  $setEngine = @'
+foreach ($n in 'ASTERIA_ENGINE_DLL', 'ASTERIA_MITSUME_DLL') {
+  [Environment]::SetEnvironmentVariable($n, 'C:\script\engine.dll', 'Machine'); Set-Item "env:$n" 'C:\script\engine.dll'
+}
+'@
+}
 $list = ($names | ForEach-Object { "'$_'" }) -join ', '
 $caseArgs = if ($Cases) { ", '--cases', '$Cases'" } else { '' }
 @"
 `$env:PYTHONUTF8 = '1'; `$env:PYTHONDONTWRITEBYTECODE = '1'; `$env:PYTHONPATH = 'C:\packages'
+$setEngine
 `$argv = @('-u', 'C:\repo\mozc\tools\app_matrix.py', '--msi', $list, '--out', 'C:\result', '--apps', '$Apps'$caseArgs)
 & C:\python\python.exe @argv 2>&1 | ForEach-Object { "`$_" } | Out-File C:\out\log.txt -Encoding utf8
 "exit=`$LASTEXITCODE" | Out-File C:\out\log.txt -Append -Encoding utf8

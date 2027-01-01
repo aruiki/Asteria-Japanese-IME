@@ -15,6 +15,8 @@ import http.server
 import json
 import msvcrt
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -29,9 +31,9 @@ import asteria_paths  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 CLSID, PROFILE = "{2A1ADAE4-8061-4AC0-A7D4-713BF8DCB591}", "{455A87E7-275F-4582-92CB-6600917A436D}"
 TIP = f"0411:{CLSID}{PROFILE}"
-VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, down=0x28, left=0x25, end=0x23, convert=0x1C, ime_on=0x16,
-          ime_off=0x1A, kanji=0x19, hankaku=0xF4, shift=0x10, ctrl=0x11, a=0x41, tab=0x09, f7=0x76, home=0x24, hiragana=0xF2, f2=0x71, f5=0x74,
-          caps=0x14, eisu=0xF0, muhenkan=0x1D)
+VK = dict(enter=0x0D, space=0x20, esc=0x1B, back=0x08, delete=0x2E, up=0x26, down=0x28, left=0x25, right=0x27, end=0x23,
+          convert=0x1C, ime_on=0x16, ime_off=0x1A, kanji=0x19, hankaku=0xF4, shift=0x10, ctrl=0x11, a=0x41, b=0x42, z=0x5A, tab=0x09, home=0x24,
+          hiragana=0xF2, f2=0x71, f5=0x74, f6=0x75, f7=0x76, f8=0x77, f9=0x78, f10=0x79, caps=0x14, eisu=0xF0, muhenkan=0x1D, apps=0x5D)
 
 
 def disposable():
@@ -125,6 +127,15 @@ class Desk:
             if gap:
                 time.sleep(gap)
 
+    def write(self, text):
+        """文字をそのまま入れる(日本語入力を通さない)。日本語入力を切ってから呼ぶ。"""
+        units = text.encode("utf-16-le")
+        for ch in (int.from_bytes(units[n:n + 2], "little") for n in range(0, len(units), 2)):
+            down, up = _Input(type=1), _Input(type=1)
+            down.u.ki, up.u.ki = _Key(0, ch, 4, 0, 0), _Key(0, ch, 6, 0, 0)  # KEYEVENTF_UNICODE
+            self.send(down, up)
+            time.sleep(0.01)
+
     def click(self, x, y):
         self.u.SetCursorPos(x, y)
         time.sleep(0.08)
@@ -144,10 +155,10 @@ class Desk:
         self.u.GetClassNameW(h, b, 256)
         return b.value
 
-    def text(self, h):
+    def text(self, h, size=16384):
         """窓の文字(WM_GETTEXT)。止まっている窓は待たない。"""
-        b, got = ctypes.create_unicode_buffer(16384), ctypes.c_size_t()
-        self.u.SendMessageTimeoutW(h, 0x0D, 16384, ctypes.cast(b, ctypes.c_void_p), 2, 2000, ctypes.byref(got))
+        b, got = ctypes.create_unicode_buffer(size), ctypes.c_size_t()
+        self.u.SendMessageTimeoutW(h, 0x0D, size, ctypes.cast(b, ctypes.c_void_p), 2, 2000, ctypes.byref(got))
         return b.value
 
     def rect(self, h):
@@ -163,8 +174,33 @@ class Desk:
     def shown(self, name):
         return next((h for h in self.windows() if self.cls(h) == name and self.u.IsWindowVisible(h)), None)
 
+    def choose(self, *names):
+        """開いているメニューから、名前に names のどれかがある項目を選ぶ。矢印キーで選ぶ(場所は、窓の拡大率で食い違う)。"""
+        window = wait(lambda: self.shown("#32768"), 3)
+        need(window, "メニューが出ない")
+        got = ctypes.c_size_t()
+        self.u.SendMessageTimeoutW(window, 0x1E1, 0, None, 2, 2000, ctypes.byref(got))  # MN_GETHMENU
+        menu, items = w.HMENU(got.value), []
+        for n in range(self.u.GetMenuItemCount(menu)):
+            name = ctypes.create_unicode_buffer(256)
+            self.u.GetMenuStringW(menu, n, name, 256, 0x400)  # MF_BYPOSITION
+            items.append(name.value)
+        at = next((n for n, item in enumerate(items) if any(name in item for name in names)), None)
+        need(at is not None and not self.u.GetMenuState(menu, at, 0x400) & 3, f"選べる項目がない: {items}")
+        picked = lambda: self.u.GetMenuState(menu, at, 0x400) & 0x80  # MF_HILITE
+        for _ in items:
+            self.press("up")
+            if wait(picked, 0.3):
+                break
+        need(picked(), f"項目を選べない: {items[at]}")
+        self.press("enter")
+
     def candidates(self):
         return self.shown("KotoriCandidateWindow")
+
+    def notice(self):
+        """カーソルのそばの小さな札(入力モードの印も同じ窓)。"""
+        return self.shown("KotoriIndicatorWindow")
 
 
 # --- 入力先のアプリ ---------------------------------------------------------------------------
@@ -183,13 +219,15 @@ def error_dialogs(desk):
 class App:
     """入力先。開き方と、中の文字の読み方だけがアプリごとに違う。"""
     off_key = "ime_off"
-    skip = ()  # このアプリでは意味のない操作
+    skip = ()  # この名前で始まる操作は、このアプリでは意味がない
     only = ()  # 書いてあれば、この操作だけを試す
     also = ()  # 決まったアプリだけで試す操作のうち、試すもの
     first = "かな"  # MultiType で、開いてすぐに「kana」と打って Enter を押したときに入る文字
+    whole = False  # 校正で、選んだ所の全体を 1 つの変換中の文として開くか(ブラウザーと、その部品で作られたアプリ。docs/adr/0110)
 
     def __init__(self, desk, out, name, top):
         self.d, self.out, self.name, self.top = desk, out, name, top
+        self.kind = name.removesuffix("32")
         self.marker = f"asteria-{name}-{int(time.time() * 1000) % 10**8}"
         self.proc = self.hwnd = self.reopened = None
 
@@ -242,12 +280,15 @@ class App:
         self.d.click(*self.spot())
         need(wait(lambda: self.d.u.GetForegroundWindow() == self.hwnd, 3), "窓が前面にならない")
 
+    def select_all(self):
+        self.d.press("a", "ctrl")
+
     def clear(self):
         """欄を空にする。キーは前面の窓に届くので、先に focus() しておく。"""
         need(self.d.u.GetForegroundWindow() == self.hwnd, f"前面にない窓を空にしようとした: {self.name}")
         for _ in range(3):
             self.d.press("esc")
-        self.d.press("a", "ctrl")
+        self.select_all()
         self.d.press("delete")
         need(wait(lambda: self.text() == "", 4), f"欄を空にできない: {self.text()!r}")
 
@@ -273,12 +314,42 @@ class Notepad(App):
 
 class Host(App):
     """AppHosts.exe の窓(WPF・EDIT・RichEdit)。題に中身が出る。"""
+    exe = "AppHosts.exe"
 
     def launch(self):
-        self.proc = subprocess.Popen([str(self.out / "AppHosts.exe"), self.name, self.marker])
+        self.proc = subprocess.Popen([str(self.out / self.exe), self.kind, self.marker])
 
     def text(self):
         return self.d.text(self.hwnd).partition("|")[2].replace("\r\n", "\n")
+
+
+class Pair(Host):
+    """EDIT の上に、もう 1 つ EDIT がある窓。text() で読むのは下の欄。"""
+    only = ("proofread_other_box",)
+
+    def above(self):
+        return min((h for h in self.d.windows(self.hwnd) if "EDIT" in self.d.cls(h).upper()), key=lambda h: self.d.rect(h)[1])
+
+
+class Old(Host):
+    """昔の作り(ANSI)のアプリの EDIT。文字の場所を、字でなくバイトで数え、選んだ字を日本語入力に渡さない。
+
+    字を Shift_JIS で持つので、日本語の Windows でだけ試せる(GitHub の Windows は英語。Sandbox で試す)。
+    """
+
+    def launch(self):
+        need(ctypes.windll.kernel32.GetACP() == 932, "日本語の Windows でだけ試せる")
+        super().launch()
+
+    def select_all(self):  # Ctrl+A が効かない
+        self.d.press("home", "ctrl")
+        self.d.press("end", "ctrl", "shift")
+
+
+class Own(Host):
+    """自分で字を描くアプリ(サクラエディタや Excel など)の入力欄。文章の中の場所を、日本語入力に渡さない。"""
+    only = ("convert", "enter_twice", "cancel", "reconvert", "reconvert_by_app", "reconvert_from_off", "reconvert_cancel",
+            "proofread_whole", "proofread_from_off", "proofread_random")
 
 
 class Wpf(Host):
@@ -289,12 +360,17 @@ class Wpf(Host):
         self.d.press("hiragana" if on else "kanji", gap=0.4)
 
 
+def in_32_bits(app):
+    """同じ窓の、32 ビットのアプリ。昔の業務アプリはほとんどが 32 ビットで、日本語入力も 32 ビットの部品(mozc_tip32)を読み込む。"""
+    return type(app.__name__ + "32", (app,), {"exe": "AppHosts32.exe"})
+
+
 class Console(App):
     """コマンドの窓。1 行ずつ読むプログラムを動かし、受け取った行を見る。"""
     first = "kana"
     also = ("mt_command",)
-    skip = ("click_while_typing", "reconvert", "reconvert_cancel", "reconvert_sentence", "pick_with_mouse", "long_sentence",
-            "tab_prediction", "mode_per_app", "edit_after_commit", "type_over", "type_over_after_restart")
+    skip = ("click_while_typing", "reconvert", "pick_with_mouse", "long_sentence", "tab_prediction", "mode_per_app",
+            "edit_after_commit", "type_over", "proofread")
 
     def launch(self):
         self.file = Path(tempfile.mkdtemp()) / "lines.txt"
@@ -346,6 +422,7 @@ class Terminal(Console):
 class VSCode(App):
     """VS Code。すぐに保存する設定にして、ファイルの中身を見る。"""
     extension = "txt"
+    whole = True
 
     def launch(self):
         exe = os.environ.get("VSCODE_EXE", "")
@@ -380,17 +457,65 @@ PAGE = """<!doctype html><meta charset=utf-8><title>MARKER</title>
 FIELD<script>
 const f=document.querySelector('.f');let seq=0,log=[],composing=false;f.focus();
 const value=()=>f.value!==undefined?f.value:f.innerText.replace(/\\n$/,'').replace(/\\u00a0/g,' ');
-function send(){fetch('/state',{method:'POST',body:JSON.stringify({seq:++seq,value:value(),composing,log:log.slice(-60)})}).catch(()=>{})}
+const marked=()=>f.selectionEnd!==undefined?f.selectionEnd-f.selectionStart:getSelection().toString().length;
+const down=()=>Math.round(f.scrollTop+document.scrollingElement.scrollTop);
+let first=null;FIRST
+function send(){fetch('/state',{method:'POST',body:JSON.stringify({seq:++seq,value:value(),composing,marked:marked(),down:down(),first,html:f.innerHTML,log:log.slice(-60)})}).catch(()=>{})}
 for(const n of ['compositionstart','compositionupdate','compositionend','input','click','dblclick'])f.addEventListener(n,e=>{
  if(e.type=='compositionstart')composing=true;if(e.type=='compositionend')composing=false;
  log.push([e.type,e.data,e.inputType,value()]);send()});
+let later;const soon=()=>{clearTimeout(later);later=setTimeout(send,100)};
+document.addEventListener('selectionchange',soon);document.addEventListener('scroll',soon,true);
+document.addEventListener('keydown',e=>{if(e.key=='F9'){e.preventDefault(); // 字数の上限を、いまの字数にする。もう 1 度押すと、なくす
+ if(f.maxLength<0)f.maxLength=f.value.length;else f.removeAttribute('maxlength')}
+ if(e.key=='F8'){e.preventDefault();document.execCommand('insertText',false,'\\t')}}); // Tab キーでは、次の欄へ移る
 send();
+</script>"""
+
+
+# クリックされたら、はじめの行の、画面の中の場所を覚える(段落を 3 回のクリックで選ぶため)。
+FIRST_LINE = """document.addEventListener('mousedown',e=>{const r=devicePixelRatio;first=[Math.round((e.screenX-e.clientX+60)*r),Math.round((e.screenY-e.clientY+14)*r)]});"""
+
+# 文章をページが自分で持つ編集欄。Discord・Teams などの作りをまねて、段落ごとに箱を分け、変換が始まると選んでいる所を全部消し、
+# 決まった字をそこに入れる。変換中の所が、選んでいる所と違うと、ほかの字が消える(docs/adr/0110)。
+MODEL_PAGE = """<!doctype html><meta charset=utf-8><title>MARKER</title>
+<style>body{margin:0}.f{box-sizing:border-box;width:100vw;height:100vh;overflow:auto;white-space:pre-wrap;font:24px sans-serif;outline:0}</style>
+FIELD<script>
+const f=document.querySelector('.f');let seq=0,log=[],composing=false,text='',begin=0,end=0,seen=0,later,first=null;FIRST
+const shown=()=>composing?[...f.childNodes].map(p=>p.textContent).join('\\n'):text;
+function send(){fetch('/state',{method:'POST',body:JSON.stringify({seq:++seq,value:shown(),composing,marked:getSelection().toString().length,down:Math.round(f.scrollTop),first,html:f.innerHTML,log:log.slice(-60)})}).catch(()=>{})}
+const start=i=>text.split('\\n').slice(0,i).reduce((n,x)=>n+x.length+1,0);
+function count(node,at){if(node==f)return Math.min(start(at),text.length); // 文章の頭からの字数
+ let p=node;while(p.parentNode!=f)p=p.parentNode;const r=document.createRange();r.selectNodeContents(p);r.setEnd(node,at);
+ return start([...f.childNodes].indexOf(p))+r.toString().length}
+function read(){const s=getSelection();if(composing||!s.rangeCount||!f.contains(s.anchorNode))return;
+ const r=s.getRangeAt(0);seen=performance.now();begin=count(r.startContainer,r.startOffset);end=count(r.endContainer,r.endOffset)}
+document.addEventListener('selectionchange',()=>{clearTimeout(later);later=setTimeout(()=>{read();send()},Math.max(0,100-performance.now()+seen))});
+function render(){const want=text.split('\\n');while(f.childNodes.length>want.length)f.lastChild.remove(); // 変わった段落だけを書き直す
+ want.forEach((x,i)=>{let p=f.childNodes[i];if(!p||p.nodeName!='DIV'){const made=document.createElement('div');p?p.replaceWith(made):f.append(made);p=made}
+  if(!x)p.innerHTML='<br>';else if(p.textContent!=x||p.childNodes.length!=1||p.firstChild.nodeType!=3)p.textContent=x});
+ let n=begin,i=0;while(n>want[i].length)n-=want[i++].length+1;
+ const p=f.childNodes[i];getSelection().collapse(want[i]?p.firstChild:p,n)}
+function put(added){text=text.slice(0,begin)+added+text.slice(end);begin=end=begin+added.length;render()}
+f.addEventListener('compositionstart',e=>{log.push([e.type,e.data,begin,end]);
+ if(end>begin&&text[end-1]=='\\n'&&(!begin||text[begin-1]=='\\n'))end--; // 段落の終わりの改行まで選んでいたら、改行は残す
+ if(end>begin)put('');composing=true;send()});
+f.addEventListener('compositionupdate',e=>{log.push([e.type,e.data]);send()});
+f.addEventListener('compositionend',e=>{composing=false;put(e.data);log.push([e.type,e.data,text]);send()});
+f.addEventListener('beforeinput',e=>{if(e.isComposing||e.inputType.includes('Composition'))return;e.preventDefault();read();
+ if(e.inputType=='insertText')put(e.data);else if(e.inputType.startsWith('insert'))put('\\n');
+ else{if(begin==end)e.inputType.includes('Forward')?end++:begin=Math.max(0,begin-1);put('')}
+ log.push([e.inputType,e.data,text]);send()});
+for(const n of ['input','scroll'])f.addEventListener(n,send);
+render();f.focus();send();
 </script>"""
 
 
 class Web(App):
     """ブラウザー。ページが中身とイベントを手元のサーバーに送るので、読むために触らない。"""
+    whole = True
     paths = []
+    page = PAGE
     field = "<textarea class=f></textarea>"
 
     def options(self, profile):
@@ -402,7 +527,7 @@ class Web(App):
         self.state = {"seq": 0, "value": "", "log": []}
         self.asked = 0
         app = self
-        page = PAGE.replace("MARKER", self.marker).replace("FIELD", self.field).encode()
+        page = self.page.replace("MARKER", self.marker).replace("FIELD", self.field).replace("FIRST", FIRST_LINE, 1).encode()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -467,6 +592,14 @@ class EdgePassword(Edge):
     only = ("mt_password",)
 
 
+class EdgeModel(EdgeEditable):
+    page = MODEL_PAGE
+    only = ("convert", "leave_with_caret_back", "reconvert", "reconvert_from_off", "reconvert_cancel", "reconvert_leave", "proofread", "proofread_from_off",
+            "proofread_fast", "proofread_cancel", "proofread_type_on", "proofread_leave", "proofread_click_on", "proofread_part", "proofread_lines",
+            "proofread_far", "proofread_mouse", "proofread_random", "proofread_nothing", "proofread_notice", "proofread_ai", "proofread_ai_wait",
+            "proofread_ai_later", "proofread_ai_stop", "proofread_ai_leave", "proofread_ai_away")
+
+
 class Chrome(Web):
     paths = [r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
 
@@ -500,6 +633,10 @@ class Firefox(Web):
 class FirefoxDark(Firefox):
     field = DARK
     only = ("focus_mark",)
+
+
+class FirefoxModel(Firefox):
+    page, field, only = MODEL_PAGE, EdgeModel.field, EdgeModel.only
 
 
 # --- 操作 -------------------------------------------------------------------------------------
@@ -782,6 +919,22 @@ def leave_and_return(a):
     return "にほんご\n" if a.text().endswith("\n") else "にほんご"
 
 
+def leave_with_caret_back(a):
+    """打っている途中でカーソルを戻してから、別の窓へ移る。カーソルより後ろの字も消えない"""
+    a.d.type("nihonngo")
+    for _ in range(2):
+        a.d.press("left")
+    time.sleep(0.4)
+    a.other.focus()
+    time.sleep(0.6)
+    need(a.other.text() == "", f"別の窓に文字が入った: {a.other.text()!r}")
+    a.focus()
+    time.sleep(0.4)
+    a.d.press("enter")  # 移った時に確定していれば、ここで改行が入る。
+    whole = lambda: a.text().replace("\n", "") == "にほんご"
+    return a.text() if wait(whole, 3) else "にほんご"
+
+
 def click_while_typing(a):
     """打っている途中で、同じ欄の別の場所をクリックする"""
     a.d.type("aiu")
@@ -815,11 +968,19 @@ def toggle_key(a):
     return "abcかな"
 
 
-def select_converted(a):
+BY_APP = ("wpf", "edit", "own")  # F9 を押すと、アプリの側から選び直しを頼む窓(AppHosts.cs)
+
+
+def starters(a):
+    """選び直しと校正を始めるキー。"""
+    return ("convert", "f9") if a.kind in BY_APP else ("convert",)
+
+
+def select_converted(a, key="convert"):
     convert(a)
     need(wait(lambda: a.text() == "日本語", 5), f"最初の確定が違う: {a.text()!r}")
-    a.d.press("a", "ctrl")
-    a.d.press("convert", gap=0.8)
+    a.select_all()
+    a.d.press(key, gap=0.8)
 
 
 def reconvert(a):
@@ -829,12 +990,61 @@ def reconvert(a):
     return "日本語"
 
 
+def reconvert_from_off(a):
+    """日本語入力を切ってから、確定した文字を選んで変換キーを押しても、選び直せる"""
+    for key in starters(a):
+        a.clear()
+        convert(a)
+        need(wait(lambda: a.text() == "日本語", 5), f"最初の確定が違う: {a.text()!r}")
+        a.ime(False)
+        a.select_all()
+        a.d.press(key, gap=0.8)
+        a.d.press("enter")
+        need(a.settled() == "日本語", f"{key}: {a.text()!r}")
+    return "日本語"
+
+
 def reconvert_cancel(a):
     """選び直しを Esc でやめると、元の文字に戻る"""
     select_converted(a)
     for _ in range(3):
         a.d.press("esc")
     return "日本語"
+
+
+def typed_once(a, text):
+    """クリックした所に続けて打つ。それがどこか 1 か所にだけ入り、ほかの字は text のままか。"""
+    a.d.type("hai")
+    a.d.press("enter")
+    seen = a.settled()
+    need(seen.count("はい") == 1 and seen.replace("はい", "") == text, f"期待 {text!r} のどこかに「はい」 / 実際 {seen!r}")
+    return seen
+
+
+def reconvert_leave(a):
+    """選び直しの途中で、同じ欄の別の所をクリックしてすぐに打つと、見えていた字が残り、打った字はそこに入る"""
+    a.d.type("asuteria")
+    a.d.press("f7", gap=0.3)
+    a.d.press("enter")
+    need(wait(lambda: a.text() == "アステリア", 5), f"選ぶ前の字が違う: {a.text()!r}")
+    a.select_all()
+    a.d.press("convert", gap=0.8)
+    a.d.press("f6", gap=0.4)  # ひらがな。候補から選ぶと学習して、後の操作の答えが変わる
+    a.d.click(*a.spot())
+    return typed_once(a, "あすてりあ")
+
+
+def select_line(a, line, click=True):
+    """上から line 番目の段落を、後ろの改行まで選ぶ。ブラウザーのはじめの段落は、3 回のクリックで選ぶ。"""
+    if click and line == 0 and isinstance(a, Web):
+        for _ in range(3):
+            a.d.click(*a.state["first"])
+        time.sleep(0.3)
+        return
+    a.d.press("home", "ctrl")
+    for _ in range(line):
+        a.d.press("down")
+    a.d.press("down", "shift", gap=0.4)
 
 
 def reconvert_sentence(a):
@@ -851,7 +1061,7 @@ def reconvert_sentence(a):
     a.d.press("enter", gap=0.5)
     for want in (typed, fixed):
         need(wait(lambda: a.text() == typed, 5), f"選ぶ前の文が違う: {a.text()!r}")
-        a.d.press("a", "ctrl")
+        a.select_all()
         converted("convert", "reconvert-kept")
         if want == fixed:
             a.d.press("space")
@@ -1163,7 +1373,7 @@ def red_line(a):
 
 def see_line(a, want, where):
     """赤い線が付く(want が偽なら消える)のを待つ。"""
-    if a.name not in NO_RED_LINE:
+    if a.kind not in NO_RED_LINE:
         need(wait(lambda: red_line(a) == want, 20), f"赤い点線が{'付かない' if want else '残っている'}: {where}")
 
 
@@ -1199,7 +1409,7 @@ def mistake_tab(a):
     """言葉の間違い: Tab でも、打ったとおりの行のすぐ下に正しい形があり、もう一度 Tab を押すと選べる(#394)"""
     typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
     a.d.type("asunokaiginihakorerutoomoimasu")
-    if a.name in NO_RED_LINE:
+    if a.kind in NO_RED_LINE:
         time.sleep(12)  # 線が出ないアプリでは、裏の変換が終わる頃合いを見られない
     else:
         see_line(a, True, "ひらがなのうち")
@@ -1223,6 +1433,647 @@ def mistake_left(a):
             time.sleep(1)
         a.d.press("enter", gap=0.5)
     return "次の試合で汚名挽回したい次の試合で汚名返上したい"
+
+
+# 書き終えた文章の校正(docs/adr/0110)。2 文目には間違いがない。直すと、1 文目は字が増え、4 文目は減る。
+WRITTEN = ("明日の会議には来れると思います。", "天気がよい。", "次の試合で汚名挽回したい。", "今日は休まさせていただきます。")
+FIXED = ("明日の会議には来られると思います。", "天気がよい。", "次の試合で汚名返上したい。", "今日は休ませていただきます。")
+
+
+def text_box(a):
+    """窓の中の、EDIT か RichEdit。"""
+    return next(h for h in a.d.windows(a.hwnd) if "EDIT" in a.d.cls(h).upper())
+
+
+def write_text(a, sentences, between="", on=True):
+    """文章を入れる。on でなければ、日本語入力を切ったままにする。"""
+    a.ime(False)
+    for n, sentence in enumerate(sentences):
+        if n and between == "\n":
+            a.d.press("enter")
+        elif n and between and isinstance(a, (Web, Wpf)):
+            a.d.press("f8")  # タブを入れる
+        elif n and between:
+            a.d.u.SendMessageW(text_box(a), 0xC2, 1, between)  # EM_REPLACESEL
+        a.d.write(sentence)
+    if on:
+        a.ime(True)
+    text = between.join(sentences)
+    need(wait(lambda: a.text() == text, 5), f"文章が入らない: {a.text()!r}")
+
+
+def write_and_proofread(a, sentences, between="", key="convert", on=True):
+    """文章を入れ、全部を選んで変換キーを押す。"""
+    write_text(a, sentences, between, on)
+    a.select_all()
+    a.d.press(key)
+
+
+def under_word(a):
+    """一覧が、赤い点線の付いた言葉のすぐ下にあるか。何行もある文で、一覧が直す言葉を隠していないかを見る。"""
+    from PIL import ImageGrab
+    window, corner = a.d.candidates(), a.d.rect(a.hwnd)
+    if not window:
+        return False
+    left, top = (x - y for x, y in zip(a.d.rect(window)[:2], corner))
+    image = ImageGrab.grab(corner).convert("RGB")
+    for y in range(max(0, int(top) - 16), min(image.height, int(top) + 7)):
+        row = image.crop((0, y, image.width, y + 1)).getdata()
+        run = []  # 続いている赤い点
+        for x, (r, g, b) in enumerate(row):
+            if r > 180 and g < 110 and b < 110:
+                run = [*run, x] if run and x - run[-1] <= 8 else [x]
+                if len(run) >= 6 and abs(run[0] - left) < 50:  # 行の右端で折り返すと、1 字分の 7 点しか写らないことがある
+                    return True
+    return False
+
+
+def opened(a, sentences, picture, between=""):
+    """間違いのある文が開き、字はまだ変わっていない。一覧は、直す言葉のすぐ下にある。"""
+    need(wait(a.d.candidates, 10), f"一覧が開かない: {picture}")
+    see(a, between.join(sentences), picture, 0)
+    if a.kind not in (*NO_RED_LINE, "own"):  # own は、文章の中の場所を答えない
+        need(wait(lambda: under_word(a), 3), f"一覧が、直す言葉のすぐ下にない: {picture}")
+
+
+def finished(a, picture):
+    """終わって、札が出たところを撮る。"""
+    need(wait(lambda: not a.d.candidates(), 3), f"終わっても一覧が残っている: {picture}")
+    time.sleep(0.4)
+    shot(a.out / f"{a.name}-{picture}.png")
+
+
+def fix_and_go(a, gap=0.4, picture=""):
+    """開いている間違いを直して、次へ進む。picture があれば、直した所を撮る。"""
+    a.d.press("space", gap=gap)
+    if picture:
+        shot(a.out / f"{a.name}-{picture}.png")
+    a.d.press("enter", gap=gap)
+
+
+def proofread(a, key="convert"):
+    """書き終えた文章を選んで変換キー: 間違いの文が順に開き、Space で直し、Enter で次へ移る(docs/adr/0110)"""
+    write_and_proofread(a, WRITTEN, key=key)
+    opened(a, WRITTEN, "proofread-1")
+    fix_and_go(a, picture="proofread-1-fixed")
+    opened(a, FIXED[:2] + WRITTEN[2:], "proofread-2")
+    fix_and_go(a)
+    opened(a, FIXED[:3] + WRITTEN[3:], "proofread-3")
+    fix_and_go(a, 0.2)
+    finished(a, "proofread-done")
+    return "".join(FIXED)
+
+
+def proofread_by_app(a):
+    """選び直しをアプリの側から頼まれても、同じように順に直せる(Word や Excel の頼み方。wpf は TSF、edit は IMM32 で頼む)"""
+    if a.kind not in BY_APP:
+        raise Skipped
+    return proofread(a, key="f9")
+
+
+def proofread_by_menu(a):
+    """入力欄の右クリックのメニューの「再変換」でも、間違いを直せる"""
+    if a.kind not in ("edit", "old"):
+        raise Skipped
+    write_and_proofread(a, WRITTEN[:1], key="apps")
+    a.d.choose("再変換", "Reconver")
+    opened(a, WRITTEN[:1], "proofread-menu")
+    fix_and_go(a)
+    finished(a, "proofread-menu-done")
+    return FIXED[0]
+
+
+def proofread_whole(a):
+    """選んだ所しか分からない入力欄でも、1 行なら順に直せる。行をまたいだら、1 文ずつ選ぶように札で伝える"""
+    if a.kind != "own":
+        raise Skipped
+    # 尋ねられて字を渡すアプリ(サクラエディタなど)、尋ねられると自分から頼むアプリ(Excel)、メニューなどで頼むとき。
+    for way, key in (("f7", "convert"), ("f8", "convert"), ("f7", "f9")):
+        name = f"proofread-whole-{way}-{key}"
+        a.d.press(way)
+        write_and_proofread(a, WRITTEN, key=key)
+        for n in range(3):
+            opened(a, WRITTEN, f"{name}-{n + 1}")
+            fix_and_go(a)
+        finished(a, f"{name}-done")
+        need(a.text() == "".join(FIXED), f"直した文: 期待 {''.join(FIXED)!r} / 実際 {a.text()!r}")
+        a.clear()
+        write_and_proofread(a, WRITTEN, "\n", key)
+        need(wait(a.d.notice, 3), "札が出ない")
+        finished(a, f"{name}-lines")
+        need(a.text() == "\n".join(WRITTEN), f"開けない文章が変わった: {a.text()!r}")
+        a.clear()
+    return ""
+
+
+def reconvert_by_app(a):
+    """選び直しをアプリの側から頼まれ、間違いがなければ、ふつうの選び直しになる(Word や Excel の頼み方)"""
+    if a.kind not in BY_APP:
+        raise Skipped
+    select_converted(a, key="f9")
+    a.d.press("enter")
+    return "日本語"
+
+
+def proofread_from_off(a):
+    """日本語入力を切ったままでも校正できる(人が書いた文を読んでいるときは、切ってあることが多い)。間違いがなければ、切れたまま"""
+    for key in starters(a):
+        write_and_proofread(a, WRITTEN[2:], key=key, on=False)
+        opened(a, WRITTEN[2:], f"proofread-off-{key}")
+        fix_and_go(a)
+        fix_and_go(a, 0.2)
+        need(wait(lambda: not a.d.candidates(), 3), "終わっても一覧が残っている")
+        need(a.settled() == "".join(FIXED[2:]), f"{key}: {a.text()!r}")
+        a.clear()
+    write_and_proofread(a, FIXED, on=False)
+    need(wait(a.d.notice, 3), "札が出ない")
+    a.d.press("end", "ctrl")  # Firefox の End は、折り返した 1 行目の終わりへ行く
+    a.d.type("abc")
+    return "".join(FIXED) + "abc"
+
+
+def proofread_fast(a):
+    """校正で Space と Enter を続けて速く押しても、改行が入ったり、文がこわれたりしない"""
+    write_and_proofread(a, WRITTEN)
+    need(wait(a.d.candidates, 10), "一覧が開かない")
+    for _ in range(3):
+        fix_and_go(a, 0.02)
+    return "".join(FIXED)
+
+
+@contextlib.contextmanager
+def filled_up(a):
+    """欄の字数の上限を、いまの字数ぴったりにする。昔の作りの欄では、バイト数で数える。終わったら、上限をなくす。"""
+    def limit(on):
+        if isinstance(a, (Web, Wpf)):
+            a.d.press("f9" if isinstance(a, Web) else "f10")
+            return
+        size = len(a.text().encode("cp932")) if isinstance(a, Old) else len(a.text())
+        a.d.u.SendMessageW(text_box(a), 0xC5, size if on else 1000000, 0)  # EM_SETLIMITTEXT
+
+    limit(True)
+    try:
+        yield
+    finally:
+        limit(False)
+
+
+def proofread_full(a):
+    """字数の上限ぴったりまで書いた欄で、直すと 1 字増える文を直す: 終わりの字を、黙ってなくさない。窓に直接頼める欄では、書いた文に
+    戻し、ほかの欄では、入らなかったと札に出す(Ctrl+Z で書いた文に戻る)"""
+    if a.kind not in ("edit", "old", "richedit", "wpf", "edge", "chrome", "firefox"):
+        raise Skipped
+    text, fixed = "".join(WRITTEN[:2]), "".join(FIXED[:2])
+    write_text(a, WRITTEN[:2])
+    with filled_up(a):
+        a.select_all()
+        a.d.press("convert")
+        need(wait(a.d.candidates, 10), "一覧が開かない")
+        fix_and_go(a)
+        time.sleep(1)
+        shot(a.out / f"{a.name}-proofread-full.png")
+        time.sleep(2.5)  # 直した数の札は 2.5 秒で消える。入らなかったと伝える札は 6 秒出る
+        shown = a.d.notice()
+        now = a.settled()
+    if now == fixed:  # 上限を超えて入る欄
+        return fixed
+    need(shown, f"黙って字をなくした: {now!r}")
+    for _ in range(3):
+        if a.settled() == text:
+            break
+        a.d.press("z", "ctrl", gap=0.4)
+    return text
+
+
+def proofread_cancel(a):
+    """校正の途中で Esc: 開いていた文は書いたとおりに戻り、決めた文は直ったまま、そこで終わる"""
+    write_and_proofread(a, WRITTEN)
+    opened(a, WRITTEN, "proofread-cancel-1")
+    a.d.press("space", gap=0.4)
+    a.d.press("esc", gap=0.4)
+    finished(a, "proofread-cancel-2")
+    a.flush()
+    see(a, "".join(WRITTEN), "proofread-cancel-3", 0)
+    a.select_all()
+    a.d.press("convert")
+    for done in range(2, 4):
+        need(wait(a.d.candidates, 10), "一覧が開かない")
+        fix_and_go(a)
+        need(wait(a.d.candidates, 5), f"{done} つ目の一覧が開かない")
+    a.d.press("space", gap=0.4)
+    a.d.press("esc", gap=0.4)
+    finished(a, "proofread-cancel-4")
+    return "".join(FIXED[:3] + WRITTEN[3:])
+
+
+def proofread_type_on(a):
+    """校正の途中で続けて打つ: 見えているとおりに決まり、打った字が、変換中だった所のすぐ後ろに入る。ほかの文は書いたとおり"""
+    write_and_proofread(a, WRITTEN)
+    need(wait(a.d.candidates, 10), "一覧が開かない")
+    a.d.press("space", gap=0.4)
+    a.d.type("hai")
+    a.d.press("enter", gap=0.4)
+    finished(a, "proofread-type-on")
+    return FIXED[0] + ("".join(WRITTEN[1:]) + "はい" if a.whole else "はい" + "".join(WRITTEN[1:]))
+
+
+def proofread_leave(a):
+    """校正の途中で、ほかの所をクリックするか別の窓へ移ると、見えているとおりに残って、そこで終わる"""
+    write_and_proofread(a, WRITTEN)
+    opened(a, WRITTEN, "proofread-leave-1")
+    a.d.click(*a.spot())
+    finished(a, "proofread-leave-2")
+    a.select_all()
+    a.d.press("convert")
+    opened(a, WRITTEN, "proofread-leave-3")
+    fix_and_go(a)
+    opened(a, FIXED[:1] + WRITTEN[1:], "proofread-leave-4")
+    a.other.focus()
+    finished(a, "proofread-leave-5")
+    time.sleep(1)
+    need(a.other.text() == "", f"別の窓に文字が入った: {a.other.text()!r}")
+    a.focus()
+    time.sleep(1)
+    need(not a.d.candidates(), "戻ったら一覧が開いた")
+    return FIXED[0] + "".join(WRITTEN[1:])
+
+
+def proofread_click_on(a):
+    """校正の途中で、直してから同じ欄の別の所をクリックしてすぐに打つと、直した字が残り、打った字はそこに入る"""
+    write_and_proofread(a, WRITTEN)
+    opened(a, WRITTEN, "proofread-click")
+    a.d.press("space", gap=0.4)
+    a.d.click(*a.spot())
+    return typed_once(a, FIXED[0] + "".join(WRITTEN[1:]))
+
+
+def proofread_other_box(a):
+    """校正の途中で、直してから同じ窓の別の欄をクリックしてすぐに打つと、直した字は元の欄に、打った字は移った欄に入る"""
+    if not isinstance(a, Pair):
+        raise Skipped
+    above = a.above()
+    a.d.u.SendMessageW(above, 0x0C, 0, "")  # WM_SETTEXT
+    write_and_proofread(a, WRITTEN)
+    opened(a, WRITTEN, "proofread-box")
+    a.d.press("space", gap=0.4)
+    left, top, right, bottom = a.d.rect(above)
+    a.d.click((left + right) // 2, (top + bottom) // 2)
+    a.d.type("hai")
+    a.d.press("enter")
+    need(wait(lambda: a.d.text(above) == "はい", 5), f"移った欄の字が違う: {a.d.text(above)!r}")
+    return FIXED[0] + "".join(WRITTEN[1:])
+
+
+def proofread_part(a):
+    """文章の真ん中の 2 文だけを選んで校正すると、そこだけが直り、間違いのある前後の文もそのまま残る"""
+    write_text(a, WRITTEN)
+    a.d.press("home", "ctrl")
+    for _ in WRITTEN[0]:
+        a.d.press("right", gap=0.02)
+    for _ in WRITTEN[1] + WRITTEN[2]:
+        a.d.press("right", "shift", gap=0.02)
+    time.sleep(0.3)
+    a.d.press("convert")
+    opened(a, WRITTEN, "proofread-part")
+    fix_and_go(a, 0.5)
+    return WRITTEN[0] + WRITTEN[1] + FIXED[2] + WRITTEN[3]
+
+
+def nothing_in_line(a):
+    """直し終えたはじめの段落を、後ろの改行まで選んで変換キーを押すと、間違いがないことを札で伝える"""
+    need(wait(lambda: not a.composing() and not a.d.notice(), 60), "前の校正の札が消えない")
+    select_line(a, 0, click=not isinstance(a, Firefox))  # Firefox は、3 回のクリックでは改行を選ばない
+    a.d.press("convert")
+    need(wait(a.d.notice, 5), "間違いのない 1 行で、札が出ない")
+    time.sleep(0.4)
+    shot(a.out / f"{a.name}-proofread-line-nothing.png")
+    need(not a.d.candidates(), "間違いのない 1 行で、一覧が開いた")
+
+
+def proofread_lines(a):
+    """段落をまたいで校正しても、改行はそのまま残る。ブラウザーでは、開かずに札で伝え、1 段落ずつ選べば直せる"""
+    write_and_proofread(a, WRITTEN, "\n")
+    if not a.whole:
+        opened(a, WRITTEN, "proofread-lines", "\n")
+        for _ in range(3):
+            fix_and_go(a, 0.5)
+        nothing_in_line(a)
+        return "\n".join(FIXED)
+    need(wait(a.d.notice, 3), "札が出ない")
+    see(a, "\n".join(WRITTEN), "proofread-lines", 0)
+    need(not a.d.candidates(), "段落をまたいでいるのに、一覧が開いた")
+    now = list(WRITTEN)
+    for line in (0, 2, 3):
+        if line == 3:  # 最後の段落の後ろに、改行はない
+            a.d.press("end", "ctrl")
+            a.d.press("home", "shift", gap=0.4)
+        else:
+            select_line(a, line)
+        a.d.press("convert")
+        opened(a, now, f"proofread-lines-{line + 1}", "\n")
+        fix_and_go(a, 0.5)
+        now[line] = FIXED[line]
+    nothing_in_line(a)
+    return "\n".join(FIXED)
+
+
+def proofread_table(a):
+    """表のようにタブで区切った文章でも、間違いのある所が順に開き、タブはそのまま残る。RichEdit では、段落の中の改行でも試す。
+    ブラウザーでは、開かずに札で伝える"""
+    if a.kind not in ("edit", "old", "richedit", "wpf", "edge", "chrome", "firefox"):
+        raise Skipped
+    for between in ("\v", "\t") if a.kind == "richedit" else ("\t",):
+        a.clear()
+        write_and_proofread(a, WRITTEN, between)
+        if a.whole:
+            need(wait(a.d.notice, 3), "札が出ない")
+            see(a, between.join(WRITTEN), "proofread-table", 0)
+            need(not a.d.candidates(), "タブがあるのに、一覧が開いた")
+            return between.join(WRITTEN)
+        opened(a, WRITTEN, "proofread-table", between)
+        for _ in range(3):
+            fix_and_go(a, 0.5)
+        finished(a, "proofread-table-done")
+        need(a.settled() == between.join(FIXED), f"直した文: 期待 {between.join(FIXED)!r} / 実際 {a.text()!r}")
+    return between.join(FIXED)
+
+
+def proofread_far(a):
+    """直す文が画面の外にあっても、見える所まで動いてから開く。文章を選んだときの色は、開いたら消える"""
+    between = "" if a.whole else "\n"
+    written = (WRITTEN[0], *WRITTEN[1:2] * (60 if a.whole else 30), WRITTEN[2])
+    fixed = (FIXED[0], *written[1:-1], FIXED[2])
+
+    def looked(at_top, picture):
+        opened(a, written if at_top else fixed[:-1] + written[-1:], picture, between)
+        if isinstance(a, Web):
+            need(wait(lambda: a.state["marked"] == 0, 3), f"選んだときの色が残っている: {a.state['marked']} 字")
+            # カーソルが見える所まで動くので、いちばん上に戻っても 2 画素ほどずれる。
+            need(wait(lambda: (a.state["down"] < 20) == at_top, 3), f"開いた文が見えていない: {a.state['down']}")
+
+    write_and_proofread(a, written, between)
+    looked(True, "proofread-far-1")
+    fix_and_go(a)
+    looked(False, "proofread-far-2")
+    fix_and_go(a)
+    wait(lambda: not a.composing(), 60)  # まとめて開いたときは、AI が残りの文を見終えるまで、変換中のまま
+    return between.join(fixed)
+
+
+def proofread_style(a):
+    """太字の混ざった文を校正しても、太字がそのまま残る"""
+    if not isinstance(a, EdgeEditable):
+        raise Skipped
+    a.ime(False)
+    for n, part in enumerate(("明日の", "会議", "には", "来れる", "と思います。")):
+        if n:
+            a.d.press("b", "ctrl")
+        a.d.write(part)
+    a.ime(True)
+    a.select_all()
+    a.d.press("convert")
+    need(wait(a.d.candidates, 10), "一覧が開かない")
+    shot(a.out / f"{a.name}-proofread-style.png")
+    fix_and_go(a)
+    want = "明日の<b>会議</b>には<b>来られる</b>と思います。"
+    need(wait(lambda: a.state["html"] == want, 5), f"書式が変わった: {a.state['html']}")
+    return "明日の会議には来られると思います。"
+
+
+def click_row(a, window, row):
+    """候補の一覧の上から row 番目(0 か 1)をクリックする。"""
+    left, top, _, _ = a.d.rect(window)
+    a.d.click(left + 40, top + (15, 40)[row])
+
+
+def proofread_mouse(a):
+    """校正の一覧の 2 番目(正しい形)をクリックしても直り、Enter で次へ移る"""
+    write_and_proofread(a, WRITTEN)
+    for n in range(3):
+        opened(a, FIXED[:n + (n > 0)] + WRITTEN[n + (n > 0):], f"proofread-mouse-{n + 1}")
+        click_row(a, a.d.candidates(), 1)
+        time.sleep(0.4)
+        a.d.press("enter", gap=0.4)
+    finished(a, "proofread-mouse-done")
+    return "".join(FIXED)
+
+
+def proofread_nothing(a):
+    """間違いのない文章を選んで変換キー: 字は変わらず、一覧も開かない。選び直しのできない長い 1 文(古い入力欄)でも、札で伝える"""
+    write_and_proofread(a, FIXED)
+    time.sleep(1)
+    shot(a.out / f"{a.name}-proofread-nothing.png")
+    need(not a.d.candidates(), "間違いがないのに一覧が開いた")
+    if a.kind not in ("edit", "old", "richedit"):
+        return "".join(FIXED)
+    need(a.settled() == "".join(FIXED), "間違いがないのに、字が変わった")
+    a.clear()
+    write_and_proofread(a, (LONG,))
+    need(wait(a.d.notice, 5), "長い 1 文で、札が出ない")
+    shot(a.out / f"{a.name}-proofread-nothing-long.png")
+    return LONG
+
+
+def proofread_notice(a):
+    """長い文章を全部選ぶと、選んだ所の頭は窓の外にある。それでも、札は窓の中の見える所に出る"""
+    lines = FIXED[1:2] * 40
+    write_and_proofread(a, lines, "\n")
+    need(wait(a.d.notice, 3), "札が出ない")
+    time.sleep(0.3)
+    shot(a.out / f"{a.name}-proofread-notice.png")
+    window, box = a.d.rect(a.hwnd), a.d.rect(a.d.notice() or need(False, "札がすぐに消えた"))
+    need(window[0] - 20 <= box[0] and window[1] <= box[1] and box[3] <= window[3] + 80, f"札が窓の外に出た: 窓 {window}、札 {box}")
+    return "\n".join(lines)
+
+
+# AI が見つける変換の間違い(docs/adr/0111)。使い捨ての Windows では AI が動かないので、「機能は雨」「機能は雪」の「機能」だけを
+# 見つける代わりのエンジン(engine_stub.rs)を使う。「ゆっくり」のある文は、調べるのに 3 秒かかる。
+AI_WRITTEN = ("機能は雨だった。", "明日の会議には来れると思います。", "天気がよい。", "先週の機能は雪だった。")
+AI_FIXED = ("昨日は雨だった。", "明日の会議には来られると思います。", "天気がよい。", "先週の昨日は雪だった。")
+AI_SLOW = ("天気がよい。", "ゆっくり歩いた。", "先週の機能は雪だった。")
+AI_LATER = ("明日の会議には来れると思います。", "ゆっくり歩いた。", "ゆっくり休んだ。", "先週の機能は雪だった。")
+# 200 字を超える 1 文。AI は、100 字までに分けて調べる。古い入力欄では、長すぎて選び直しができない。
+LONG = ("朝は早く起きて窓を開け、庭の花に水をやり、お茶を飲んでから、近くの公園まで歩いて行き、池のそばのベンチに座って、持ってきた本を読み、昼になる"
+        "と家に戻って、家族と一緒に食事をして、午後は部屋の掃除をしたり、手紙を書いたり、古い写真を整理したりして、夕方には買い物に出かけ、夜は音楽を"
+        "聞きながら料理を作り、食べ終わると皿を洗って、日記を書き、窓の外の月を見てから、明日の支度をして、部屋の明かりを消して、静かに眠った。")
+# 漢字のない文。AI は調べないので、長い文章を早く調べ終える。
+HIRAGANA = ("あさははやくおきてまどをあけ、にわのはなにみずをやり、おちゃをのんでから、ちかくのこうえんまであるいていき、いけのそばのベンチにすわって、もってきた"
+            "ほんをよみ、ひるになるといえにもどって、かぞくといっしょにしょくじをして、ごごはへやのそうじをしたり、てがみをかいたりして、しずかにねむった。")
+
+
+def proofread_ai(a):
+    """校正: 言葉の間違いの文が先に開き、その後に、AI が見つけた変換の間違いの文が開く。前の文にも戻る(docs/adr/0111)"""
+    write_and_proofread(a, AI_WRITTEN)
+    # 全体を開くアプリでは、開いたときに AI が見つけていた所も、前から順に回る。
+    states = (AI_WRITTEN, AI_WRITTEN[:1] + AI_FIXED[1:3] + AI_WRITTEN[3:], AI_FIXED[:3] + AI_WRITTEN[3:])
+    for n, sentences in enumerate(states, 1):
+        if a.whole:
+            need(wait(a.d.candidates, 10), f"{n} つ目の一覧が開かない")
+            shot(a.out / f"{a.name}-proofread-ai-{n}.png")
+        else:
+            opened(a, sentences, f"proofread-ai-{n}")
+        fix_and_go(a)
+    finished(a, "proofread-ai-done")
+    return "".join(AI_FIXED)
+
+
+def proofread_ai_wait(a):
+    """AI が調べている間に Space と Enter を続けて押しても、選んだ文章は消えない。見つかったら開く"""
+    if a.whole:  # 段落をまたいでいれば、開かずに、見つけた言葉を札で伝える
+        write_and_proofread(a, AI_SLOW, "\n")
+        time.sleep(5)
+        see(a, "\n".join(AI_SLOW), "proofread-ai-lines", 0)
+        need(a.d.notice() and not a.d.candidates(), "見つけた言葉が札に出ない")
+        a.clear()
+    between = "" if a.whole else "\n"
+    write_and_proofread(a, AI_SLOW, between)
+    time.sleep(1)
+    for _ in range(3):
+        a.d.press("space", gap=0.15)
+        a.d.press("enter", gap=0.15)
+    see(a, between.join(AI_SLOW), "proofread-ai-wait", 0)
+    opened(a, AI_SLOW, "proofread-ai-found", between)
+    fix_and_go(a, 0.2)
+    finished(a, "proofread-ai-wait-done")
+    return between.join(AI_SLOW[:2] + AI_FIXED[3:])
+
+
+def proofread_ai_later(a):
+    """言葉の間違いを直し終えても AI がまだ調べているときは、直した所で待ち、見つかったら続きを開く"""
+    write_and_proofread(a, AI_LATER)
+    opened(a, AI_LATER, "proofread-ai-later-1")
+    fix_and_go(a, 0.2)
+    need(wait(lambda: not a.d.candidates() and a.d.notice(), 4), "待っていることが札に出ない")
+    opened(a, AI_FIXED[1:2] + AI_LATER[1:], "proofread-ai-later-2")
+    fix_and_go(a, 0.2)
+    finished(a, "proofread-ai-later-done")
+    return "".join(AI_FIXED[1:2] + AI_LATER[1:3] + AI_FIXED[3:])
+
+
+def proofread_ai_long(a):
+    """2 万字を超える文章では、AI は、はじめの約 2 万字だけを調べ、そう札に出す。後ろの文は、書いたとおりに残る。200 字を超える文の中の
+    間違いも見つける。欄の字数の上限を超えていれば、開かない(打ち直すと、選んだ字が消えて、もう入らない)"""
+    if a.kind not in ("edit", "old"):
+        raise Skipped
+    box = text_box(a)
+    before, after = ((LONG[:-1] + "、" + last, *[HIRAGANA] * 160, AI_WRITTEN[3]) for last in (AI_WRITTEN[3], AI_FIXED[3]))
+    try:
+        a.d.u.SendMessageW(box, 0x0C, 0, "\r\n".join(before))  # WM_SETTEXT
+        a.ime(True)
+        for limit, shown in ((100, a.d.notice), (1000000, a.d.candidates)):  # 欄の字数の上限
+            a.d.u.SendMessageW(box, 0xC5, limit, 0)  # EM_SETLIMITTEXT
+            a.select_all()
+            a.d.press("convert")
+            need(wait(shown, 20), f"上限 {limit}: 何も出ない")
+            time.sleep(0.5)
+            shot(a.out / f"{a.name}-proofread-ai-long-{limit}.png")
+            need(limit > 100 or not a.d.candidates(), "上限を超えた欄で、一覧が開いた")
+            need(a.d.text(box, 65536) == "\r\n".join(before), f"上限 {limit}: 直す前に、文が変わった")
+        fix_and_go(a, 0.2)
+        need(wait(a.d.notice, 20), "札が出ない")
+        time.sleep(1)
+        shot(a.out / f"{a.name}-proofread-ai-long-done.png")
+        need(a.d.text(box, 65536) == "\r\n".join(after), f"直した文が違う: {a.d.text(box, 65536)[:40]!r}")
+        need(not a.d.candidates(), "調べていないはずの文が開いた")
+    finally:
+        a.clear()
+    return ""
+
+
+def proofread_ai_stop(a):
+    """AI が調べている間に Esc を押すと、そこで終わる。後から勝手に開かない"""
+    write_and_proofread(a, AI_SLOW)
+    time.sleep(1)
+    a.d.press("esc", gap=0.4)
+    shot(a.out / f"{a.name}-proofread-ai-stop.png")
+    time.sleep(4)
+    need(not a.d.candidates(), "やめたのに一覧が開いた")
+    return "".join(AI_SLOW)
+
+
+def proofread_ai_leave(a):
+    """AI が調べている間にほかの所をクリックすると、札がすぐに消えて、そこで終わる。後から勝手に開かない"""
+    write_and_proofread(a, AI_SLOW)
+    need(wait(a.d.notice, 3), "札が出ない")
+    a.d.click(*a.spot())
+    need(wait(lambda: not a.d.notice(), 1), "ほかの所を選んだのに、札が残っている")
+    time.sleep(4)
+    need(not a.d.candidates(), "やめたのに一覧が開いた")
+    return "".join(AI_SLOW)
+
+
+def proofread_ai_away(a):
+    """AI が調べている間に別の窓へ移ると、そこで終わる。移った先でも、戻ってからも、勝手に開かず、すぐに打てる"""
+    write_and_proofread(a, AI_SLOW)
+    need(wait(a.d.notice, 3), "札が出ない")
+    a.other.focus()
+    time.sleep(4)
+    need(not a.d.candidates(), "別の窓に移ったのに一覧が開いた")
+    need(a.other.text() == "", f"別の窓に文字が入った: {a.other.text()!r}")
+    a.focus()
+    time.sleep(1)
+    need(not a.d.candidates(), "戻ったら一覧が開いた")
+    a.d.press("end", "ctrl")
+    a.d.type("hai")
+    a.d.press("enter")
+    return "".join(AI_SLOW) + "はい"
+
+
+# でたらめに試すときの文と、字が変わってよい言葉。ほかの字は、何をしても変わらない。
+MIXED = (*WRITTEN, *AI_WRITTEN, "「A社」に10,000円(税込)を払った。", "𠮷野家で、辛くて食べれないカレーが出た。")
+MAY_CHANGE = {"来れる": "来られる", "汚名挽回": "汚名返上", "休まさせて": "休ませて", "食べれない": "食べられない", "機能": "昨日"}
+
+
+def proofread_random(a):
+    """校正の途中で、でたらめな順にキーを押し、一覧をクリックし、窓を移っても、間違いの言葉のほかの字は変わらない(20 回)"""
+    rnd = random.Random(a.name)  # 外れたときに、同じ順でやり直せる
+    pool = [s for s in MIXED if not isinstance(a, Old) or s == s.encode("cp932", "ignore").decode("cp932")]
+    keys = ["space"] * 8 + ["enter"] * 5 + ["left", "right", "up", "down"] * 2 + ["tab", "home", "end", "f6", "back", "delete", "esc", "row", "row"]
+    for turn in range(20):
+        a.focus()
+        a.clear()
+        sentences = [*rnd.choices(pool, k=rnd.randint(0, 4)), rnd.choice((WRITTEN[0], *WRITTEN[2:]))]
+        rnd.shuffle(sentences)
+        between = "" if a.whole or a.kind == "own" else rnd.choice(("", "\n"))
+        text, did = between.join(sentences), []
+        write_and_proofread(a, sentences, between)
+        need(wait(a.d.candidates, 10), f"{turn}: 一覧が開かない: {text!r}")
+        for _ in range(rnd.randint(0, 12)):
+            window = wait(a.d.candidates, 0.6)
+            if not window:
+                break
+            did.append(rnd.choice(keys))
+            if did[-1] == "row":
+                click_row(a, window, rnd.randint(0, 1))
+            else:
+                a.d.press(did[-1], gap=rnd.choice((0.02, 0.1, 0.3)))
+            if did[-1] in ("enter", "esc", "back", "delete"):  # ここで終わったら、次のキーは欄に届いてしまう
+                time.sleep(0.4)
+        did.append(rnd.choice(("esc", "type", "click", "away", "off")) if wait(a.d.candidates, 0.6) else "esc")
+        if did[-1] == "type":
+            a.d.type("hai")
+            a.d.press("enter")
+        elif did[-1] == "click":
+            a.d.click(*a.spot())
+        elif did[-1] == "away":
+            a.other.focus()
+            time.sleep(0.5)
+            a.focus()
+        elif did[-1] == "off":
+            a.ime(False)
+        else:
+            a.d.press("esc")
+        words = re.split("(" + "|".join(MAY_CHANGE) + ")", text)
+        form = "".join(f"(?:{word}|{MAY_CHANGE[word]})" if word in MAY_CHANGE else re.escape(word) for word in words)
+        typed = did[-1] == "type"
+        kept = lambda: ("はい" in a.text()) == typed and re.fullmatch(form, a.text().replace("はい", "", 1)) and not a.composing()
+        message = lambda: f"{turn}: {did}: 元の文 {text!r} / 実際 {a.text()!r}"
+        need(wait(kept, 5), message())
+        time.sleep(0.3)  # 遅れて変わらないか
+        need(kept(), message())
+        need(not a.d.candidates(), f"終わったのに一覧が残っている: {message()}")
+        need(a.other.text() == "", f"別の窓に文字が入った: {a.other.text()!r}: {message()}")
+    return a.text()
 
 
 def click_back(a):
@@ -1742,14 +2593,21 @@ MULTITYPE_ONLY = [mt_command, mt_code, mt_code_string, mt_code_toggle, mt_passwo
 OUT_OF_ORDER = 3
 CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, type_over, off_at_once,
          switched_off_at_once, switched_off_while_typing, type_on_at_once, space_twice, space_twice_newline, cancel_at_once, fast_typing, go_on_typing,
-         backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
-         toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
-         window_below_lines,
-         katakana_key, tab_prediction, tab_at_once, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
+         backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, leave_with_caret_back, click_while_typing, latin_and_back,
+         toggle_key, reconvert, reconvert_by_app, reconvert_from_off, reconvert_cancel, reconvert_leave, reconvert_sentence, long_sentence,
+         space_through_sentence, focus_mark, window_below_lines,
+         katakana_key, tab_prediction, tab_at_once, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, proofread,
+         proofread_by_app, proofread_by_menu, proofread_whole, proofread_from_off, proofread_fast, proofread_full, proofread_cancel, proofread_type_on,
+         proofread_leave, proofread_click_on, proofread_other_box, proofread_part, proofread_lines, proofread_table, proofread_far, proofread_style,
+         proofread_mouse, proofread_nothing, proofread_notice, click_back, mode_per_app]
+if os.environ.get("ASTERIA_ENGINE_DLL"):
+    CASES += [proofread_ai, proofread_ai_wait, proofread_ai_later, proofread_ai_long, proofread_ai_stop, proofread_ai_leave, proofread_ai_away]
+LONG_CASES = [proofread_random]  # 1 つのアプリに 2〜3 分かかるので、--cases で名前を挙げたときだけ試す
 LAST = [window_restart, window_replaced, server_restart, type_over_after_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
-APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
-            chrome_dark=ChromeDark, firefox=Firefox, firefox_dark=FirefoxDark, vscode=VSCode, console=Console)
+APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, edge_model=EdgeModel,
+            chrome=Chrome, chrome_dark=ChromeDark, firefox=Firefox, firefox_dark=FirefoxDark, firefox_model=FirefoxModel, vscode=VSCode,
+            console=Console, pair=Pair, old=Old, own=Own, edit32=in_32_bits(Host), wpf32=in_32_bits(Wpf), old32=in_32_bits(Old))
 
 
 # --- 動かす -----------------------------------------------------------------------------------
@@ -1764,6 +2622,25 @@ def run(cmd, ok=(0,), **kw):
 def tasklist(*args):
     out = run(["tasklist", *args, "/FO", "CSV", "/NH"])
     return [line.strip('"').split('","') for line in out.splitlines() if line.startswith('"')]
+
+
+def modules(pid):
+    """プロセスが読み込んだ部品の名前。tasklist /M は、64 ビットの側から 32 ビットのアプリの部品を見せない。"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = w.HANDLE
+    k.K32EnumProcessModulesEx.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.c_void_p, w.DWORD]
+    k.K32GetModuleBaseNameW.argtypes = [w.HANDLE, w.HMODULE, w.LPWSTR, w.DWORD]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    process = k.OpenProcess(0x410, False, pid)  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+    if not process:
+        return []
+    try:
+        handles, size, name = (w.HMODULE * 4096)(), w.DWORD(), ctypes.create_unicode_buffer(260)
+        if not k.K32EnumProcessModulesEx(process, handles, ctypes.sizeof(handles), ctypes.byref(size), 3):  # LIST_MODULES_ALL
+            return []
+        return [name.value.lower() for h in handles[: size.value // ctypes.sizeof(w.HMODULE)] if k.K32GetModuleBaseNameW(process, h, name, 260)]
+    finally:
+        k.CloseHandle(process)
 
 
 def shot(path):
@@ -1817,10 +2694,10 @@ def ime_ready(a, keys="kana", want="かな"):
     raise Failed(f"日本語入力にならない: {seen!r}")
 
 
-def run_case(a, case, folder):
-    """1 回で通れば終わり。外れたら 3 回まで試し、いつも外れるのか、たまに外れるのかを分ける。"""
+def run_case(a, case, folder, tries):
+    """1 回で通れば終わり。外れたら tries 回まで試し、いつも外れるのか、たまに外れるのかを分ける。"""
     row = {"case": case.__name__, "about": case.__doc__, "attempts": []}
-    for attempt in range(3):
+    for attempt in range(tries):
         started = time.monotonic()
         try:
             if a.other.text():
@@ -1858,7 +2735,7 @@ def run_case(a, case, folder):
     return row
 
 
-def run_app(name, desk, out, cases, multitype=False, warm=()):
+def run_app(name, desk, out, cases, tries=3, multitype=False, warm=()):
     result = {"app": name, "cases": []}
     a = APPS[name](desk, out, name, 0)
     kind = "edit" if name == "notepad" else "notepad"
@@ -1878,11 +2755,11 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
         loaded = tasklist("/M", "mozc_tip64*")
         # コマンドの窓は、窓の持ち主として中で動くプログラムを返す。部品を読み込むのは、窓を描く conhost.exe のほう。
         result["tip_loaded"] = (any(r[0].lower() == "conhost.exe" for r in loaded) if name == "console"
-                                else str(desk.pid(a.hwnd)) in [r[1] for r in loaded])
+                                else any(m.startswith("mozc_tip32" if name.endswith("32") else "mozc_tip64") for m in modules(desk.pid(a.hwnd))))
         before = asteria_pids()
-        cases = [c for c in cases if c.__name__ not in a.skip and (c.__name__ in a.only if a.only else c not in MULTITYPE_ONLY or c.__name__ in a.also)]
+        cases = [c for c in cases if not c.__name__.startswith(a.skip) and (c.__name__ in a.only if a.only else c not in MULTITYPE_ONLY or c.__name__ in a.also)]
         for case in [c for c in cases if c not in LAST]:
-            row = run_case(a, case, out)
+            row = run_case(a, case, out, tries)
             if row is None:
                 continue
             result["cases"].append(row)
@@ -1894,7 +2771,7 @@ def run_app(name, desk, out, cases, multitype=False, warm=()):
             result["crashes"] = crashes()
             print(f"  {name}: 途中で入れ替わった {result['restarted']} {result['crashes']}", flush=True)
         for case in [c for c in cases if c in LAST]:
-            result["cases"].append(run_case(a, case, out))
+            result["cases"].append(run_case(a, case, out, tries))
             print(f"  {name:14}{case.__name__:20}{result['cases'][-1]['result']}", flush=True)
     except Skipped as e:
         print(f"  {name}: 試さない: {e}", flush=True)
@@ -1930,7 +2807,7 @@ def excel_like(out):
     return {"app": "excel_like", "cases": rows}
 
 
-def explorer_rename(desk, out):
+def explorer_rename(desk, out, tries=3):
     """エクスプローラーで名前を変える。Enter 1 回目で文字、2 回目で名前が決まる。"""
     rows = []
     folder = Path(tempfile.mkdtemp()) / f"asteria-rename-{os.getpid()}"
@@ -1942,7 +2819,7 @@ def explorer_rename(desk, out):
     time.sleep(3)  # 窓が出た直後は、一覧を選ぶキーを受け取らず、名前の変更が始まらないことがある(2026-12-30)。
     for name, keys, want in (("rename_convert", "nihonngo", "日本語"), ("rename_fast", "toukyou", "東京"), ("rename_cancel", "nihonngo", "a")):
         got = []
-        for attempt in range(3):
+        for attempt in range(tries):
             target = folder / "a"
             for old in folder.iterdir():
                 old.rmdir()
@@ -2111,13 +2988,18 @@ def failed(r):
 
 
 def prepare(msi, out):
-    net, bench = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319", ROOT / "eval" / "imebench"
-    csc = [str(net / "csc.exe"), "/nologo", "/platform:x64", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll"]
-    wpf = [f"/r:{net / 'WPF' / n}" for n in ("PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll")]
-    run([*csc, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'AppHosts.exe'}", str(bench / "AppHosts.cs")])
-    console = [x if x != "/target:winexe" else "/target:exe" for x in csc]
-    run([*console, *wpf, "/r:System.Xaml.dll", f"/out:{out / 'ConsoleHost.exe'}", str(bench / "AppHosts.cs")])
-    run([*csc, f"/out:{out / 'ExcelLikeProbe.exe'}", str(bench / "ExcelLikeProbe.cs")])
+    bench = ROOT / "eval" / "imebench"
+
+    def build(source, exe, bits=64, target="winexe"):
+        net = Path(os.environ["WINDIR"]) / ("Microsoft.NET/Framework64" if bits == 64 else "Microsoft.NET/Framework") / "v4.0.30319"
+        wpf = [f"/r:{net / 'WPF' / n}" for n in ("PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll")]
+        run([str(net / "csc.exe"), "/nologo", f"/platform:{'x64' if bits == 64 else 'x86'}", f"/target:{target}", "/r:System.Windows.Forms.dll",
+             "/r:System.Drawing.dll", *wpf, "/r:System.Xaml.dll", f"/out:{out / exe}", str(bench / source)])
+
+    build("AppHosts.cs", "AppHosts.exe")
+    build("AppHosts.cs", "AppHosts32.exe", bits=32)
+    build("AppHosts.cs", "ConsoleHost.exe", target="exe")
+    build("ExcelLikeProbe.cs", "ExcelLikeProbe.exe")
     # 変換サーバーが落ちたら、どこで落ちたかを調べられるように、Windows に中身を書き出させる。CPU によって使う部品が違うので、名前も残す。
     dumps = out / "dumps"
     dumps.mkdir(exist_ok=True)
@@ -2144,6 +3026,7 @@ def main():
     ap.add_argument("--apps", default=",".join([*(n for n in APPS if n not in MULTITYPE_APPS), *SPECIAL]))
     ap.add_argument("--multitype", action="store_true", help="MultiType をオンにして、その操作も試す")
     ap.add_argument("--cases", default="", help="打つ操作(付けなければ全部)。同じものを並べると、その回数だけ打つ")
+    ap.add_argument("--tries", type=int, default=3, help="外れた操作を試す回数。道具が最後まで動くかだけを見るときは 1")
     args = ap.parse_args()
     if not disposable():
         raise SystemExit("キーとマウスを送るので、使い捨ての Windows(GitHub Actions・Windows Sandbox)でだけ動かす")
@@ -2155,13 +3038,13 @@ def main():
         turn_on_multitype()
     desk = Desk()
     shot(out / "desktop.png")
-    named = {c.__name__: c for c in [*CASES, *LAST, *MULTITYPE, *MULTITYPE_ONLY]}
+    named = {c.__name__: c for c in [*CASES, *LAST, *MULTITYPE, *MULTITYPE_ONLY, *LONG_CASES]}
     cases = [named[n] for n in args.cases.split(",")] if args.cases else [*(MULTITYPE + MULTITYPE_ONLY if args.multitype else []), *CASES, *LAST]  # 同じ操作を並べれば、その回数だけ打つ(まれな外れを探すとき)。
     results = []
     for name in args.apps.split(","):
         started = time.monotonic()
         try:
-            results.append(SPECIAL[name](desk, out) if name in SPECIAL else run_app(name, desk, out, cases, args.multitype))
+            results.append(SPECIAL[name](desk, out) if name in SPECIAL else run_app(name, desk, out, cases, args.tries, args.multitype))
         except Failed as e:
             shot(out / f"{name}-start.png")
             results.append({"app": name, "cases": [], "error": str(e)})

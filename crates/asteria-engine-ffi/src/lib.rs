@@ -18,7 +18,7 @@ use asteria_dict::Dictionary;
 use asteria_engine::{
     idle_unload_duration, open_scorer, open_scorer_nonblocking, set_idle_unload_secs, AiOutcome,
     ChooseError, ChooseRequest, ChooseResult, Engine, EngineHandle, EngineStatus, KeyStroke,
-    LearnSegment, ManagedScorer, ScorerOptions, SentenceCandidate, Source, DEFAULT_K,
+    LearnSegment, ManagedScorer, ScorerOptions, SentenceCandidate, Source, Trial, DEFAULT_K,
     DEFAULT_LOAD_RETRY_COOLDOWN,
 };
 use asteria_learn::ContextHistory;
@@ -32,6 +32,7 @@ pub const NOT_READY: c_int = 1;
 pub const FAILED: c_int = 2;
 pub const TIMEOUT: c_int = 3;
 pub const INVALID: c_int = 4;
+pub const NO_AI: c_int = 5;
 
 pub const STATUS_LOADING: c_int = 0;
 pub const STATUS_READY: c_int = 1;
@@ -58,6 +59,17 @@ struct ResultChoice {
 pub struct AsteriaEngineResult {
     ai: c_int,
     choices: Vec<ResultChoice>,
+}
+
+struct Miswritten {
+    begin: u32,
+    length: u32,
+    right: CString,
+}
+
+/// 書き終えた文の、変換の間違い(C には中身を見せない)。
+pub struct AsteriaEngineMiswritten {
+    found: Vec<Miswritten>,
 }
 
 #[repr(C)]
@@ -475,12 +487,142 @@ pub unsafe extern "C" fn asteria_engine_choose(
                 unsafe { *out = boxed };
                 OK
             }
-            Err(ChooseError::NotReady) => NOT_READY,
-            Err(ChooseError::Timeout) => TIMEOUT,
-            Err(ChooseError::Failed(_) | ChooseError::Disconnected) => FAILED,
+            Err(e) => failure(&e),
         }
     }))
     .unwrap_or(FAILED)
+}
+
+fn failure(e: &ChooseError) -> c_int {
+    match e {
+        ChooseError::NotReady => NOT_READY,
+        ChooseError::Timeout => TIMEOUT,
+        ChooseError::NoAi => NO_AI,
+        ChooseError::Failed(_) | ChooseError::Disconnected => FAILED,
+    }
+}
+
+fn to_miswritten(found: &[Trial]) -> AsteriaEngineMiswritten {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    AsteriaEngineMiswritten {
+        found: found
+            .iter()
+            .map(|t| Miswritten {
+                begin: count(t.at.start),
+                length: count(t.at.len()),
+                right: cstring(&t.right),
+            })
+            .collect(),
+    }
+}
+
+/// # Safety
+/// `engine` は open が返したもの。文字列は NULL か有効な NUL 終端の UTF-8。`out` は書き込める場所。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_find_miswritten(
+    engine: *mut AsteriaEngine,
+    left: *const c_char,
+    reading: *const c_char,
+    text: *const c_char,
+    timeout_ms: u32,
+    out: *mut *mut AsteriaEngineMiswritten,
+) -> c_int {
+    if engine.is_null() || out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: out は書き込める場所(関数の約束)。失敗のときも NULL にしておく。
+    unsafe { *out = std::ptr::null_mut() };
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は関数の約束どおりの有効なポインタ。
+        let (left, reading, text) = unsafe { (opt_str(left), opt_str(reading), opt_str(text)) };
+        let (Some(reading), Some(text)) = (reading, text) else {
+            return INVALID;
+        };
+        // SAFETY: engine は open が返した生きているもの。
+        let handle = unsafe { &(*engine).handle };
+        let timeout = Duration::from_millis(u64::from(timeout_ms));
+        match handle.find_miswritten(reading, text, left.unwrap_or(""), timeout) {
+            Ok(found) => {
+                let boxed = Box::into_raw(Box::new(to_miswritten(&found)));
+                // SAFETY: out は書き込める場所。
+                unsafe { *out = boxed };
+                OK
+            }
+            Err(e) => failure(&e),
+        }
+    }))
+    .unwrap_or(FAILED)
+}
+
+/// i 番目の間違い。範囲の外や NULL なら `None`。
+///
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。
+unsafe fn miswritten<'a>(
+    found: *const AsteriaEngineMiswritten,
+    i: usize,
+) -> Option<&'a Miswritten> {
+    if found.is_null() {
+        return None;
+    }
+    // SAFETY: NULL でない found は find_miswritten が返した生きているもの。
+    unsafe { &*found }.found.get(i)
+}
+
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_miswritten_count(
+    found: *const AsteriaEngineMiswritten,
+) -> usize {
+    if found.is_null() {
+        return 0;
+    }
+    // SAFETY: NULL でない found は find_miswritten が返した生きているもの。
+    unsafe { &*found }.found.len()
+}
+
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_miswritten_begin(
+    found: *const AsteriaEngineMiswritten,
+    i: usize,
+) -> u32 {
+    // SAFETY: 関数の約束どおり。
+    unsafe { miswritten(found, i) }.map_or(0, |m| m.begin)
+}
+
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_miswritten_length(
+    found: *const AsteriaEngineMiswritten,
+    i: usize,
+) -> u32 {
+    // SAFETY: 関数の約束どおり。
+    unsafe { miswritten(found, i) }.map_or(0, |m| m.length)
+}
+
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。返した文字列は free するまで有効。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_miswritten_right(
+    found: *const AsteriaEngineMiswritten,
+    i: usize,
+) -> *const c_char {
+    // SAFETY: 関数の約束どおり。
+    unsafe { miswritten(found, i) }.map_or(std::ptr::null(), |m| m.right.as_ptr())
+}
+
+/// # Safety
+/// `found` は NULL か find_miswritten が返したもの。1 回だけ呼ぶ。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_miswritten_free(found: *mut AsteriaEngineMiswritten) {
+    if !found.is_null() {
+        // SAFETY: find_miswritten が Box::into_raw で渡したもの。
+        drop(unsafe { Box::from_raw(found) });
+    }
 }
 
 /// 結果の i 番目の候補。範囲の外や NULL なら `None`。

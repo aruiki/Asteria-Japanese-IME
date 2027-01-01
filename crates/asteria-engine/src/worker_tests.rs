@@ -413,3 +413,129 @@ fn prewarm_files_stops_cleanly_on_drop() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 文の自然さを比べる AI が、変換用の AI より遅れて使えるようになる採点器。
+struct LateLlm {
+    ready_at: Instant,
+    alive: Arc<AtomicUsize>,
+}
+
+impl Drop for LateLlm {
+    fn drop(&mut self) {
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Scorer for LateLlm {
+    fn score(&mut self, request: &RerankRequest, _cancel: &CancelToken) -> Option<Vec<f32>> {
+        Some(vec![0.0; request.candidates.len()])
+    }
+
+    fn lm_loading(&self) -> bool {
+        Instant::now() < self.ready_at
+    }
+
+    fn lm_scores(&mut self, _: &str, texts: &[String], _: &CancelToken) -> Option<Vec<f32>> {
+        if self.lm_loading() {
+            return None;
+        }
+        let sure = |t: &String| if t.ends_with("天気") { 20.0 } else { 0.0 };
+        Some(texts.iter().map(sure).collect())
+    }
+
+    fn converter_scores(&mut self, r: &RerankRequest, c: &CancelToken) -> Option<Vec<f32>> {
+        self.lm_scores("", &r.candidates, c)
+    }
+}
+
+/// 打たない間に採点器を外すエンジン。`load` が採点器を作る(引数は、作った数を数える所)。
+fn unloading_engine<F>(alive: &Arc<AtomicUsize>, mut load: F) -> EngineHandle
+where
+    F: FnMut(Arc<AtomicUsize>) -> anyhow::Result<Box<dyn Scorer>> + Send + 'static,
+{
+    let alive = Arc::clone(alive);
+    let handle = EngineHandle::spawn_managed(move || {
+        let engine = Engine::new(test_dict(), None, ScoreWeights::default(), DEFAULT_K);
+        let managed = ManagedScorer {
+            loader: Box::new(move |_| {
+                let scorer = load(Arc::clone(&alive))?;
+                alive.fetch_add(1, Ordering::SeqCst);
+                Ok((scorer, ScoreWeights::default()))
+            }),
+            idle_unload: Some(Duration::from_millis(80)),
+            retry_cooldown: Duration::from_millis(50),
+            prewarm_files: Vec::new(),
+        };
+        Ok((engine, Some(managed)))
+    });
+    wait_ready(&handle);
+    handle
+}
+
+fn find(handle: &EngineHandle) -> Result<Vec<Trial>, ChooseError> {
+    handle.find_miswritten("キョウハテンキ", "今日は転機", "", Duration::from_secs(5))
+}
+
+#[test]
+fn proofreading_reloads_the_ai_that_was_unloaded_while_idle() {
+    let alive = Arc::new(AtomicUsize::new(0));
+    let handle = unloading_engine(&alive, |alive| {
+        Ok(Box::new(LateLlm {
+            ready_at: Instant::now() + Duration::from_millis(60),
+            alive,
+        }))
+    });
+    for _ in 0..2 {
+        // 外してある間に頼んでも、「AI がない」とは答えない。比べる AI がそろうまでは「読み込み中」。
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
+        assert_eq!(find(&handle), Err(ChooseError::NotReady));
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+        // 待っている間も、変換はすぐに通る。
+        assert!(handle.choose(req("キョウ"), Duration::from_secs(2)).is_ok());
+        assert!(wait_until(|| find(&handle) != Err(ChooseError::NotReady)));
+        let found = find(&handle).unwrap();
+        assert_eq!((found.len(), found[0].right.as_str()), (1, "天気"));
+        // 調べ終わって時間がたてば、また外す。
+        assert!(wait_until(|| alive.load(Ordering::SeqCst) == 0));
+    }
+}
+
+#[test]
+fn proofreading_keeps_the_ai_loaded_while_it_works() {
+    let alive = Arc::new(AtomicUsize::new(0));
+    let handle = unloading_engine(&alive, |alive| {
+        Ok(Box::new(LateLlm {
+            ready_at: Instant::now(),
+            alive,
+        }))
+    });
+    // 外すまでの時間より短い間を空けて、長く調べ続ける。
+    for _ in 0..8 {
+        assert!(find(&handle).is_ok());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn proofreading_tries_again_later_when_the_ai_cannot_be_loaded() {
+    let alive = Arc::new(AtomicUsize::new(0));
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&loads);
+    let handle = unloading_engine(&alive, move |alive| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            anyhow::bail!("ゲームが GPU のメモリを使い切っている");
+        }
+        Ok(Box::new(LateLlm {
+            ready_at: Instant::now(),
+            alive,
+        }))
+    });
+    // この文は調べられない。「AI がない PC」とは答えないので、呼ぶ側はこの後も頼む。続けて何度も読み込まない。
+    for _ in 0..3 {
+        assert!(matches!(find(&handle), Err(ChooseError::Failed(_))));
+    }
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(70));
+    assert_eq!(find(&handle).map(|found| found.len()), Ok(1));
+}
