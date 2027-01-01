@@ -25,12 +25,27 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          function Wait-Defender {
+            foreach ($i in 1..40) {
+              if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend -ErrorAction SilentlyContinue }
+              $st = Get-MpComputerStatus -ErrorAction SilentlyContinue
+              if ($st.AntivirusEnabled -and $st.AntivirusSignatureVersion -and $st.RealTimeProtectionEnabled) { "動いた($($i * 5) 秒)"; return }
+              Start-Sleep 5
+            }
+            "待っても動かない: $((Get-Service WinDefend).Status)"
+          }
           '--- 始めの状態'
+          Get-Service WinDefend | Format-List Status, StartType
           Get-MpPreference | Format-List ExclusionPath, DisableRealtimeMonitoring, MAPSReporting, SubmitSamplesConsent, DisableArchiveScanning
           foreach ($p in @((Get-MpPreference).ExclusionPath)) { if ($p) { Remove-MpPreference -ExclusionPath $p } }
           # クラウドの判定は使うが、ファイルは送らない。
           Set-MpPreference -DisableRealtimeMonitoring $false -MAPSReporting Advanced -SubmitSamplesConsent NeverSend -DisableArchiveScanning $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false
+          Wait-Defender
           Update-MpSignature
+          Start-Sleep 20
+          Wait-Defender
+          # 更新で設定が戻っていないかも見て、もう一度そろえる。
+          foreach ($p in @((Get-MpPreference).ExclusionPath)) { if ($p) { Remove-MpPreference -ExclusionPath $p } }
           '--- 変えた後'
           Get-MpPreference | Format-List ExclusionPath, DisableRealtimeMonitoring, MAPSReporting, SubmitSamplesConsent, DisableArchiveScanning
           Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
@@ -38,6 +53,11 @@ jobs:
           if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
           "MP=$mp" >> $env:GITHUB_ENV
           & $mp -ValidateMapsConnection
+          foreach ($q in 'C:\t', 'C:\Windows') { & $mp -CheckExclusion -Path $q; "除外の確認 $q exit=$LASTEXITCODE" }
+          Add-MpPreference -ExclusionPath C:\excluded-for-test
+          & $mp -CheckExclusion -Path C:\excluded-for-test; "除外した場所の確認 exit=$LASTEXITCODE"
+          Remove-MpPreference -ExclusionPath C:\excluded-for-test
+          exit 0
       - name: 検査が効いているか(無害な検査用の文字列 EICAR)
         shell: pwsh
         run: |
@@ -65,6 +85,14 @@ jobs:
             '{0} exit={1} {2}' -f $f.Name, $c, (($o | Where-Object { $_ -match 'threat|fail|skip' }) -join ' / ')
           }
           "mozc_tool.exe が残っているか: $(Test-Path C:\t\ext\PFiles\Asteria\mozc_tool.exe)"
+          exit 0
+      - name: 公開前に調べる道具を試す
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          python mozc/tools/scan_release.py --local C:\t\msi\Asteria64.msi --work C:\t\work
+          "道具の終了コード=$LASTEXITCODE"
           exit 0
       - name: 入れて、設定画面を開く(報告と同じ経路)
         shell: pwsh
