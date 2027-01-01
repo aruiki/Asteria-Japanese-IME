@@ -242,19 +242,27 @@ impl ZenzScorer {
         let Ok(prefix) = self.build_prefix(left_context, reading) else {
             return Vec::new();
         };
-        let mut drafts: Vec<Vec<i32>> = self.last_generated.clone();
-        for s in draft_surfaces.iter().take(4) {
-            if let Ok(toks) = self.model.tokenize(&normalize(s), false) {
-                if !toks.is_empty() && !drafts.contains(&toks) {
-                    drafts.push(toks);
-                }
-            }
-        }
+        // Apple Silicon の短い変換では下書きの外れた部分まで計算するより、
+        // 同じ幅のビームを 1 ステップずつ進める方が速い。
+        let direct = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && reading.chars().count() <= 80
+            && crate::ffi::has_gpu();
         let draft_tokens = std::env::var("ASTERIA_LM_DRAFT")
             .ok()
             .or_else(|| std::env::var("KOTORI_LM_DRAFT").ok())
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(10);
+            .unwrap_or(if direct { 0 } else { 10 });
+        let mut drafts = Vec::new();
+        if draft_tokens > 0 {
+            drafts.clone_from(&self.last_generated);
+            for s in draft_surfaces.iter().take(4) {
+                if let Ok(toks) = self.model.tokenize(&normalize(s), false) {
+                    if !toks.is_empty() && !drafts.contains(&toks) {
+                        drafts.push(toks);
+                    }
+                }
+            }
+        }
 
         let eos = self.model.eos();
         let max_steps = reading.chars().count() + 8;

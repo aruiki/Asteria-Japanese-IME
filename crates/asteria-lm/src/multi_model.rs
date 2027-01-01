@@ -727,7 +727,14 @@ impl MultiModelScorer {
             } else {
                 Vec::new()
             };
-        let prescore_rx = if !prescore_list.is_empty() {
+        // Metal では同じ GPU に生成と採点を同時投入すると生成が遅れる。
+        // 短い読みは最終候補が決まってから判定役を一度だけ呼ぶ。
+        // 先行分を採点する前提の判定条件・差分文字数の予算は維持する。
+        let batch_judge = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && self.has_gpu
+            && reading_chars <= 80
+            && !prescore_list.is_empty();
+        let prescore_rx = if !batch_judge && !prescore_list.is_empty() {
             self.judge.as_ref().and_then(|j| {
                 j.submit(
                     request.left_context.clone(),
@@ -889,7 +896,7 @@ impl MultiModelScorer {
         let mut cached_llm: HashMap<String, f32> = HashMap::new();
         if let Some(rx) = prescore_rx {
             if let Ok(Some(scores)) = rx.recv() {
-                for (c, s) in prescore_list.into_iter().zip(scores) {
+                for (c, s) in prescore_list.iter().cloned().zip(scores) {
                     cached_llm.insert(c, s);
                 }
             }
@@ -920,6 +927,7 @@ impl MultiModelScorer {
             && candidates.len() >= 2
             && params.llm_top > 0
             && (has_swap
+                || batch_judge
                 || !cached_llm.is_empty()
                 || top_gap <= z_margin
                 || (!request.left_context.is_empty() && top_gap <= z_margin + 4.0));
@@ -966,7 +974,9 @@ impl MultiModelScorer {
                 let mut used = 0usize;
                 let mut kept = 0usize;
                 eval_indices.retain(|&idx| {
-                    let cost = if cached_llm.contains_key(&candidates[idx]) {
+                    let cost = if cached_llm.contains_key(&candidates[idx])
+                        || (batch_judge && prescore_list.contains(&candidates[idx]))
+                    {
                         0
                     } else {
                         let chars: Vec<char> = candidates[idx].chars().collect();
