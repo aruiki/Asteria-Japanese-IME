@@ -3,7 +3,7 @@
 - 状態: 採用。2 の窓と Tab での直し方、「出ないとき」の 1 つ目は、[0106](0106-mistakes-while-typing.md) で置き換えた(赤い点線だけにし、もう一度の Space で直す)
 - 日付: 2026-12-24
 - 関係: #394(開発を支援した人の要望)、[カード 103](../tasks/done/103-point-out-mistakes.md)。`docs/SPEC.md` の 2.3 で扱わないとしていた
-  「校正支援」を、ここから扱う。続きは[カード 105](../tasks/105-proofreading.md)(書き終えた文の校正)
+  「校正支援」を、ここから扱う。続きは[カード 105](../tasks/done/105-proofreading.md)(書き終えた文の校正)
 - 検証: [docs/verification/wording-check-20261224.md](../verification/wording-check-20261224.md)
 
 ## 背景

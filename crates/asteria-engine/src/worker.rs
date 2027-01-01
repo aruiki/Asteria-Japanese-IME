@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use asteria_lm::rerank::{Generation, Scorer};
+use asteria_lm::rerank::{CancelToken, Generation, Scorer};
 use asteria_lm::ScoreWeights;
 
-use crate::{knobs, ChooseRequest, ChooseResult, Engine, LearnSegment};
+use crate::{knobs, ChooseRequest, ChooseResult, Engine, LearnSegment, Trial};
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
@@ -101,15 +101,17 @@ pub enum EngineStatus {
     Failed(String),
 }
 
-/// 文を選べなかった理由。
+/// 文を選べなかった(変換の間違いを探せなかった)理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChooseError {
-    /// まだ読み込み中。
+    /// まだ読み込み中(校正では、打たない間に外した AI を読み込み直している間も)。
     NotReady,
     /// 読み込みに失敗した。
     Failed(String),
-    /// 時間の上限を超えた(走っていた採点は打ち切った)。
+    /// 時間の上限を超えたか、変換に譲った(走っていた採点は打ち切った)。
     Timeout,
+    /// 文の自然さを比べる AI がない PC。
+    NoAi,
     /// スレッドが止まっている。
     Disconnected,
 }
@@ -121,6 +123,13 @@ enum Job {
         /// 呼ぶ側が答えをあきらめる時刻。
         deadline: Instant,
         reply: mpsc::Sender<Result<ChooseResult, ChooseError>>,
+    },
+    FindMiswritten {
+        reading: String,
+        surface: String,
+        left_context: String,
+        cancel: CancelToken,
+        reply: mpsc::Sender<Result<Vec<Trial>, ChooseError>>,
     },
     Learn {
         reading: String,
@@ -186,6 +195,8 @@ impl Drop for PrewarmGuard {
 pub struct EngineHandle {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     generation: Generation,
+    /// 書き終えた文を調べる要求の世代。変換が来たら進めて、そちらに譲る。
+    proofreading: Generation,
     status: Arc<Mutex<EngineStatus>>,
     pending_idle_unload: Arc<Mutex<Option<Option<Duration>>>>,
     stop_prewarm: Arc<AtomicBool>,
@@ -266,6 +277,7 @@ impl EngineHandle {
         Self {
             jobs: Mutex::new(Some(tx)),
             generation,
+            proofreading: Generation::new(),
             status,
             pending_idle_unload,
             stop_prewarm,
@@ -300,8 +312,9 @@ impl EngineHandle {
             EngineStatus::Failed(e) => return Err(ChooseError::Failed(e)),
             EngineStatus::Ready => {}
         }
-        // 前の要求がまだ走っていれば打ち切る(新しい読みのほうが大事)。
+        // 前の要求がまだ走っていれば打ち切る(新しい読みのほうが大事)。書き終えた文を調べていれば、それも止める。
         let generation = self.generation.advance();
+        self.proofreading.advance();
         let (reply, rx) = mpsc::channel();
         if !self.send(Job::Choose {
             request,
@@ -316,6 +329,44 @@ impl EngineHandle {
             Err(RecvTimeoutError::Timeout) => {
                 // この要求だけを打ち切る。別のスレッドの新しい要求が始まっていれば、そちらは止めない。
                 self.generation.cancel(generation);
+                Err(ChooseError::Timeout)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(ChooseError::Disconnected),
+        }
+    }
+
+    /// 書き終えた文 `surface`(読み `reading`)の、変換の間違いを前から順に返す。走っている変換は止めず、終わるのを待つ。
+    /// 変換が来たら譲って [`ChooseError::Timeout`]、AI を読み込んでいる間は [`ChooseError::NotReady`]。どちらも、もう一度頼めばよい。
+    pub fn find_miswritten(
+        &self,
+        reading: &str,
+        surface: &str,
+        left_context: &str,
+        timeout: Duration,
+    ) -> Result<Vec<Trial>, ChooseError> {
+        match self.status() {
+            EngineStatus::Loading => return Err(ChooseError::NotReady),
+            EngineStatus::Failed(e) => return Err(ChooseError::Failed(e)),
+            EngineStatus::Ready => {}
+        }
+        let generation = self.proofreading.advance();
+        let (reply, rx) = mpsc::channel();
+        if !self.send(Job::FindMiswritten {
+            reading: reading.to_owned(),
+            surface: surface.to_owned(),
+            left_context: left_context.to_owned(),
+            cancel: self
+                .proofreading
+                .token(generation)
+                .until(Instant::now() + timeout),
+            reply,
+        }) {
+            return Err(ChooseError::Disconnected);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => {
+                self.proofreading.cancel(generation);
                 Err(ChooseError::Timeout)
             }
             Err(RecvTimeoutError::Disconnected) => Err(ChooseError::Disconnected),
@@ -342,6 +393,7 @@ impl EngineHandle {
     /// 走っている採点を打ち切る。
     pub fn cancel(&self) {
         self.generation.advance();
+        self.proofreading.advance();
     }
 }
 
@@ -495,6 +547,53 @@ fn serve_managed(
                         }
                     }
                 }
+            }
+            Job::FindMiswritten {
+                reading,
+                surface,
+                left_context,
+                cancel,
+                reply,
+            } => {
+                if cancel.is_cancelled() {
+                    let _ = reply.send(Err(ChooseError::Timeout));
+                    continue;
+                }
+                // 打たない間に採点器を外していたら、読み込み直す(docs/adr/0117)。
+                if let Some(m) = &mut managed {
+                    if !engine.has_scorer()
+                        && retry_not_before.map_or(true, |until| Instant::now() >= until)
+                    {
+                        retry_not_before = try_load_managed(engine, m, &mut prewarm, false)
+                            .is_err()
+                            .then(|| Instant::now() + m.retry_cooldown);
+                    }
+                }
+                // 外す PC では、いま AI を使えなくても(GPU のメモリが空いていないなど)、次は使えるかもしれない。
+                let may_come_back = managed.as_ref().is_some_and(|m| m.idle_unload.is_some());
+                let found = catch_unwind(AssertUnwindSafe(|| {
+                    // 文の自然さを比べる AI は、変換用の AI より遅れて使えるようになる。ここでは待たず、変換を先に通す。
+                    if engine.lm_loading() {
+                        return Err(ChooseError::NotReady);
+                    }
+                    engine
+                        .miswritten(&reading, &surface, &left_context, &cancel)
+                        .ok_or_else(|| {
+                            if cancel.is_cancelled() {
+                                ChooseError::Timeout
+                            } else if may_come_back {
+                                ChooseError::Failed("校正の AI を読み込めない".to_owned())
+                            } else {
+                                ChooseError::NoAi
+                            }
+                        })
+                }));
+                if engine.has_scorer() {
+                    last_used = Instant::now();
+                }
+                let _ = reply.send(found.unwrap_or_else(|_| {
+                    Err(ChooseError::Failed("校正の途中で異常が起きた".to_owned()))
+                }));
             }
             Job::Learn {
                 reading,
