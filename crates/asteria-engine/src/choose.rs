@@ -27,6 +27,9 @@ use crate::{
 /// GPU のない PC で、同じ読みの名詞の並びを直すときに mitsume に頼む文の数。
 const SAME_RUN_TEXTS: u32 = 24;
 
+/// 打ち間違いを直したときに並べる、直した読みの別の書き方の数。
+const MEANT_TEXTS: usize = 4;
+
 /// 短い読みで、辞書のコストを引くために集める文の数。
 const SHORT_COSTS: usize = 100;
 
@@ -116,9 +119,9 @@ impl Pool {
         self.known.iter().find(|k| k.surface == surface)
     }
 
-    /// 新しい表記なら足す。もうあるか空なら `false`。
+    /// 新しい表記なら足す。もうあるか、空か、数字の幅が混ざっていれば `false`。
     fn add(&mut self, surface: &str, segments: Vec<(usize, String)>, source: Source) -> bool {
-        if surface.is_empty() || self.find(surface).is_some() {
+        if surface.is_empty() || mixes_digit_width(surface) || self.find(surface).is_some() {
             return false;
         }
         self.known.push(Known {
@@ -171,6 +174,25 @@ impl Choices {
             self.promote(Choice {
                 segments: vec![(len, text)],
                 ..first
+            });
+        }
+    }
+}
+
+impl Choices {
+    /// 打ち間違いを直した読み `reading` の文 `made`(良い順)を並べる。1 番目の次に別の書き方を [`MEANT_TEXTS`] 件まで置き、
+    /// 打ったままの読みの文はその後ろに残す(直さなくてよかったときに選べるように)。
+    fn put_meant(&mut self, len: usize, reading: &str, made: &[String]) {
+        // 読みの文字数が違うので、文節には分けない。かなのままの文は、打ったままの読みのものと見分けにくいので並べない。
+        let hiragana = kata_to_hira(reading);
+        let other = |s: &&String| **s != hiragana && **s != reading;
+        let mut shown: Vec<&String> = made.iter().take(1).collect();
+        shown.extend(made.iter().skip(1).filter(other).take(MEANT_TEXTS));
+        for surface in shown.into_iter().rev() {
+            self.promote(Choice {
+                segments: vec![(len, surface.clone())],
+                reading: reading.to_owned(),
+                source: Source::Corrected,
             });
         }
     }
@@ -235,6 +257,12 @@ impl Engine {
         if ai == AiOutcome::Ranked {
             if !input.typed.is_empty() && !cancel.is_cancelled() {
                 self.fix_typed(&input, plan, &mut choices, &clock, cancel);
+                if self.convert_as_meant(&input, &mut choices, cancel) {
+                    return ChooseResult {
+                        choices: choices.0,
+                        ai,
+                    };
+                }
                 if let Some(typed) = typed {
                     self.fix_typed_by_mitsume(&input, typed, &mut choices, cancel);
                 }
@@ -432,6 +460,39 @@ impl Engine {
         }
     }
 
+    /// 打ち間違いを直したら、直した読みを、はじめからそう打ったときと同じ手順で変換し直す。直す所を選ぶときに比べる文は、
+    /// 読みごとに 3 件まで([`TypoFixer::decide`])なので、「宜しくお願いします」のように、書き方だけがふだんと違うことがあった(#504)。
+    /// 別の書き方も、直した読みのものを並べる。変換し直せなければ何もせず `false`。
+    fn convert_as_meant(
+        &mut self,
+        input: &Input,
+        choices: &mut Choices,
+        cancel: &CancelToken,
+    ) -> bool {
+        // 英単語を混ぜた文は、読みが画面と同じ。
+        let fixed = |c: &&Choice| c.source == Source::Corrected && c.reading != input.reading;
+        let Some(fixed) = choices.0.first().filter(fixed) else {
+            return false;
+        };
+        let reading = fixed.reading.clone();
+        let meant = ChooseRequest {
+            keys: Vec::new(),
+            reading: reading.clone(),
+            extra: Vec::new(),
+            ..input.req.clone()
+        };
+        let made = timed("meant", || {
+            let made = self.choose_as_typed(&meant, cancel);
+            (made.ai == AiOutcome::Ranked && !made.choices.is_empty()).then_some(made.choices)
+        });
+        let Some(made) = made else {
+            return false;
+        };
+        let surfaces: Vec<String> = made.iter().map(Choice::surface).collect();
+        choices.put_meant(input.len, &reading, &surfaces);
+        true
+    }
+
     /// 段 3(GPU のない PC): 打ち間違いを直した読みを mitsume で変換し直し、打ったままの点数と比べる(docs/adr/0101)。
     fn fix_typed_by_mitsume(
         &mut self,
@@ -450,6 +511,7 @@ impl Engine {
         let dict = &self.dict;
         // 同じくらいの長さの読みなので、同じくらいかかる。揺れる分の余裕を見て、間に合わないなら始めない(途中で止められない)。
         let need = typed.took * 3 / 2;
+        let mut others: Vec<(String, Vec<String>)> = Vec::new();
         let convert = |reading: &str, kind: Kind| {
             if cancel.is_cancelled() || !cancel.has_time_for(need) {
                 return None;
@@ -464,15 +526,23 @@ impl Engine {
                 Kind::Typo => lead_of(dict, reading, &hiragana, &made)?,
                 Kind::Mixed => text.clone(),
             };
-            Some((
-                rank::symbols_like_reading(&surface, reading),
-                f64::from(*score),
-            ))
+            let like = |s: &str| rank::symbols_like_reading(s, reading);
+            let texts = made.iter().map(|(s, _)| like(s)).collect();
+            others.push((reading.to_owned(), texts));
+            Some((like(&surface), f64::from(*score)))
         };
         let fix = timed("typo", || {
             fixer.decide_by_converting(dict, typed.plan, &first, typed.score, convert)
         });
         if let Some(fix) = fix {
+            // 変換し直したときに一緒に出た、直した読みの別の書き方も並べる([`Engine::convert_as_meant`] と同じ)。
+            let made = (others.into_iter()).find(|(reading, _)| *reading == fix.reading);
+            if let Some((reading, made)) = made.filter(|_| fix.reading != input.reading) {
+                let mut surfaces = vec![fix.surface.clone()];
+                surfaces.extend(made.into_iter().filter(|s| *s != fix.surface));
+                choices.put_meant(input.len, &reading, &surfaces);
+                return;
+            }
             choices.promote(Choice {
                 segments: fix.segments,
                 reading: fix.reading,
@@ -619,6 +689,15 @@ impl Engine {
     }
 }
 
+/// 1 つの数の中に、半角と全角の数字が混ざっているか(「2161２１」)。ラティスは数字を 1 字ずつ 2 通りにするので、桁の多い数では
+/// 混ざったものばかりになり、AI が見る所と一覧を埋めていた(#504)。「12月２日」のように別の数なら混ざっていてよい。
+fn mixes_digit_width(surface: &str) -> bool {
+    let wide = |c: char| ('０'..='９').contains(&c);
+    surface
+        .split(|c: char| !c.is_ascii_digit() && !wide(c))
+        .any(|number| number.contains(wide) && number.contains(|c: char| c.is_ascii_digit()))
+}
+
 /// mitsume の 1 番目が数か(じゅうはち → 18)。辞書のコストが当てにならないので、短い読みでも選び直さない。
 fn is_number(dict: &Dictionary, reading: &str, hiragana: &str, made: &[(String, f32)]) -> bool {
     let reading = reading.trim_end_matches('。');
@@ -682,4 +761,55 @@ fn settle(input: &Input, mut ranked: RankedSurfaces, mut scores: Vec<f32>) -> Ra
         );
     }
     ranked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_number_does_not_mix_digit_widths() {
+        for mixed in ["21612１", "2161２１円", "計１２3"] {
+            assert!(mixes_digit_width(mixed), "{mixed}");
+        }
+        for fine in ["216121", "２１６１２１", "216,121", "12月２日", "二羽", ""] {
+            assert!(!mixes_digit_width(fine), "{fine}");
+        }
+    }
+
+    /// 打ち間違いを直した文は、ふだんの書き方・別の書き方・打ったままの読みの文の順に並ぶ(#504)。
+    #[test]
+    fn other_spellings_of_the_meant_reading_come_before_the_typed_one() {
+        let choice = |surface: &str, reading: &str, source| Choice {
+            segments: vec![(12, surface.to_owned())],
+            reading: reading.to_owned(),
+            source,
+        };
+        let (typed, meant) = ("ヨロシクオネギアシマス", "ヨロシクオネガイシマス");
+        let mut choices = Choices(vec![
+            choice("宜しくお願いします", meant, Source::Corrected),
+            choice("よろしく尾根ギアします", typed, Source::Generated),
+        ]);
+        let made = [
+            "よろしくお願いします",
+            "宜しくお願いします",
+            "よろしくおねがいします",
+            "宜しく御願いします",
+        ]
+        .map(str::to_owned);
+        choices.put_meant(12, meant, &made);
+        let got: Vec<(String, &str)> = choices
+            .0
+            .iter()
+            .map(|c| (c.surface(), c.reading.as_str()))
+            .collect();
+        let want = [
+            ("よろしくお願いします", meant),
+            ("宜しくお願いします", meant),
+            ("宜しく御願いします", meant),
+            ("よろしく尾根ギアします", typed),
+        ]
+        .map(|(s, r)| (s.to_owned(), r));
+        assert_eq!(got, want);
+    }
 }

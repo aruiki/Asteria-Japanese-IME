@@ -33,3 +33,4 @@ es2z さんのフォーク(https://github.com/es2z/Asteria-Japanese-IME)が、AI
 ## 残ること
 
 - 内蔵 GPU だけの PC での速さは、実物で測っていない。重ければ「軽量」を選べる。
+  → 正解率が大きく下がる PC があると分かり、はじめの選び方を「軽量」にした([ADR 0127](0127-integrated-gpu-starts-light.md))。
