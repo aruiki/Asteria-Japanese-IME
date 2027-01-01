@@ -11,7 +11,7 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
 
 1. Rust のエンジンを Metal で動かす([記録](../verification/macos-engine-20270101.md))
 2. Mozc の変換サーバーを Mac でビルドする(`mozc/patches/mac/`、[記録](../verification/macos-converter-20270101.md))
-3. 入力部と pkg(`pkg` は作れる。導入とアプリでの確認が残り)
+3. 入力部と pkg([記録](../verification/macos-ime-20270101.md)。テキストエディットでの入力まで確かめた。ほかのアプリと削除の確認が残り)
 4. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜3 の後)
 
 ## 今回しないこと
@@ -22,6 +22,6 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
 
 - [x] エンジンの精度と速さを Metal で測り、Windows の記録と比べる
 - [x] Mozc の単体テスト(Windows 専用のものを除く)が Mac で通る
-- [ ] `eval_all.sh`・`session_eval.py` の結果を記録する
+- [x] `eval_all.sh`・`session_eval.py` の結果を記録する
 - [ ] pkg の導入・入力・削除を確かめる
 - [ ] テキストエディット・Safari・Chrome・Terminal・VS Code・Slack で、文字の消失・二重入力・順番の入れ替わりがない
