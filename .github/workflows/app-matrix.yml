@@ -39,11 +39,11 @@ jobs:
         # MultiType では、エディターとコマンドの窓の動きが変わるので、プログラムのファイル・Windows Terminal・パスワード欄も試す(docs/adr/0115)。
         apps: ${{ fromJSON(inputs.apps || inputs.multitype
           && '["notepad,edit,richedit", "wpf,edge,edge_password", "chrome,firefox", "vscode,vscode_program", "console,terminal,edge_editable", "letters_first"]'
-          || '["notepad,edit,richedit,excel_like", "wpf,edge,edge_editable", "chrome,firefox,chrome_dark,firefox_dark", "vscode,console,explorer", "support", "chosen_keys"]') }}
+          || '["notepad,edit", "richedit,excel_like,explorer", "wpf,edge", "edge_editable,edge_model", "chrome,firefox", "chrome_dark,firefox_dark,firefox_model", "vscode,console", "pair,own", "edit32,wpf32", "support", "chosen_keys"]') }}
     env:
       KOTORI_DISPOSABLE_RUNNER: github-hosted
-      # 付けなければ、Tab で候補を作る形(docs/adr/0123)を入れて試した MSI(v5.21.0 の次の版ができたら、それに替える)。PR では、試験の道具が最後まで動くことを見る。古い版のままだと、その版にない機能の項目を 3 回ずつ試して、45 分に収まらない。
-      RUN_ID: ${{ inputs.run_id || '53046569361' }}
+      # 付けなければ、書き終えた文章の校正(docs/adr/0110)を入れて試した MSI(v5.21.0 の次の版ができたら、それに替える)。PR では、試験の道具が最後まで動くことを見る。古い版のままだと、その版にない機能の項目を 3 回ずつ試して、45 分に収まらない。
+      RUN_ID: ${{ inputs.run_id || '53080214349' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,7 +81,9 @@ jobs:
           CASES: ${{ inputs.cases }}
         run: |
           $msi = @('installer/AsteriaModels64.msi', 'installer/Asteria64.msi', 'installer/AsteriaMitsume64.msi') | Where-Object { Test-Path $_ }
-          python -u mozc/tools/app_matrix.py --msi $msi --out app-matrix --apps $env:APPS "--cases=$env:CASES" $(if ($env:MULTITYPE -eq 'true') { '--multitype' })
+          # PR は、道具が最後まで動くことを見る所。main にまだない機能の項目は外れるので、1 回で見切る。
+          $tries = $env:GITHUB_EVENT_NAME -eq 'pull_request' ? 1 : 3
+          python -u mozc/tools/app_matrix.py --msi $msi --out app-matrix --apps $env:APPS "--cases=$env:CASES" --tries $tries $(if ($env:MULTITYPE -eq 'true') { '--multitype' })
           # 3 は「最後まで試せて、外れた操作があった」。PR は道具の変更を見る所なので、公開版の外れでは落とさない。
           if ($LASTEXITCODE -eq 3 -and $env:GITHUB_EVENT_NAME -eq 'pull_request') { Write-Host '::warning::外れた操作がある(表を見る)'; exit 0 }
           exit $LASTEXITCODE
@@ -95,6 +97,61 @@ jobs:
             app-matrix/*.png
             app-matrix/*.txt
             app-matrix/dumps/*.dmp
+
+  # 校正で、AI が見つけた変換の間違いを開いて直せるか(docs/adr/0111)。ここには GPU がないので、決まった言葉だけを見つける
+  # 代わりのエンジン(engine_stub.rs)を使う。
+  proofread_ai:
+    if: github.event_name == 'workflow_dispatch' && !inputs.multitype && !inputs.apps
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        apps: ['notepad,edit,richedit,wpf', 'edge,edge_editable,edge_model', 'chrome,firefox,firefox_model,vscode']
+    env:
+      KOTORI_DISPOSABLE_RUNNER: github-hosted
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: MSI と代わりのエンジンを用意する
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          gh run download $env:RUN_ID --repo ${{ github.repository }} --name Asteria64.msi --dir installer
+          if ($LASTEXITCODE -ne 0) { throw 'MSI を取得できない' }
+          rustc -O --edition 2021 --crate-type cdylib mozc/tools/engine_stub.rs -o installer/engine_stub.dll
+          if ($LASTEXITCODE -ne 0) { throw '代わりのエンジンを作れない' }
+          $dll = (Resolve-Path installer/engine_stub.dll).Path
+          # どのアプリから起動した変換サーバーも使うように、PC 全体に設定する。mitsume は、エンジンを使うかどうかの見分けにだけ要る。
+          foreach ($name in 'ASTERIA_ENGINE_DLL', 'ASTERIA_MITSUME_DLL') {
+            [Environment]::SetEnvironmentVariable($name, $dll, 'Machine')
+            "$name=$dll" >> $env:GITHUB_ENV
+          }
+          python -m pip install --quiet pillow
+      - name: VS Code を用意する
+        if: contains(matrix.apps, 'vscode')
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://update.code.visualstudio.com/latest/win32-x64-archive/stable -OutFile vscode.zip
+          Expand-Archive vscode.zip -DestinationPath vscode
+          "VSCODE_EXE=$(Resolve-Path vscode/Code.exe)" >> $env:GITHUB_ENV
+      - name: アプリで校正する
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python -u mozc/tools/app_matrix.py --msi installer/Asteria64.msi --out app-matrix --apps ${{ matrix.apps }} --cases proofread_ai,proofread_ai_wait,proofread_ai_later,proofread_ai_long,proofread_ai_stop,proofread_ai_leave,proofread_ai_away
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proofread-ai-${{ strategy.job-index }}
+          path: |
+            app-matrix/*.json
+            app-matrix/*.md
+            app-matrix/*.png
+            app-matrix/*.txt
 
   # Chrome で打っている間に、版だけを上げた同じ MSI を上から入れ、入れた後もどのアプリでも打てるか(mozc/tools/upgrade_open_apps.py)。
   # v5.17.0 までは、およそ 4 台に 1 台で Chrome だけが打てなくなった。たまにしか起きないので、台数で見る。

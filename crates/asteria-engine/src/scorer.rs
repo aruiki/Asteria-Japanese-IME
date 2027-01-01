@@ -166,6 +166,10 @@ impl Scorer for HistoryScorer {
         self.inner.lm_scores(left_context, candidates, cancel)
     }
 
+    fn lm_loading(&self) -> bool {
+        self.inner.lm_loading()
+    }
+
     fn converter_scores(
         &mut self,
         request: &RerankRequest,

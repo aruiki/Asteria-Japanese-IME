@@ -148,6 +148,11 @@ pub trait Scorer: 'static {
         None
     }
 
+    /// [`Scorer::lm_scores`] に使う LLM を、まだ裏で読み込んでいるか。`true` の間は `lm_scores` が `None` でも、待てば使える。
+    fn lm_loading(&self) -> bool {
+        false
+    }
+
     /// 変換用の AI だけの点(読みに対する対数確率。LLM は足さない)。LLM と分けて比べたいときに使う。
     /// 変換用の AI がなければ `None`。
     fn converter_scores(

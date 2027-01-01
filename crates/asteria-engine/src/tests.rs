@@ -947,6 +947,220 @@ fn repeated_review_leaves_single_or_fixed_words_alone() {
     );
 }
 
+/// 書き終えた文の間違いを「書いてある字→正しい字」で返す。
+fn miswritten(scorer: &mut dyn Scorer, reading: &str, surface: &str) -> Vec<String> {
+    crate::proofread::mistakes(&kaki_dict(), scorer, reading, surface, "", &no_cancel())
+        .unwrap()
+        .iter()
+        .map(|t| format!("{}..{} {}→{}", t.at.start, t.at.end, t.written, t.right))
+        .collect()
+}
+
+#[test]
+fn clearly_wrong_word_in_written_text_is_pointed_out() {
+    // 読みは、変換器が返すひらがなのまま渡してよい。場所は文字数で数える。
+    let both: &[(&str, f32)] = &[("牡蠣を橋", 9.0), ("下記を橋", 6.5)];
+    let mut scorer = TwoTables::new(both, both);
+    assert_eq!(
+        miswritten(&mut scorer, "かきをはし", "柿を橋"),
+        ["0..1 柿→牡蠣"],
+        "1 つの語には、いちばんはっきりした形を 1 つだけ"
+    );
+    assert_eq!(scorer.seen[0], "柿を橋", "書いてある文と比べる");
+    let mut scorer = TwoTables::new(&[("橋を牡蠣", 10.0)], &[("橋を牡蠣", 3.5)]);
+    assert_eq!(
+        miswritten(&mut scorer, "ハシヲカキ", "橋を花器"),
+        ["2..4 花器→牡蠣"]
+    );
+}
+
+#[test]
+fn written_text_is_left_alone_without_a_clear_difference() {
+    // 少し自然なだけでは、書いた人の字を疑わない。
+    let sure: &[(&str, f32)] = &[("牡蠣を橋", 20.0), ("柿を橋", 20.0)];
+    let mut scorer = TwoTables::new(&[("牡蠣を橋", 5.5)], sure);
+    assert!(miswritten(&mut scorer, "カキヲハシ", "柿を橋").is_empty());
+    // 読みから字を選ぶ変換用の AI が、書いてある字でもよいと言うときも。
+    for converter in [&[("牡蠣を橋", 2.5)], &[("牡蠣を橋", f32::INFINITY)]] {
+        let mut scorer = TwoTables::new(&[("牡蠣を橋", 20.0)], converter);
+        assert!(miswritten(&mut scorer, "カキヲハシ", "柿を橋").is_empty());
+    }
+    // もっとよく使う語へ替えるときは、よく使う分を引く(コスト 1000 の差は、自然対数で 2)。
+    let mut scorer = TwoTables::new(&[("柿を橋", 7.5)], sure);
+    assert!(miswritten(&mut scorer, "カキヲハシ", "花器を橋").is_empty());
+    let mut scorer = TwoTables::new(&[("柿を橋", 8.5)], sure);
+    assert_eq!(
+        miswritten(&mut scorer, "カキヲハシ", "花器を橋"),
+        ["0..2 花器→柿"]
+    );
+    // 別の表記がない語だけの文と、読みが合わない文は、比べもしない。
+    for (reading, surface) in [("ハシヲ", "橋を"), ("ナニカ", "柿を橋")] {
+        let mut scorer = TwoTables::new(&[], &[]);
+        assert!(miswritten(&mut scorer, reading, surface).is_empty());
+        assert!(scorer.seen.is_empty(), "{surface}");
+    }
+}
+
+/// 文の自然さは比べられるが、変換用の AI には尋ねられない採点器。
+struct LlmOnly;
+
+impl Scorer for LlmOnly {
+    fn score(&mut self, r: &RerankRequest, _: &CancelToken) -> Option<Vec<f32>> {
+        Some(vec![0.0; r.candidates.len()])
+    }
+
+    fn lm_scores(&mut self, _: &str, texts: &[String], _: &CancelToken) -> Option<Vec<f32>> {
+        let sure = |t: &String| if t.starts_with("牡蠣") { 20.0 } else { 0.0 };
+        Some(texts.iter().map(sure).collect())
+    }
+}
+
+#[test]
+fn one_ai_alone_does_not_point_out_a_word() {
+    // 片方に尋ねられない文は、指摘せずに済ませる。残りの文を調べるのはやめない。
+    assert!(miswritten(&mut LlmOnly, "カキヲハシ", "柿を橋").is_empty());
+}
+
+#[test]
+fn names_in_written_text_are_not_doubted() {
+    const GIVEN_NAME: u16 = 1922;
+    const SURNAME: u16 = 1923;
+    let d = dict_of(&[
+        ("サキ", "早紀", GIVEN_NAME, 4500),
+        ("サキ", "早紀", SURNAME, 5400),
+        ("サキ", "先", 1, 1000),
+        ("サキ", "崎", 1, 5900),
+        ("サキ", "崎", SURNAME, 4900),
+        ("ト", "と", 2, 500),
+    ]);
+    let seen = |surface: &str| {
+        let mut scorer = TwoTables::new(&[], &[]);
+        let ok = no_cancel();
+        crate::proofread::mistakes(&d, &mut scorer, "サキト", surface, "", &ok).unwrap();
+        scorer.seen
+    };
+    // 名前にしか使わない字は、書いた人が知っていて書いている。
+    assert!(seen("早紀と").is_empty());
+    // 名前にも使うふつうの語は比べる。
+    assert_eq!(seen("崎と"), ["崎と", "先と"]);
+}
+
+#[test]
+fn writing_a_word_in_kana_is_not_a_mistake() {
+    let d = dict_of(&[
+        ("イイヒ", "イイ日", 1, 1000),
+        ("イイヒ", "良い日", 1, 1000),
+        ("タメイキ", "ため息", 1, 1000),
+        ("タメイキ", "溜め息", 1, 1000),
+        ("ツク", "着く", 1, 1000),
+        ("ツク", "付く", 1, 1000),
+    ]);
+    let seen = |reading: &str, surface: &str| {
+        let mut scorer = TwoTables::new(&[], &[]);
+        crate::proofread::mistakes(&d, &mut scorer, reading, surface, "", &no_cancel()).unwrap();
+        scorer.seen
+    };
+    // 書く人の好みなので、比べもしない。
+    assert!(seen("イイヒ", "イイ日").is_empty());
+    assert!(seen("イイヒ", "良い日").is_empty());
+    assert!(seen("タメイキ", "ため息").is_empty());
+    assert_eq!(seen("ツク", "着く"), ["着く", "付く"]);
+}
+
+/// 文の自然さを比べるのに `delay` かかり、打ち切りの印を見て止まる採点器。
+struct SlowLlm(Duration);
+
+impl Scorer for SlowLlm {
+    fn score(&mut self, r: &RerankRequest, _: &CancelToken) -> Option<Vec<f32>> {
+        Some(vec![0.0; r.candidates.len()])
+    }
+
+    fn lm_scores(&mut self, _: &str, texts: &[String], cancel: &CancelToken) -> Option<Vec<f32>> {
+        let end = std::time::Instant::now() + self.0;
+        while std::time::Instant::now() < end {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Some(
+            texts
+                .iter()
+                .map(|t| if t.starts_with("牡蠣") { 20.0 } else { 0.0 })
+                .collect(),
+        )
+    }
+
+    fn converter_scores(&mut self, r: &RerankRequest, c: &CancelToken) -> Option<Vec<f32>> {
+        self.lm_scores("", &r.candidates, c)
+    }
+}
+
+fn handle_with(scorer: Option<fn() -> Box<dyn Scorer>>) -> EngineHandle {
+    let h = EngineHandle::spawn(move || {
+        Ok(Engine::new(
+            kaki_dict(),
+            scorer.map(|make| make()),
+            ScoreWeights::default(),
+            DEFAULT_K,
+        ))
+    });
+    wait_loaded(&h);
+    h
+}
+
+#[test]
+fn long_sentence_on_a_slow_gpu_is_checked_as_far_as_time_allows() {
+    let d = kaki_dict();
+    let (reading, surface) = ("カキヲハシ、".repeat(20), "柿を橋、".repeat(20));
+    let check = |budget: Duration| {
+        // 1 回の採点に 20 ミリ秒かかる。
+        let mut scorer = SlowLlm(Duration::from_millis(20));
+        let cancel = no_cancel();
+        crate::proofread::trials_within(budget, &d, &mut scorer, &reading, &surface, "", &cancel)
+            .unwrap()
+    };
+    // 時間があれば、最後の語まで調べる。
+    let all = check(Duration::from_secs(60));
+    assert_eq!(all.last().map(|t| t.at.clone()), Some(76..77));
+    // 間に合わなければ、前から調べた所まで。
+    let some = check(Duration::from_millis(50));
+    assert!(!some.is_empty() && some.len() < all.len());
+    assert_eq!(some[..], all[..some.len()]);
+}
+
+#[test]
+fn proofreading_gives_way_to_typing() {
+    let h = handle_with(Some(|| Box::new(SlowLlm(Duration::from_millis(300)))));
+    let find = || h.find_miswritten("カキヲハシ", "柿を橋", "", Duration::from_secs(10));
+    let found = find().unwrap();
+    assert_eq!((found.len(), found[0].right.as_str()), (1, "牡蠣"));
+    // 調べている途中に変換が来たら、すぐに譲る。変換は、調べ終わるのを待たない。
+    std::thread::scope(|s| {
+        let checking = s.spawn(find);
+        std::thread::sleep(Duration::from_millis(60));
+        let started = std::time::Instant::now();
+        assert!(h.choose(req("ハシ"), Duration::from_secs(5)).is_ok());
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert_eq!(checking.join().unwrap(), Err(ChooseError::Timeout));
+    });
+    // 時間切れでも、次の要求はふつうに動く。
+    assert_eq!(
+        h.find_miswritten("カキヲハシ", "柿を橋", "", Duration::from_millis(30)),
+        Err(ChooseError::Timeout)
+    );
+    assert!(find().is_ok());
+}
+
+#[test]
+fn proofreading_needs_an_ai_that_compares_sentences() {
+    let find = |h: &EngineHandle| h.find_miswritten("カキ", "柿", "", Duration::from_secs(5));
+    assert_eq!(find(&handle_with(None)), Err(ChooseError::NoAi));
+    // 変換用の AI だけがある PC。
+    let h = handle_with(Some(|| Box::new(Prefer::new("柿"))));
+    assert_eq!(find(&h), Err(ChooseError::NoAi));
+}
+
 /// 英字が残る文を低く採点する(残った子音の試験)。
 struct DislikesLetters;
 

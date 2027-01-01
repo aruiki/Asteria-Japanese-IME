@@ -23,6 +23,7 @@ extern "C" {
 #define ASTERIA_ENGINE_FAILED 2      /* 読み込みに失敗した / 中で異常があった */
 #define ASTERIA_ENGINE_TIMEOUT 3     /* 時間の上限を超えた(採点は打ち切った) */
 #define ASTERIA_ENGINE_INVALID 4     /* 引数が不正(NULL、UTF-8 でない) */
+#define ASTERIA_ENGINE_NO_AI 5       /* 文の自然さを比べる AI がない PC(find_miswritten だけが返す) */
 
 /* 状態 */
 #define ASTERIA_ENGINE_STATUS_LOADING 0
@@ -42,6 +43,7 @@ extern "C" {
 
 typedef struct AsteriaEngine AsteriaEngine;
 typedef struct AsteriaEngineResult AsteriaEngineResult;
+typedef struct AsteriaEngineMiswritten AsteriaEngineMiswritten;
 
 /* 打ったキー 1 つ。key はキーが生んだ文字(ローマ字の 1 文字など)、time_ms は時刻(起点は任意)。 */
 typedef struct AsteriaEngineKey {
@@ -102,6 +104,23 @@ uint32_t asteria_engine_result_segment_reading_chars(const AsteriaEngineResult* 
 const char* asteria_engine_result_segment_surface(const AsteriaEngineResult* result, size_t i,
                                                   size_t j);
 void asteria_engine_result_free(AsteriaEngineResult* result);
+
+/* 書き終えた文 text(読み reading)の、変換の間違い(「機能は雨だった」の「機能」)を探す(docs/adr/0111)。left は前の文
+ * (NULL 可)。走っている変換は止めず、終わるのを待つ。変換(asteria_engine_choose)が来たら譲って
+ * ASTERIA_ENGINE_TIMEOUT を返すので、もう一度頼めばよい。ASTERIA_ENGINE_NO_AI は、何度頼んでも同じ。
+ * 成功したら *out に結果を置く(間違いがなくても置く。asteria_engine_miswritten_free で解放する)。
+ * 後から足した関数なので、呼ぶ側は無くても動くようにする(版は上げない)。miswritten_ で始まる関数も同じ。 */
+int asteria_engine_find_miswritten(AsteriaEngine* engine, const char* left, const char* reading,
+                                   const char* text, uint32_t timeout_ms,
+                                   AsteriaEngineMiswritten** out);
+
+/* 結果を読む。i は間違いの番号(前から順)。begin と length は text の中の場所(Unicode のコードポイント数)、right は正しい形。
+ * 範囲の外は 0 / NULL。返す文字列は結果を解放するまで使える。 */
+size_t asteria_engine_miswritten_count(const AsteriaEngineMiswritten* found);
+uint32_t asteria_engine_miswritten_begin(const AsteriaEngineMiswritten* found, size_t i);
+uint32_t asteria_engine_miswritten_length(const AsteriaEngineMiswritten* found, size_t i);
+const char* asteria_engine_miswritten_right(const AsteriaEngineMiswritten* found, size_t i);
+void asteria_engine_miswritten_free(AsteriaEngineMiswritten* found);
 
 /* 確定した結果を学習へ渡す(待たない)。reading は文全体の読み。 */
 int asteria_engine_learn(AsteriaEngine* engine, const char* reading, const char* left,
