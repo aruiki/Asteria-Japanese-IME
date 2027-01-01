@@ -60,7 +60,7 @@ Mac だけのファイル:
 | `gui/asteria_mac/*` | 設定画面に Mac の GPU・AI の状態・メモリを出し、Mac で効かない項目を隠す |
 | `renderer/mac/CandidateView.mm` | 「思考中...」の行を選べないようにする |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
-| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物 |
+| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。入れ替えと削除のときに、launchd の古い登録を外す |
 
 Windows と共通のファイル:
 
