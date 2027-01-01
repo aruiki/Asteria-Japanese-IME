@@ -80,6 +80,41 @@
 
 </details>
 
+### 同じ読みの使い分けでも、4 つのうち 3 つで上回りました。
+
+「参加」と「傘下」のような、同じ読みの言葉を選び分ける問題が中心の、難しめの問題集です。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/bars-dark.png">
+    <img src="docs/images/readme/bars-light.png" alt="4 つの問題集で、最初の変換が正しかった割合の棒グラフ。AJIMEE-Bench v2 は Asteria 86.8%、mitsume nano 76.4%。MCK-Bench は Asteria 86.5%、Exner LM 1.0 76.2%。文化庁「異字同訓」は Asteria 86.5%、zenz-v3.2-small 84.5%。HardBench は Asteria 76.5%、Genmai 90M v2.1.2 83.3%" width="100%">
+  </picture>
+</p>
+
+HardBench では、Genmai が上でした。短い言葉の選び分けが、次の課題です。
+
+<sub>Asteria 5.22.0 を、開発者が GPU（RTX 3060）のある PC で測りました。ほかの変換の数字は、配布元や作者が公表したもので、測り方は同じではありません。HardBench は、PC の中で動く変換だけで比べています。</sub>
+
+<details>
+<summary>GPU のない PC での結果と、測った条件</summary>
+<br>
+
+| 問題集 | GPU あり | GPU なし |
+| --- | ---: | ---: |
+| AJIMEE-Bench v2（628問） | 86.8% | 85.8% |
+| MCK-Bench（400組） | 86.5% | 77.5% |
+| 文化庁「異字同訓」の用例（200問） | 86.5% | 84.5% |
+| KanaKanji-HardBench（400問） | 76.5% | 62.8% |
+
+- 前の文を渡し、文を打ち終えて 0.7 秒待ってから Space を押した、最初の変換です。
+- AJIMEE-Bench v2 は、628問のうち 498問を Asteria の調整に使っています。残りの 130問では、GPU ありが 78.5%、GPU なしが 75.4% でした。ほかの 3 つは、調整に使っていません。
+- MCK-Bench は、同じ読みの言葉を使う文を組にして、組の全部が正しかったときだけ正解に数えます。
+- HardBench では、クラウドの AI（OpenAI 6.2 Astra）に 97.5% という公開値があります。
+
+[測り方と全結果](docs/verification/public-benchmarks-20270101.md)
+
+</details>
+
 ### たとえば
 
 ```
@@ -96,6 +131,12 @@ arigatougozaimsu                   →  ありがとうございます
 | メールで質問が届いた。 | すぐに**回答**する |
 
 英単語は、英字に切り替えずに打てます。1 か所の打ち間違いなら、多くは Space を押したときに直ります。
+
+### 速さより、正確さを。
+
+最速の IME は目指していません。打ち終えてすぐに Space を押すと、変換が出るまでに **0.2〜0.5 秒** ほどかかります。その間に、AI が前の文まで読んで漢字を選びます。もっと速いほうがよければ、設定のつまみで変えられます。
+
+<sub>GPU（RTX 3060）のある PC で測った、中央値（0.23 秒）と、95% の文が収まった時間（0.45 秒）です。GPU のない PC では、もっとかかります。</sub>
 
 ### 動画で見る
 
@@ -182,7 +223,7 @@ Space で変換して、Enter で確定。覚え直すことはありません�
 | ディスク | 約 1.7 GB（NVIDIA の GPU では約 2.2 GB） |
 | GPU | 専用 GPU（ビデオメモリ 3 GB 以上）があれば、そこで AI を動かします。NVIDIA の GPU なら、高速化の部品（約 0.5 GB）も自動で入ります |
 
-- 専用 GPU がない PC では、CPU で動く軽い AI で変換します。正解率は GPU のある PC とほぼ同じです。内蔵 GPU で動かすこともできます（設定の「AI モデル」→「高精度」）。
+- 専用 GPU がない PC では、CPU で動く軽い AI で変換します。同じ読みの言葉の使い分けでは、GPU のある PC より正解率が下がります。内蔵 GPU で動かすこともできます（設定の「AI モデル」→「高精度」）。
 - ビデオメモリが 3〜6 GB の専用 GPU では、直せる打ち間違いと、英字に切り替えずに打てる英単語が少なくなります。
 
 </details>

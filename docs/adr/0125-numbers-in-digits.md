@@ -1,7 +1,7 @@
 # 0125. 助数詞の付く数は、算用数字で出す
 
 - 状態: 採用(2027-01-01)
-- 関係: REQ-5-11、[味見ベンチ V2 の記録](../verification/ajimee-v2-20270101.md)
+- 関係: REQ-5-11、[AJIMEE-Bench v2 の記録](../verification/ajimee-v2-20270101.md)
 
 ## 背景
 
