@@ -1466,6 +1466,8 @@ def write_and_proofread(a, sentences, between="", key="convert", on=True):
     """文章を入れ、全部を選んで変換キーを押す。"""
     write_text(a, sentences, between, on)
     a.select_all()
+    if isinstance(a, Firefox):
+        time.sleep(0.4)  # 選んだことを IME が知る前に変換キーが届くと、何も始まらない(公開している版でも同じ)
     a.d.press(key)
 
 
@@ -2055,6 +2057,11 @@ def proofread_random(a):
             a.d.press("enter")
         elif did[-1] == "click":
             a.d.click(*a.spot())
+            if a.kind == "richedit" and any(word in sentences[-1] for word in MAY_CHANGE):
+                # 文章の終わりの文が開いていると、カーソルはその文の中に残り、変換が続く。ふつうの変換でも同じ。
+                time.sleep(0.4)
+                if a.d.candidates():
+                    a.d.press("enter")
         elif did[-1] == "away":
             a.other.focus()
             time.sleep(0.5)
