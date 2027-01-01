@@ -107,6 +107,9 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
    高速化と mitsume の MSI は、材料(`mozc/cuda-addon`、`mozc/mitsume-addon`、`training/mitsume`)が変わらない限り、
    `mozc/bundle/parts.json` に書いた版で公開したものをそのまま使う(作り直すと、更新する人が全員約 940 MB を受け取り直す)。
    材料を変えて公開したら、`python mozc/tools/parts.py pin <MSI の名前> v<版>` で表を書き直す。
+   配布物を置く直前に、`mozc/tools/scan_release.py` が Setup.exe・MSI と中の exe・dll を Microsoft Defender で 1 つずつ調べる(docs/adr/0129)。
+   検出されたら、何も公開せずに止まる。実行し直して通すのではなく、どのファイルが何という名前で検出されたかを見て原因を調べる。心当たりがなければ、
+   公開を止めたまま Microsoft に問い合わせる(https://www.microsoft.com/en-us/wdsi/filesubmission の Software developer)。
    AI のモデルの MSI(`AsteriaModels64.msi`、docs/adr/0098)も同じ(材料は `mozc/models-addon` と `training/{zenz,genmai,llm}`)。
 3. **`python mozc/tools/check_release.py [タグ]` を回す**(`checksums.txt` と Setup.exe、配布用のリポジトリの MSI のハッシュ、大きさ(1.8 GiB 以下)、
    前の版より版が上がっているか、同梱物、実行ファイルの版。rc はプレリリースなので、タグを指定する)。NG があればリリースノートに注意を書き、直した版を出す。設定画面は、公開の前の更新の試験(`sandbox_upgrade_test.ps1`)が撮る画像で見る。
