@@ -29,7 +29,10 @@
 - **英語の混ざる文のライブ変換**は `src/engine/engine_converter.cc` の `AsteriaLiveMixed`。**崩れた候補**は `src/rewriter/asteria_typed_english_rewriter.cc` の `DropBrokenEnglish`。
 - **Shift が遅れた語**は、エンジンが別の候補として最後に足し(`typo.rs` の `late_shift`)、`src/rewriter/lm_rewriter.cc` が 3 番目に並べる。
 - **前に入力した文**は、Mozc の履歴が、続きがひらがなだけなら短い方(「東京は」→「東京」)へまとめ、断片も 1 件と数えるので、3 件の枠が断片で埋まっていた。PC では、まとめるのを助詞ほどの短い続き(2 文字まで)だけに
-  し(`src/prediction/user_history_predictor.cc`)、多めに受け取って、ほかの文の途中までの断片を除いてから件数にそろえる(`predictor.cc` の `DropCutSentences`)。
+  し(`src/prediction/user_history_predictor.cc`)、多めに受け取って、ほかの文の途中までの断片を除いてから件数にそろえる。
+  除くのは、1 回で確定した文の途中までの断片だけ。はじめは、つながって見える言葉をどれも除いていたので、「平面図」を 2 回続けて確定すると「平面図」が消えて「平面図平面図」だけが残った
+  (Mozc の試験 `delete_history.txt` が見つけた)。別々に確定した言葉、1 回で確定した短い文、文より後に使った言葉は残す。
+  同じ言葉を 2 つつないだ候補(「平面図平面図」「会議会議」)は、作らないようにした。
 - **インストーラー**は `mozc/bundle/ui/`。ARM は `IsWow64Process2` で調べる。
 
 ## 測った結果
