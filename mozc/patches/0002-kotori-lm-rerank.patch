@@ -55622,10 +55622,10 @@ index 2e3a74abe..e97def9d5 100644
  
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
 new file mode 100644
-index 000000000..5991803e3
+index 000000000..0f8d2573b
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.cc
-@@ -0,0 +1,495 @@
+@@ -0,0 +1,512 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/llama_runtime.h"
@@ -55966,6 +55966,23 @@ index 000000000..5991803e3
 +  return ok;
 +}
 +
++// エンジンの DLL は AsteriaEngineClient がプロセス終了まで保持する。
++// 古い DLL と異なる llama.dll のときは、これまでどおり自分で読み込む。
++llama_model* AcquireGpuModel(const char* path, ggml_backend_dev_t device,
++                             ReleaseGpuModel* release) {
++  if (!device || !g_loaded) return nullptr;
++  HMODULE engine = GetModuleHandleW(L"asteria_engine.dll");
++  if (!engine) return nullptr;
++  using Acquire = llama_model* (*)(const char*, ggml_backend_dev_t,
++                                   decltype(g_api.llama_model_load_from_file));
++  auto acquire = reinterpret_cast<Acquire>(GetProcAddress(engine, "asteria_gpu_acquire_v1"));
++  auto drop = reinterpret_cast<ReleaseGpuModel>(GetProcAddress(engine, "asteria_gpu_release_v1"));
++  if (!acquire || !drop) return nullptr;
++  auto* model = acquire(path, device, g_api.llama_model_load_from_file);
++  if (model) *release = drop;
++  return model;
++}
++
 +ggml_backend_dev_t LlamaGpuDevice() {
 +  if (!g_loaded) return nullptr;
 +  bool integrated = false;
@@ -56123,10 +56140,10 @@ index 000000000..5991803e3
 +#endif  // _WIN32
 diff --git a/src/rewriter/llama_runtime.h b/src/rewriter/llama_runtime.h
 new file mode 100644
-index 000000000..077e6ce7c
+index 000000000..9a180deef
 --- /dev/null
 +++ b/src/rewriter/llama_runtime.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,67 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: llama.cpp の実行時の準備(docs/adr/0016)。
@@ -56142,7 +56159,16 @@ index 000000000..077e6ce7c
 +
 +#include "ggml-backend.h"
 +
++struct llama_model;
++
 +namespace mozc {
++
++#ifdef _WIN32
++// 呼び出し側はコンテキストを破棄してから release を一度だけ呼ぶ。
++using ReleaseGpuModel = void (*)(llama_model*);
++llama_model* AcquireGpuModel(const char* path, ggml_backend_dev_t device,
++                             ReleaseGpuModel* release);
++#endif
 +
 +// llama.cpp を使える状態にする。dir は DLL のあるフォルダ(Windows のみ使う)。
 +// 2 回目以降は前の結果を返す。
@@ -67391,10 +67417,10 @@ index 1dafe70bd..586e34a6b 100644
        ConversionRequestBuilder()
 diff --git a/src/rewriter/zenz_scorer.cc b/src/rewriter/zenz_scorer.cc
 new file mode 100644
-index 000000000..25d61150f
+index 000000000..d72a00fb9
 --- /dev/null
 +++ b/src/rewriter/zenz_scorer.cc
-@@ -0,0 +1,1345 @@
+@@ -0,0 +1,1352 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/zenz_scorer.h"
@@ -67704,7 +67730,13 @@ index 000000000..25d61150f
 +  mp.n_gpu_layers = devices[0] != nullptr ? 999 : 0;
 +  // GPU に載せるなら、ファイルをメモリに写したまま持たない(RAM を使い続けないため)。
 +  if (devices[0] != nullptr) mp.load_mode = LLAMA_LOAD_MODE_NONE;
-+  llama_model* model = llama_model_load_from_file(path.c_str(), mp);
++  // 同じ重みでも生成中の KV キャッシュは別々に持つ。
++  auto release = &llama_model_free;
++  llama_model* model = nullptr;
++#ifdef _WIN32
++  model = AcquireGpuModel(path.c_str(), devices[0], &release);
++#endif
++  if (!model) model = llama_model_load_from_file(path.c_str(), mp);
 +  if (model == nullptr) return nullptr;
 +  llama_context_params cp = llama_context_default_params();
 +  cp.n_ctx = kNumContext;
@@ -67730,12 +67762,13 @@ index 000000000..25d61150f
 +  }
 +  llama_context* ctx = llama_init_from_model(model, cp);
 +  if (ctx == nullptr) {
-+    llama_model_free(model);
++    release(model);
 +    return nullptr;
 +  }
 +  std::unique_ptr<ZenzScorer> s(new ZenzScorer());
 +  s->identity_ = std::move(identity);
 +  s->model_ = model;
++  s->release_model_ = release;
 +  s->ctx_ = ctx;
 +  s->max_seq_ = kMaxCandidates;
 +  // zenz は 1 文字ずつの小さな語彙(6000)を持つ。汎用の LLM(語彙が数万以上)なら、
@@ -67752,7 +67785,7 @@ index 000000000..25d61150f
 +
 +ZenzScorer::~ZenzScorer() {
 +  if (ctx_ != nullptr) llama_free(ctx_);
-+  if (model_ != nullptr) llama_model_free(model_);
++  if (model_ != nullptr) release_model_(model_);
 +}
 +
 +std::optional<std::vector<float>> ZenzScorer::Score(
@@ -68742,10 +68775,10 @@ index 000000000..25d61150f
 +}  // namespace mozc
 diff --git a/src/rewriter/zenz_scorer.h b/src/rewriter/zenz_scorer.h
 new file mode 100644
-index 000000000..92621dbae
+index 000000000..344d61c2f
 --- /dev/null
 +++ b/src/rewriter/zenz_scorer.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,178 @@
 +// Copyright 2026, Kotori IME contributors
 +// All rights reserved.
 +//
@@ -68908,6 +68941,7 @@ index 000000000..92621dbae
 +  std::string Detokenize(const std::vector<llama_token>& tokens);
 +  std::unique_ptr<KotoriModelIdentity> identity_;
 +  llama_model* model_ = nullptr;
++  void (*release_model_)(llama_model*) = llama_model_free;
 +  llama_context* ctx_ = nullptr;
 +  int max_seq_ = 0;
 +  // zenz(読みを入れたプロンプト)か、汎用の LLM(左の文脈だけ)か。
