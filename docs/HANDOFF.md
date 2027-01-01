@@ -52,6 +52,15 @@
 - **かな入力の打ち間違いを、前の文も見て直すようにした**([497 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/497)、[ADR 0126](adr/0126-kana-input-typos.md)、[記録](verification/kana-input-typos-20270101.md))。
   Shift が遅れて「びょういん」が「びよういん」になる、など。打ち間違い 600 問で、GPU ありは 16 → 487、GPU なしは 17 → 477。「熱が出たので」の後なら病院、「髪を切りに」の後なら美容院になる。
   報告者に確かめてもらうのは、公開した後。
+- **公開の投稿と試用の記事を読んで見つけた不具合を直した**([504 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/504)・[506 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/506)・
+  [509 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/509)、[記録](verification/found-by-users-20270101.md))。「よろしくお願いします」が出ない、半角と全角の混ざった数字、二羽などの数え方、
+  MultiType とライブ変換、英単語の一覧の崩れた候補、「Asteria」の綴り、かな入力で Shift が遅れた語の候補([497 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/497))、
+  Tab で前に入力した文の全部が出ないこと([503 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/503))、インストーラーの進み具合と ARM。
+  **内蔵 GPU だけの PC は、軽量(CPU)で始めるようにした**([ADR 0127](adr/0127-integrated-gpu-starts-light.md)。12/14 に利用者が決めた既定を変える。その PC で正解率が 18% まで下がった記録が公開されたため)。
+  自分の issue は細かく分けず、この 3 つのジャンルの issue に足していく(利用者の希望。分けすぎると、ほかの人が書きにくくなる)。
+- **文を見比べる AI の元のファイルが、取り寄せ先から消えた**(1/1 に確かめた。Hugging Face の `subdiox/genmai-310M` の、固定していた版 `143e574c…` が 404)。今の版は `4faabbb5329b66eeb527a4f475e82847fddbf584`。
+  公開中のモデルの MSI と CI のキャッシュを使うので、v5.22.0 の公開には響かない。`training/genmai/` の版を替えるとキャッシュの鍵が変わり、利用者に 1.5 GB を取り直させるおそれがあるので、
+  同じ中身になることを確かめてから、後の版で直す。
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
 - **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
   始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で

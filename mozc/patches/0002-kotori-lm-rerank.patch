@@ -40990,6 +40990,186 @@ index 200ef7201..e10ef0823 100644
      return RunConfigDialog(argc, argv);
    } else if (absl::GetFlag(FLAGS_mode) == "dictionary_tool") {
      return RunDictionaryTool(argc, argv);
+diff --git a/src/prediction/predictor.cc b/src/prediction/predictor.cc
+index 42b249a52..ad35372ab 100644
+--- a/src/prediction/predictor.cc
++++ b/src/prediction/predictor.cc
+@@ -39,6 +39,7 @@
+ #include "absl/algorithm/container.h"
+ #include "absl/container/flat_hash_map.h"
+ #include "absl/log/check.h"
++#include "absl/strings/match.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
+ #include "base/util.h"
+@@ -185,12 +186,32 @@ bool Predictor::Sync() { return user_history_predictor_->Sync(); }
+ 
+ bool Predictor::Reload() { return user_history_predictor_->Reload(); }
+ 
++// static
++void Predictor::DropCutSentences(std::vector<Result>* results) {
++  std::vector<bool> cut(results->size());
++  for (size_t i = 0; i < results->size(); ++i) {
++    const Result& part = (*results)[i];
++    cut[i] = std::any_of(
++        results->begin(), results->end(), [&part](const Result& whole) {
++          return whole.value.size() > part.value.size() &&
++                 absl::StartsWith(whole.value, part.value) &&
++                 absl::StartsWith(whole.key, part.key);
++        });
++  }
++  size_t i = 0;
++  results->erase(std::remove_if(results->begin(), results->end(),
++                                [&](const Result&) { return cut[i++]; }),
++                 results->end());
++}
++
+ std::vector<Result> Predictor::PredictForDesktop(
+     const ConversionRequest& request) const {
+   DCHECK(!IsMixedConversionEnabled(request));
+ 
+   int prediction_size = kPredictionSizeForDesktop;
+-  if (request.request_type() == ConversionRequest::SUGGESTION) {
++  const bool suggestion =
++      request.request_type() == ConversionRequest::SUGGESTION;
++  if (suggestion) {
+     prediction_size =
+         std::clamp<int>(request.config().suggestions_size(), 1, 9);
+   }
+@@ -198,7 +219,11 @@ std::vector<Result> Predictor::PredictForDesktop(
+   std::vector<Result> user_history_results, dictionary_results;
+ 
+   ConversionRequest::Options options = request.options();
+-  options.max_user_history_prediction_candidates_size = prediction_size;
++  // Asteria: 前に入力した文は、途中までの断片(「青い猫は」「青い猫は3」)と一緒に届く。断片が件数を埋めて、文の全部が
++  // 出ないことがあったので、多めに受け取り、断片を除いてから件数にそろえる(#485)。
++  constexpr int kHistoryToTrim = 5;
++  options.max_user_history_prediction_candidates_size =
++      suggestion ? prediction_size * kHistoryToTrim : prediction_size;
+   options.max_user_history_prediction_candidates_size_for_zero_query =
+       prediction_size;
+   ConversionRequest request_for_prediction =
+@@ -209,6 +234,10 @@ std::vector<Result> Predictor::PredictForDesktop(
+ 
+   user_history_results =
+       user_history_predictor_->Predict(request_for_prediction);
++  if (suggestion) DropCutSentences(&user_history_results);
++  if (user_history_results.size() > prediction_size) {
++    user_history_results.resize(prediction_size);
++  }
+ 
+   // Do not call dictionary_predictor if the size of candidates get
+   // >= suggestions_size.
+diff --git a/src/prediction/predictor.h b/src/prediction/predictor.h
+index d30fa24a8..ab2a6bc26 100644
+--- a/src/prediction/predictor.h
++++ b/src/prediction/predictor.h
+@@ -109,6 +109,9 @@ class Predictor : public PredictorInterface {
+       std::vector<Result> user_history_results,
+       std::vector<Result> dictionary_results) const;
+ 
++  // Asteria: 前に入力した文のうち、ほかの文の途中までの断片を除く(#485)。
++  static void DropCutSentences(std::vector<Result>* results);
++
+   // The results with WEAK_USER_HISTORY_PREDICTION are demoted so that they
+   // are not ranked at the top.
+   static void DemoteWeakUserHistory(const ConversionRequest& request,
+diff --git a/src/prediction/predictor_test.cc b/src/prediction/predictor_test.cc
+index 543548630..bd3158ae9 100644
+--- a/src/prediction/predictor_test.cc
++++ b/src/prediction/predictor_test.cc
+@@ -161,6 +161,7 @@ class PredictorTestPeer : public testing::TestPeer<Predictor> {
+       : testing::TestPeer<Predictor>(predictor) {}
+   PEER_METHOD(MixCandidates);
+   PEER_STATIC_METHOD(DemoteWeakUserHistory);
++  PEER_STATIC_METHOD(DropCutSentences);
+ };
+ 
+ class MixedDecodingPredictorTest : public ::testing::Test {
+@@ -324,7 +325,8 @@ TEST_F(PredictorTest, CallPredictorsForSuggestion) {
+       *modules_,
+       // -1 as UserHistoryPredictor returns 1 result.
+       std::make_unique<CheckCandSizeDictionaryPredictor>(suggestions_size - 1),
+-      std::make_unique<CheckCandSizeUserHistoryPredictor>(suggestions_size,
++      // Asteria: 断片を除いてから件数にそろえるので、履歴は 5 倍を受け取る(#485)。
++      std::make_unique<CheckCandSizeUserHistoryPredictor>(suggestions_size * 5,
+                                                           suggestions_size));
+   const ConversionRequest convreq =
+       CreateConversionRequest(ConversionRequest::SUGGESTION);
+@@ -546,6 +548,29 @@ TEST_F(MixedDecodingPredictorTest, MixCandidates) {
+   }
+ }
+ 
++// Asteria: 前に入力した文の断片は、文の全部があれば除く。読みの違う語は残す(#485)。
++TEST_F(PredictorTest, CutSentencesFromHistoryAreDropped) {
++  std::vector<Result> results;
++  for (const auto& [key, value] :
++       std::vector<std::pair<std::string, std::string>>{
++           {"あおねこ", "青猫"},
++           {"あおいねこは", "青い猫は"},
++           {"あおいねこはさん", "青い猫は3"},
++           {"あおいねこはさんじにねる", "青い猫は3時に寝る"},
++           {"せい", "青"},
++           {"あおいそら", "青い空"}}) {
++    Result result;
++    result.key = key;
++    result.value = value;
++    results.push_back(std::move(result));
++  }
++  PredictorTestPeer::DropCutSentences(&results);
++  std::vector<std::string> values;
++  for (const Result& result : results) values.push_back(result.value);
++  EXPECT_EQ(values, (std::vector<std::string>{"青猫", "青い猫は3時に寝る", "青",
++                                              "青い空"}));
++}
++
+ TEST_F(MixedDecodingPredictorTest, DemoteWeakUserHistoryTest) {
+   const ConversionRequest convreq =
+       CreateConversionRequest(ConversionRequest::SUGGESTION);
+diff --git a/src/prediction/user_history_predictor.cc b/src/prediction/user_history_predictor.cc
+index be9b93cd2..a4134c941 100644
+--- a/src/prediction/user_history_predictor.cc
++++ b/src/prediction/user_history_predictor.cc
+@@ -1737,9 +1737,21 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
+   // Current LRU-based candidates = ["東京は"]
+   //   target="東京" -> Replace "東京は" and "東京"
+ 
+-  auto starts_with = [](absl::string_view text, absl::string_view prefix) {
+-    return text.starts_with(prefix) &&
+-           Util::IsScriptType(text.substr(prefix.size()), Util::HIRAGANA);
++  // Asteria: PC では、続きが助詞ほどの短いひらがな(東京|は)のときだけ、短い方にまとめる。「お世話になっております」を
++  // 「お世話」や「お世話になっ」に縮めると、Tab で前に入力した文が出なくなる(#485)。
++  const bool whole_sentences =
++      request.request_type() == ConversionRequest::SUGGESTION &&
++      !IsMixedConversionEnabled(request);
++  auto starts_with = [&](absl::string_view text, absl::string_view prefix) {
++    if (!text.starts_with(prefix)) return false;
++    const absl::string_view rest = text.substr(prefix.size());
++    if (!Util::IsScriptType(rest, Util::HIRAGANA)) return false;
++    constexpr size_t kParticle = 2;
++    return !whole_sentences || prefix.empty() ||
++           (Util::CharsLen(rest) <= kParticle &&
++            !Util::IsScriptType(
++                Util::Utf8SubString(prefix, Util::CharsLen(prefix) - 1, 1),
++                Util::HIRAGANA));
+   };
+ 
+   auto is_redandant = [&](absl::string_view target,
+diff --git a/src/prediction/user_history_predictor_test.cc b/src/prediction/user_history_predictor_test.cc
+index 7b22afefd..fb1da73db 100644
+--- a/src/prediction/user_history_predictor_test.cc
++++ b/src/prediction/user_history_predictor_test.cc
+@@ -5153,6 +5153,10 @@ TEST_F(UserHistoryPredictorTest, RemoveRedundantCandidates) {
+            {"東京", "東京駅", "大阪駅", "大阪"});
+   run_test({"東京は", "東京", "大阪", "大阪駅"}, {"東京", "大阪", "大阪駅"});
+   run_test({"東京", "東京は", "大阪駅", "大阪"}, {"東京", "大阪駅", "大阪"});
++  // Asteria: 前に入力した文は、語や活用の途中に縮めない(#485)。
++  run_test({"お世話になっております", "お世話になっ", "お世話"},
++           {"お世話になっております", "お世話になっ", "お世話"});
++  run_test({"行きます", "行き"}, {"行きます", "行き"});
+ }
+ 
+ TEST_F(UserHistoryPredictorTest, NumberCounterSuffixPrecedingHistory) {
 diff --git a/src/protocol/candidate_window.proto b/src/protocol/candidate_window.proto
 index 5e0979f98..e03ede016 100644
 --- a/src/protocol/candidate_window.proto
@@ -56221,10 +56401,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..a80d8efa7
+index 000000000..f702dd67b
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7337 @@
+@@ -0,0 +1,7362 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -60798,6 +60978,12 @@ index 000000000..a80d8efa7
 +    // 使い、残りは、文全体を順に変えていく動き(docs/adr/0104)で使う。
 +    constexpr size_t kMaxAlternatives = 32;
 +    for (size_t i = 1; i < choices->size() && best.alternatives.size() < kMaxAlternatives; ++i) {
++      // 読みを直した文は、打ったとおりの読みの文と混ぜない。下の late_shift で並べる。
++      if ((*choices)[i].source == ASTERIA_ENGINE_SOURCE_CORRECTED &&
++          top.source != ASTERIA_ENGINE_SOURCE_CORRECTED) {
++        if (best.keys.size() == 1) best.late_shift = (*choices)[i].surface;
++        continue;
++      }
 +      std::vector<std::string> values;
 +      if (!align((*choices)[i], best.keys, &values) || values == best.values) continue;
 +      if (std::find(best.alternatives.begin(), best.alternatives.end(), values) !=
@@ -60991,6 +61177,25 @@ index 000000000..a80d8efa7
 +        copied.reserve(order.size());
 +        for (size_t c : order) copied.push_back(seg.candidate(c));
 +        for (size_t c = 0; c < copied.size(); ++c) *seg.mutable_candidate(c) = std::move(copied[c]);
++        changed = true;
++      }
++    }
++    // Asteria: かな入力で Shift が遅れたと読める語を 3 番目に並べる(#497)。打った読みの語ではないので、覚えない。
++    constexpr size_t kLateShiftAt = 2;
++    if (!best.late_shift.empty() && seg.key() == best.reading) {
++      size_t existing = 0;
++      while (existing < seg.candidates_size() && seg.candidate(existing).value != best.late_shift) {
++        ++existing;
++      }
++      if (existing == seg.candidates_size()) {
++        converter::Candidate c = seg.candidate(0);
++        c.key = c.content_key = std::string(seg.key());
++        c.value = c.content_value = best.late_shift;
++        c.inner_segment_boundary.clear();
++        c.attributes = converter::Attribute::SPELLING_CORRECTION | converter::Attribute::NO_LEARNING;
++        c.kotori_ai_evaluated = true;
++        c.kotori_corrected_reading.clear();
++        *seg.insert_candidate(std::min(kLateShiftAt, seg.candidates_size())) = std::move(c);
 +        changed = true;
 +      }
 +    }
@@ -63564,10 +63769,10 @@ index 000000000..a80d8efa7
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..410181dc7
+index 000000000..b6a096b39
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,909 @@
+@@ -0,0 +1,911 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -63892,6 +64097,8 @@ index 000000000..410181dc7
 +    // Asteria: エンジンが打ち間違いを直した文(くあdさい → ください)の、直した読み。Tab の別の答えは、この読みから作る
 +    // (docs/adr/0123)。英単語を混ぜて読んだ文(dataについて)では空。
 +    std::string meant_reading;
++    // Asteria: かな入力で Shift が遅れたと読める語(「びよういん」の「病院」)。1 文節のときだけ、3 番目の候補に並べる(#497)。
++    std::string late_shift;
 +  };
 +
 +  // 設定に合わせてモデルを用意する。zenz を返し(使えなければ nullptr)、*llm に LLM
@@ -64479,10 +64686,10 @@ index 000000000..410181dc7
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..03ce9fb23
+index 000000000..f71ba0efd
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1948 @@
+@@ -0,0 +1,1989 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -65481,6 +65688,43 @@ index 000000000..03ce9fb23
 +    ASSERT_EQ(seg.candidates_size(), expected.size());
 +    for (size_t i = 0; i < expected.size(); ++i) EXPECT_EQ(seg.candidate(i).value, expected[i]);
 +  }
++  // Asteria: かな入力で Shift が遅れたと読める語は 3 番目。もう並んでいれば動かさない(#497)。
++  void CheckLateShift() const {
++    auto owner = std::make_shared<std::atomic<uint64_t>>(1);
++    Best best{"びよういん", "", {"びよういん"}, {"美容院"}};
++    best.late_shift = "病院";
++    auto fill = [](const std::vector<std::string>& values, Segments* segments) {
++      auto* segment = segments->add_segment();
++      segment->set_key("びよういん");
++      for (const std::string& value : values) {
++        auto* candidate = segment->add_candidate();
++        candidate->key = candidate->content_key = "びよういん";
++        candidate->value = candidate->content_value = value;
++      }
++    };
++    auto values = [](const Segments& segments) {
++      std::vector<std::string> out;
++      const auto& seg = segments.conversion_segment(0);
++      for (size_t i = 0; i < seg.candidates_size(); ++i) out.push_back(seg.candidate(i).value);
++      return out;
++    };
++    const std::vector<std::string> expected = {"美容院", "微要因", "病院", "微要員"};
++    Segments segments;
++    fill({"美容院", "微要因", "微要員"}, &segments);
++    bool changed = false;
++    for (int pass = 0; pass < 2; ++pass) {
++      ASSERT_TRUE(rewriter_->ApplyBestFrom(best, Request({owner, 1}), &segments, "", &changed));
++      EXPECT_EQ(changed, pass == 0);
++      EXPECT_EQ(values(segments), expected);
++    }
++    const auto& added = segments.conversion_segment(0).candidate(2);
++    EXPECT_NE(added.attributes & converter::Attribute::NO_LEARNING, 0);
++    EXPECT_NE(added.attributes & converter::Attribute::SPELLING_CORRECTION, 0);
++    Segments only;
++    fill({"美容院"}, &only);
++    ASSERT_TRUE(rewriter_->ApplyBestFrom(best, Request({owner, 1}), &only, "", &changed));
++    EXPECT_EQ(values(only), (std::vector<std::string>{"美容院", "病院"}));
++  }
 +  void CheckScoredPredictionDeadline() const {
 +    using Prediction = LmRewriter::Prediction;
 +    const std::vector<Prediction> preds = {
@@ -65657,6 +65901,10 @@ index 000000000..03ce9fb23
 +
 +TEST_F(LmRewriterGenerationTest, ScoredAlternativesFollowAiOrder) {
 +  CheckScoredAlternativeOrder();
++}
++
++TEST_F(LmRewriterGenerationTest, LateShiftWordIsThird) {
++  CheckLateShift();
 +}
 +
 +TEST_F(LmRewriterGenerationTest, SentencesForDoubtfulWords) {

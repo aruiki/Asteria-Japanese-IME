@@ -198,6 +198,23 @@ impl Choices {
     }
 }
 
+impl Choices {
+    /// 打ったとおりの文が 1 番目のとき、Shift が遅れたと読める文 `slip`(読みと表記)を最後に足す。並べる所は受け取る側
+    /// (rewriter/lm_rewriter.cc)が決める。
+    fn add_late_shift(&mut self, len: usize, slip: Option<(String, String)>) {
+        let typed = (self.0.first()).is_some_and(|c| c.source != Source::Corrected);
+        if let Some((reading, surface)) = slip.filter(|_| typed) {
+            if self.0.iter().all(|c| c.surface() != surface) {
+                self.0.push(Choice {
+                    segments: vec![(len, surface)],
+                    reading,
+                    source: Source::Corrected,
+                });
+            }
+        }
+    }
+}
+
 /// 段ごとの時間(`ASTERIA_ENGINE_TIME` のとき標準エラーに出す)。
 struct Clock {
     start: Instant,
@@ -253,6 +270,9 @@ impl Engine {
         };
         let typed = pool.typed.take();
         let mut choices = pool.into_choices(ranked, &input);
+        let late_shift = (input.kana.as_ref())
+            .and(plan.as_ref().or(typed.as_ref().map(|t| &t.plan)))
+            .and_then(|plan| self.late_shift(plan, &choices));
         // AI で並べ替えられたときだけ。打ち切られたら、残りの段はしない。
         if ai == AiOutcome::Ranked {
             if !input.typed.is_empty() && !cancel.is_cancelled() {
@@ -275,11 +295,18 @@ impl Engine {
                 choices.promote_rewrite(input.len, text);
             }
             self.write_as_usual(&input, &mut choices);
+            choices.add_late_shift(input.len, late_shift);
         }
         ChooseResult {
             choices: choices.0,
             ai,
         }
+    }
+
+    /// かな入力で Shift が遅れたと読める文と、その読み([`TypoFixer::late_shift`])。
+    fn late_shift(&self, plan: &TypoPlan, choices: &Choices) -> Option<(String, String)> {
+        let first = choices.0.first()?.surface();
+        (self.typo.as_ref()?).late_shift(&self.dict, plan, &first)
     }
 
     /// 段 1: 文を集める。
@@ -778,6 +805,28 @@ mod tests {
     }
 
     /// 打ち間違いを直した文は、ふだんの書き方・別の書き方・打ったままの読みの文の順に並ぶ(#504)。
+    #[test]
+    fn a_word_with_a_late_shift_is_added_last() {
+        let choice = |surface: &str, source| Choice {
+            segments: vec![(5, surface.to_owned())],
+            reading: "ビヨウイン".to_owned(),
+            source,
+        };
+        let slip = || Some(("ビョウイン".to_owned(), "病院".to_owned()));
+        let surfaces = |c: &Choices| c.0.iter().map(Choice::surface).collect::<Vec<_>>();
+        let mut choices = Choices(vec![choice("美容院", Source::Lattice)]);
+        choices.add_late_shift(5, slip());
+        assert_eq!(surfaces(&choices), ["美容院", "病院"]);
+        assert_eq!(choices.0[1].reading, "ビョウイン");
+        assert_eq!(choices.0[1].source, Source::Corrected);
+        choices.add_late_shift(5, slip());
+        assert_eq!(choices.0.len(), 2);
+        // もう直した文が 1 番目なら足さない。
+        let mut fixed = Choices(vec![choice("病院", Source::Corrected)]);
+        fixed.add_late_shift(5, Some(("ビョウイン".to_owned(), "美容員".to_owned())));
+        assert_eq!(surfaces(&fixed), ["病院"]);
+    }
+
     #[test]
     fn other_spellings_of_the_meant_reading_come_before_the_typed_one() {
         let choice = |surface: &str, reading: &str, source| Choice {
