@@ -34800,7 +34800,7 @@ index 000000000..3e5eeacf3
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..7b80b7bdc
+index 000000000..367a11c6f
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
 @@ -0,0 +1,803 @@
@@ -35228,7 +35228,7 @@ index 000000000..7b80b7bdc
 +  if (op == "clear") return Clear(request.value("what").toString());
 +  if (op == "open") return Open(request.value("target").toString());
 +  if (op == "checkUpdate") {
-+    return host_->CheckForUpdate()
++    return host_->CheckForUpdate(!request.value("onOpen").toBool())
 +               ? Ok()
 +               : Fail(QString::fromUtf8("更新のプログラムを動かせませんでした。"));
 +  }
@@ -35609,10 +35609,10 @@ index 000000000..7b80b7bdc
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.h b/src/gui/config_dialog/kotori_settings_bridge.h
 new file mode 100644
-index 000000000..7eeb9eb25
+index 000000000..9e67fcefb
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +//
@@ -35659,7 +35659,8 @@ index 000000000..7eeb9eb25
 +    virtual void Notify(const QJsonObject &event) = 0;
 +    // 新しい版があるかを今すぐ確かめる(asteria_updater.exe、docs/adr/0105)。
 +    // 終わりを待たない。結果は {"event": "update", "result": 終了コード} を Notify で知らせる。始められなければ false。
-+    virtual bool CheckForUpdate() = 0;
++    // by_hand は「更新を確認」を押したとき。画面を開いたときの確認は false で、設定で切ってあれば見に行かない。
++    virtual bool CheckForUpdate(bool by_hand) = 0;
 +    // この PC の GPU の専用メモリ(GiB)。GPU がなければ 0。
 +    virtual double GpuVramGb() = 0;
 +  };
@@ -35709,10 +35710,10 @@ index 000000000..7eeb9eb25
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..b995bff02
+index 000000000..e4b861bb3
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,736 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -35773,8 +35774,9 @@ index 000000000..b995bff02
 +    return "preset " + std::to_string(keymap);
 +  }
 +  void Notify(const QJsonObject &event) override { events.push_back(event); }
-+  bool CheckForUpdate() override {
++  bool CheckForUpdate(bool by_hand) override {
 +    ++update_checks;
++    last_check_by_hand = by_hand;
 +    return updater_works;
 +  }
 +  double GpuVramGb() override { return vram; }
@@ -35785,6 +35787,7 @@ index 000000000..b995bff02
 +  int support_opened = 0;
 +  int setup_opened = 0;
 +  int update_checks = 0;
++  bool last_check_by_hand = false;
 +  bool updater_works = true;
 +  bool hotkey_disabled = false;
 +  bool hotkey_writable = true;
@@ -36277,6 +36280,10 @@ index 000000000..b995bff02
 +  EXPECT_FALSE(result.value("ok").toBool());
 +  EXPECT_FALSE(result.value("message").toString().isEmpty());
 +  EXPECT_EQ(host_.update_checks, 2);
++  EXPECT_TRUE(host_.last_check_by_hand);
++  // 画面を開いたときの確認(docs/adr/0134)。
++  bridge.Handle(QJsonObject{{"op", "checkUpdate"}, {"onOpen", true}});
++  EXPECT_FALSE(host_.last_check_by_hand);
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, KeymapEditorStartsFromPresetAndSavesCustom) {
@@ -36445,10 +36452,10 @@ index 000000000..b995bff02
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..53844a398
+index 000000000..113c8ddd3
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,463 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -36896,14 +36903,28 @@ index 000000000..53844a398
 +         QStringLiteral("/support-reminder.ini");
 +}
 +
++KotoriUpdateNotice ParseKotoriUpdateNotice(const QByteArray &text) {
++  KotoriUpdateNotice notice;
++  for (const QString &line : QString::fromUtf8(text).split('\n')) {
++    const QString key = line.section(' ', 0, 0), value = line.section(' ', 1).trimmed();
++    const bool trusted = value.startsWith(QStringLiteral("https://github.com/aruiki/"));
++    if (key == "version") notice.version = value;
++    if (key == "build") notice.build = value;
++    if (key == "url" && trusted) notice.url = QUrl(value);
++    if (key == "notes" && trusted) notice.notes = QUrl(value);
++    if (key == "change") notice.changes << value;
++  }
++  return notice;
++}
++
 +}  // namespace gui
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.h b/src/gui/config_dialog/kotori_settings_data.h
 new file mode 100644
-index 000000000..8550637b8
+index 000000000..c02bbad42
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,115 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -36913,6 +36934,7 @@ index 000000000..8550637b8
 +#include <QByteArray>
 +#include <QString>
 +#include <QStringList>
++#include <QUrl>
 +#include <QtGlobal>
 +#include <array>
 +#include <map>
@@ -37002,16 +37024,28 @@ index 000000000..8550637b8
 +// 設定画面は mozc_tool のライブラリに依存できないので、同じファイルと項目を直接読み書きする。
 +QString KotoriSupportReminderPath();
 +
++// Asteria: 新しい版の情報(docs/adr/0134)。署名を確かめた asteria_updater.exe が、標準出力か標準入力で渡す。
++struct KotoriUpdateNotice {
++  QString version;
++  QString build;
++  QUrl url;    // ブラウザーで受け取る Asteria-Setup.exe
++  QUrl notes;  // 公開ページ
++  QStringList changes;
++  bool valid() const { return !version.isEmpty() && !build.isEmpty() && !url.isEmpty() && !notes.isEmpty(); }
++};
++// 1 行に 1 つ、`名前 値`。リンクは、Asteria の GitHub のものだけを受け取る。
++KotoriUpdateNotice ParseKotoriUpdateNotice(const QByteArray &text);
++
 +}  // namespace gui
 +}  // namespace mozc
 +
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..f2af7f99e
+index 000000000..4ad7bf7f1
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,579 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -37024,6 +37058,7 @@ index 000000000..f2af7f99e
 +#include <QFileDialog>
 +#include <QFileInfo>
 +#include <QGuiApplication>
++#include <QJsonArray>
 +#include <QJsonDocument>
 +#include <QJsonObject>
 +#include <QMetaObject>
@@ -37409,20 +37444,24 @@ index 000000000..f2af7f99e
 +
 +double KotoriWebSettingsWindow::GpuVramGb() { return KotoriGpuVramGb(); }
 +
-+bool KotoriWebSettingsWindow::CheckForUpdate() {
++bool KotoriWebSettingsWindow::CheckForUpdate(bool by_hand) {
 +  const QString program =
 +      QDir(QString::fromStdString(SystemUtil::GetServerDirectory()))
 +          .filePath("asteria_updater.exe");
 +  if (!QFileInfo::exists(program)) return false;
 +  QProcess *process = new QProcess(this);
 +  connect(process, &QProcess::finished, this,
-+          [this, process](int code, QProcess::ExitStatus status) {
++          [this, process, by_hand](int code, QProcess::ExitStatus status) {
++            const KotoriUpdateNotice notice = ParseKotoriUpdateNotice(process->readAllStandardOutput());
 +            Notify(QJsonObject{
 +                {"event", "update"},
-+                {"result", status == QProcess::NormalExit ? code : 1}});
++                {"byHand", by_hand},
++                {"result", status == QProcess::NormalExit ? code : 1},
++                {"version", notice.version},
++                {"changes", QJsonArray::fromStringList(notice.changes)}});
 +            process->deleteLater();
 +          });
-+  process->start(program, {"--check", "--now"});
++  process->start(program, {"--check", by_hand ? "--now" : "--settings"});
 +  if (process->waitForStarted(5000)) return true;
 +  process->deleteLater();
 +  return false;
@@ -37588,7 +37627,7 @@ index 000000000..f2af7f99e
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..bb200263c
+index 000000000..34b0449e5
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
 @@ -0,0 +1,82 @@
@@ -37644,7 +37683,7 @@ index 000000000..bb200263c
 +  bool SetImeHotKeyDisabled(bool disabled) override;
 +  std::string PresetKeymap(config::Config::SessionKeymap keymap) override;
 +  void Notify(const QJsonObject &event) override;
-+  bool CheckForUpdate() override;
++  bool CheckForUpdate(bool by_hand) override;
 +  double GpuVramGb() override;
 +
 + protected:
@@ -38355,10 +38394,10 @@ index 000000000..dc1aeb3b0
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..b24d152ae
+index 000000000..2c8912af4
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1573 @@
+@@ -0,0 +1,1578 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -38818,7 +38857,7 @@ index 000000000..b24d152ae
 +          title: 'お知らせ', items: [
 +            {
 +              type: 'env', key: 'autoUpdate', label: '新しい版が出たら知らせる',
-+              desc: '1 日 1 回 GitHub を見ます。打った文字は送りません。',
++              desc: 'パソコンを起動した後と、この画面を開いたときに、GitHub を見ます。打った文字は送りません。',
 +              search: '自動 更新 アップデート 通知',
 +            },
 +            {
@@ -39008,14 +39047,17 @@ index 000000000..b24d152ae
 +  }
 +
 +  // asteria_updater.exe の終了コード(crates/asteria-updater/src/main.rs)。
-+  async function showUpdateResult(code) {
++  async function showUpdateResult({ result: code, byHand, version, changes = [] }) {
++    // 画面を開いたときの確認では、新しい版があるときだけ出す。
++    if (!byHand && (code !== 10 || document.querySelector('dialog[open]'))) return;
 +    if (code === 0) toast('いま入っている版が最新です。');
 +    else if (code === 10) {
 +      // 待つ間に開いた別の窓には重ねない。
 +      if (document.querySelector('dialog[open]')) {
 +        toast('新しい版があります。もう一度「更新を確認」を押してください。');
-+      } else if (await confirmDialog('新しい版があります',
-+        'ブラウザーで受け取ったファイルを開くと、いまの版の上から入ります。設定・辞書・覚えた言葉は残ります。',
++      } else if (await confirmDialog(version ? `Asteria v${version} が出ています` : '新しい版があります',
++        (changes.length ? `${changes.map((c) => `・${c}`).join('\n')}\n\n` : '')
++        + 'ブラウザーで受け取ったファイルを開くと、いまの版の上から入ります。設定・辞書・覚えた言葉は残ります。',
 +        'ダウンロード')) {
 +        openNative('update');
 +      }
@@ -39503,7 +39545,7 @@ index 000000000..b24d152ae
 +  }
 +
 +  function onPushed(e) {
-+    if (e.event === 'update') showUpdateResult(e.result);
++    if (e.event === 'update') showUpdateResult(e);
 +  }
 +
 +  function buildRow(item) {
@@ -39851,6 +39893,8 @@ index 000000000..b24d152ae
 +    $('#app').hidden = false;
 +    const first = [location.hash.slice(1), rememberedPage()].find((id) => PAGES.some((p) => p.id === id));
 +    go(first || 'home');
++    // 新しい版があれば知らせる(docs/adr/0134)。結果は 'update' で届く。動かせなくても、ここでは何も言わない。
++    call('checkUpdate', { onOpen: true });
 +  }
 +
 +  // ---------------------------------------------------------------- 見本(WebView2 の外での確認用)
@@ -39954,7 +39998,7 @@ index 389e999bc..253e207ae 100644
  
    if (!window.IsAvailable()) {
 diff --git a/src/gui/tool/BUILD.bazel b/src/gui/tool/BUILD.bazel
-index 1c4726b0c..484911f2f 100644
+index 1c4726b0c..62d2a3de3 100644
 --- a/src/gui/tool/BUILD.bazel
 +++ b/src/gui/tool/BUILD.bazel
 @@ -31,6 +31,7 @@ load(
@@ -39965,7 +40009,7 @@ index 1c4726b0c..484911f2f 100644
      "mozc_select",
      "mozc_win32_cc_prod_binary",
      "mozc_win32_resource_from_template",
-@@ -58,20 +59,27 @@ mozc_cc_library(
+@@ -58,20 +59,29 @@ mozc_cc_library(
  
  mozc_cc_qt_library(
      name = "mozc_tool_lib",
@@ -39974,11 +40018,13 @@ index 1c4726b0c..484911f2f 100644
          "mozc_tool_libmain.cc",
 +        "kotori_support_reminder.cc",
 +        "kotori_support_window.cc",
++        "kotori_update_notice.cc",
      ],
      hdrs = [
          "mozc_tool_libmain.h",
 +        "kotori_support_reminder.h",
 +        "kotori_support_window.h",
++        "kotori_update_notice.h",
      ],
      deps = [
          "//base:const",
@@ -39993,7 +40039,7 @@ index 1c4726b0c..484911f2f 100644
          "//gui/about_dialog",
          "//gui/administration_dialog",
          "//gui/base:gui_base",
-@@ -115,6 +123,10 @@ mozc_win32_resource_from_template(
+@@ -115,6 +125,10 @@ mozc_win32_resource_from_template(
      manifests = [
          "mozc_tool.exe.manifest",
      ],
@@ -40004,7 +40050,7 @@ index 1c4726b0c..484911f2f 100644
      tags = MOZC_TAGS.WIN_ONLY,
      target_compatible_with = ["@platforms//os:windows"],
  )
-@@ -159,3 +171,14 @@ mozc_macos_qt_application(
+@@ -159,3 +173,14 @@ mozc_macos_qt_application(
      bundle_name = BRANDING + "Prelauncher",
      deps = [":mozc_tool_main_lib"],
  )
@@ -40021,10 +40067,10 @@ index 1c4726b0c..484911f2f 100644
 +)
 diff --git a/src/gui/tool/kotori_support_reminder.cc b/src/gui/tool/kotori_support_reminder.cc
 new file mode 100644
-index 000000000..6c51f8b04
+index 000000000..4275b40cb
 --- /dev/null
 +++ b/src/gui/tool/kotori_support_reminder.cc
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,356 @@
 +// Asteria: 使い方のふりかえりと、応援のお願い(kotori_support_reminder.h)。
 +#include "gui/tool/kotori_support_reminder.h"
 +
@@ -40173,10 +40219,43 @@ index 000000000..6c51f8b04
 +         state.Answer(SupportAsk::kMoney, SupportAction::kStar, now, usage);
 +}
 +
++#ifdef _WIN32
++namespace {
++// 前にある窓が、枠もなく画面の全体を覆っているか。デスクトップは数えない。
++bool FrontCoversScreen() {
++  const HWND front = ::GetForegroundWindow();
++  if (front == nullptr || front == ::GetShellWindow()) return false;
++  wchar_t name[16] = {};
++  ::GetClassNameW(front, name, static_cast<int>(std::size(name)));
++  if (wcscmp(name, L"Progman") == 0 || wcscmp(name, L"WorkerW") == 0) return false;
++  // タスクバーを隠している PC では、ふつうに広げた窓も画面の全体を覆う。題の帯があれば全画面ではない。
++  if ((::GetWindowLongW(front, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
++  MONITORINFO monitor = {sizeof(MONITORINFO)};
++  RECT window = {}, both = {};
++  return ::GetWindowRect(front, &window) &&
++         ::GetMonitorInfoW(::MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &monitor) &&
++         ::IntersectRect(&both, &window, &monitor.rcMonitor) &&
++         ::EqualRect(&both, &monitor.rcMonitor);
++}
++}  // namespace
++
++bool FullScreenApp() {
++  // Windows は、使い始めの 1 時間などの「静かにする時間」には、全画面かどうかを答えない。窓も自分で見る。
++  if (FrontCoversScreen()) return true;
++  QUERY_USER_NOTIFICATION_STATE state = QUNS_BUSY;
++  if (FAILED(::SHQueryUserNotificationState(&state))) return true;
++  return state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
++         state == QUNS_PRESENTATION_MODE;
++}
++#else
++bool FullScreenApp() { return false; }
++#endif  // _WIN32
++
 +}  // namespace mozc::gui
 +
 +namespace {
 +
++using mozc::gui::FullScreenApp;
 +using mozc::gui::SupportAction;
 +using mozc::gui::SupportAsk;
 +using mozc::gui::SupportUsage;
@@ -40238,33 +40317,6 @@ index 000000000..6c51f8b04
 +  UINT32 length = 0;
 +  return ::GetCurrentPackageFullName(&length, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
 +}
-+// 前にある窓が、枠もなく画面の全体を覆っているか。デスクトップは数えない。
-+bool FrontCoversScreen() {
-+  const HWND front = ::GetForegroundWindow();
-+  if (front == nullptr || front == ::GetShellWindow()) return false;
-+  wchar_t name[16] = {};
-+  ::GetClassNameW(front, name, static_cast<int>(std::size(name)));
-+  if (wcscmp(name, L"Progman") == 0 || wcscmp(name, L"WorkerW") == 0) return false;
-+  // タスクバーを隠している PC では、ふつうに広げた窓も画面の全体を覆う。題の帯があれば全画面ではない。
-+  if ((::GetWindowLongW(front, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
-+  MONITORINFO monitor = {sizeof(MONITORINFO)};
-+  RECT window = {}, both = {};
-+  return ::GetWindowRect(front, &window) &&
-+         ::GetMonitorInfoW(::MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &monitor) &&
-+         ::IntersectRect(&both, &window, &monitor.rcMonitor) &&
-+         ::EqualRect(&both, &monitor.rcMonitor);
-+}
-+
-+// 全画面のアプリ(ゲーム・動画・発表)が前にあるか。分からなければ、あるとみなす。
-+bool FullScreenApp() {
-+  // Windows は、使い始めの 1 時間などの「静かにする時間」には、全画面かどうかを答えない。窓も自分で見る。
-+  if (FrontCoversScreen()) return true;
-+  QUERY_USER_NOTIFICATION_STATE state = QUNS_BUSY;
-+  if (FAILED(::SHQueryUserNotificationState(&state))) return true;
-+  return state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
-+         state == QUNS_PRESENTATION_MODE;
-+}
-+
 +// 画面のロックや管理者の確認の間は、窓を出しても見えない。
 +bool DesktopUsable() {
 +  HDESK desktop = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
@@ -40280,12 +40332,13 @@ index 000000000..6c51f8b04
 +
 +// 打っている途中に出さないよう、キーとマウスが 15 秒止まるのを待つ。
 +bool HandsOff() {
++  // 新しい版の知らせ(docs/adr/0134)が、同じ場所に出ている。
++  if (::FindWindowW(nullptr, L"Asteria の新しい版") != nullptr) return false;
 +  LASTINPUTINFO input = {sizeof(LASTINPUTINFO)};
 +  return ::GetLastInputInfo(&input) &&
 +         ::GetTickCount() - input.dwTime >= 15000;
 +}
 +#else
-+bool FullScreenApp() { return false; }
 +bool DesktopUsable() { return true; }
 +bool HandsOff() { return true; }
 +#endif  // _WIN32
@@ -40376,10 +40429,10 @@ index 000000000..6c51f8b04
 +}
 diff --git a/src/gui/tool/kotori_support_reminder.h b/src/gui/tool/kotori_support_reminder.h
 new file mode 100644
-index 000000000..0746a424c
+index 000000000..b7dacf85e
 --- /dev/null
 +++ b/src/gui/tool/kotori_support_reminder.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,86 @@
 +// Asteria: 使い方のふりかえりと、応援のお願い(docs/adr/0113)。
 +//
 +// 使った人の数字(変換した回数など)と応援のボタンを、画面の隅の窓に出す。Windows の通知は使わない。
@@ -40449,6 +40502,9 @@ index 000000000..0746a424c
 +  QSettings settings_;
 +};
 +
++// 全画面のアプリ(ゲーム・動画・発表)が前にあるか。分からなければ、あるとみなす。
++bool FullScreenApp();
++
 +// ボタンで開くページ。開くものがなければ空。
 +QUrl SupportActionUrl(SupportAction action, const SupportUsage &usage);
 +
@@ -40465,10 +40521,10 @@ index 000000000..0746a424c
 +#endif  // MOZC_GUI_TOOL_KOTORI_SUPPORT_REMINDER_H_
 diff --git a/src/gui/tool/kotori_support_reminder_test.cc b/src/gui/tool/kotori_support_reminder_test.cc
 new file mode 100644
-index 000000000..053439082
+index 000000000..0c8defdd7
 --- /dev/null
 +++ b/src/gui/tool/kotori_support_reminder_test.cc
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,316 @@
 +// Asteria: 応援のお願いを、いつ、誰に、どんな文で出すか(docs/adr/0113)。
 +#include "gui/tool/kotori_support_reminder.h"
 +
@@ -40739,15 +40795,59 @@ index 000000000..053439082
 +  }
 +}
 +
++// 新しい版の知らせ(docs/adr/0134)。
++TEST_F(SupportWindowTest, UpdateWindowListsTheChanges) {
++  const QString folder = qEnvironmentVariable("ASTERIA_SHOT_DIR");
++  const QString url = QStringLiteral("https://github.com/aruiki/Asteria-Japanese-IME/releases");
++  KotoriUpdateNotice notice{.version = "5.23.0", .build = "5.23.6800.100", .url = url, .notes = url};
++  const int empty_height = UpdateWindow(notice, SupportWindowColors(true), [](UpdateAction) {}).height();
++  notice.changes = {QString::fromUtf8("決まり文句の打ち間違いを直します"),
++                    QString::fromUtf8("同じ読みの言葉を、文の前後から選び分けます"),
++                    QString::fromUtf8("あ").repeated(40)};
++  for (const bool light : {true, false}) {
++    std::vector<UpdateAction> pressed;
++    UpdateWindow window(notice, SupportWindowColors(light), [&](UpdateAction action) { pressed.push_back(action); });
++    EXPECT_TRUE(window.windowFlags() & Qt::WindowDoesNotAcceptFocus);
++    const QPixmap picture = window.grab();
++    const auto changes = window.findChildren<QWidget *>(QStringLiteral("change"));
++    ASSERT_EQ(changes.size(), 3);
++    // いちばん長いものも、折り返して全部見える。下のものとは重ならない。
++    EXPECT_GT(changes[2]->height(), changes[0]->height());
++    EXPECT_GE(changes[1]->y(), changes[0]->geometry().bottom());
++    EXPECT_GT(window.height(), empty_height);
++    for (QAbstractButton *button : window.findChildren<QAbstractButton *>()) {
++      // × は絵だけで、字は読み上げ用。
++      if (button->objectName() == "action") EXPECT_GE(button->width(), button->minimumSizeHint().width());
++      button->click();
++    }
++    const std::vector<UpdateAction> expected = {UpdateAction::kClose, UpdateAction::kDownload,
++                                                UpdateAction::kChanges, UpdateAction::kStop};
++    EXPECT_EQ(pressed, expected);
++    if (!folder.isEmpty()) {
++      EXPECT_TRUE(picture.save(folder + (light ? "/update.png" : "/update-dark.png")));
++    }
++  }
++}
++
++TEST(UpdateNoticeTest, OpensOnlyAsteriaPages) {
++  const QByteArray head = "version 5.23.0\nbuild 5.23.1.100\nnotes https://github.com/aruiki/a\n";
++  const KotoriUpdateNotice good = ParseKotoriUpdateNotice(
++      head + "url https://github.com/aruiki/b\nchange 速くなりました\nchange a b\nlater x\n");
++  EXPECT_TRUE(good.valid());
++  EXPECT_EQ(good.changes, QStringList({QString::fromUtf8("速くなりました"), "a b"}));
++  EXPECT_FALSE(ParseKotoriUpdateNotice(head + "url https://example.com/b\n").valid());
++  EXPECT_FALSE(ParseKotoriUpdateNotice("").valid());
++}
++
 +}  // namespace
 +}  // namespace mozc::gui
 diff --git a/src/gui/tool/kotori_support_window.cc b/src/gui/tool/kotori_support_window.cc
 new file mode 100644
-index 000000000..8f8be2c8a
+index 000000000..d599a4fdd
 --- /dev/null
 +++ b/src/gui/tool/kotori_support_window.cc
-@@ -0,0 +1,453 @@
-+// Asteria: 使った人の数字と、応援のボタンを出す窓(kotori_support_window.h)。
+@@ -0,0 +1,548 @@
++// Asteria: 画面の右下に出す窓(kotori_support_window.h)。
 +#include "gui/tool/kotori_support_window.h"
 +
 +#include <QAbstractButton>
@@ -40852,6 +40952,29 @@ index 000000000..8f8be2c8a
 +  return path.united(tail);
 +}
 +
++// 下向きの矢印と受け皿。
++QPainterPath DownloadIcon() {
++  QPolygonF arrow;
++  for (const auto &[x, y] : {std::pair(10.9, 4.0), {13.1, 4.0}, {13.1, 10.6}, {16.4, 10.6}, {12.0, 15.6}, {7.6, 10.6}, {10.9, 10.6}}) {
++    arrow << QPointF(x, y);
++  }
++  QPainterPath path;
++  path.addPolygon(arrow);
++  path.closeSubpath();
++  path.addRoundedRect(QRectF(5.0, 19.0, 14.0, 1.2), 0.6, 0.6);
++  return path;
++}
++
++// 3 行の一覧。
++QPainterPath ListIcon() {
++  QPainterPath path;
++  for (const qreal y : {6.6, 12.0, 17.4}) {
++    path.addEllipse(QPointF(5.2, y), 0.9, 0.9);
++    path.addRoundedRect(QRectF(9.4, y - 0.5, 10.4, 1.0), 0.5, 0.5);
++  }
++  return path;
++}
++
 +// 数字 1 つ。名前を上に、数字と単位を下に置く。
 +class Number : public QWidget {
 + public:
@@ -40902,7 +41025,7 @@ index 000000000..8f8be2c8a
 + public:
 +  enum Kind { kPrimary, kSecondary, kPlain, kClose };
 +  Button(QWidget *parent, Kind kind, const QString &text, const QPainterPath &icon,
-+         const SupportColors &colors, std::function<void()> on_click)
++         const SupportColors &colors, std::function<void()> on_click, int width = kColumn)
 +      : QAbstractButton(parent), kind_(kind), icon_(icon), colors_(colors) {
 +    setText(text);
 +    setAccessibleName(text);
@@ -40910,7 +41033,7 @@ index 000000000..8f8be2c8a
 +    setCursor(Qt::PointingHandCursor);
 +    setAttribute(Qt::WA_Hover);
 +    QObject::connect(this, &QAbstractButton::clicked, this, std::move(on_click));
-+    if (kind <= kSecondary) setFixedSize(kColumn, 60);
++    if (kind <= kSecondary) setFixedSize(width, 60);
 +    if (kind == kClose) setFixedSize(26, 26);
 +    if (kind == kPlain) setFixedSize(minimumSizeHint().width() + 24, 30);
 +  }
@@ -41026,6 +41149,51 @@ index 000000000..8f8be2c8a
 +  timer->start(10);
 +}
 +
++// 印・題・閉じるボタンの段。
++QHBoxLayout *HeadRow(QWidget *window, const QString &text, const SupportColors &colors, QWidget *close) {
++  auto *head = new QHBoxLayout;
++  head->setSpacing(10);
++  head->addWidget(new Mark(window));
++  auto *title = new QLabel(text, window);
++  title->setFont(Font(17, true));
++  QPalette ink = title->palette();
++  ink.setColor(QPalette::WindowText, colors.text);
++  title->setPalette(ink);
++  head->addWidget(title, 1);
++  head->addWidget(close, 0, Qt::AlignTop);
++  return head;
++}
++
++// 変わったところ 1 つ。長ければ折り返す。
++class Change : public QWidget {
++ public:
++  Change(QWidget *parent, const QString &text, const SupportColors &colors, int width)
++      : QWidget(parent), text_(text), colors_(colors) {
++    setObjectName(QStringLiteral("change"));
++    setAccessibleName(text);
++    const QRectF box = QFontMetricsF(Font(13, false)).boundingRect(QRectF(0, 0, width - kIndent, 1000), kFlags, text);
++    setFixedSize(width, qCeil(box.height()));
++  }
++
++ protected:
++  void paintEvent(QPaintEvent *) override {
++    QPainter painter(this);
++    painter.setRenderHint(QPainter::Antialiasing);
++    painter.setPen(Qt::NoPen);
++    painter.setBrush(colors_.tint_text);
++    painter.drawEllipse(QPointF(5, QFontMetricsF(Font(13, false)).height() / 2), 2.5, 2.5);
++    painter.setPen(colors_.text);
++    painter.setFont(Font(13, false));
++    painter.drawText(QRectF(kIndent, 0, width() - kIndent, height()), kFlags, text_);
++  }
++
++ private:
++  static constexpr int kIndent = 16;
++  static constexpr int kFlags = Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap;
++  const QString text_;
++  const SupportColors &colors_;
++};
++
 +}  // namespace
 +
 +std::array<SupportNumber, 3> SupportNumbers(const SupportUsage &usage) {
@@ -41079,19 +41247,21 @@ index 000000000..8f8be2c8a
 +          .shadow = 110};
 +}
 +
-+SupportWindow::SupportWindow(SupportAsk ask, const SupportUsage &usage,
-+                             const SupportColors &colors,
-+                             std::function<void(SupportAction)> on_action)
++CornerWindow::CornerWindow(const char *title, const SupportColors &colors)
 +    : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint |
 +                           Qt::WindowStaysOnTopHint |
 +                           Qt::WindowDoesNotAcceptFocus |
 +                           Qt::NoDropShadowWindowHint),
-+      colors_(colors),
-+      on_action_(std::move(on_action)) {
++      colors_(colors) {
 +  setAttribute(Qt::WA_ShowWithoutActivating);
 +  setAttribute(Qt::WA_TranslucentBackground);
-+  setWindowTitle(QString::fromUtf8("Asteria のふりかえり"));
++  setWindowTitle(QString::fromUtf8(title));
++}
 +
++SupportWindow::SupportWindow(SupportAsk ask, const SupportUsage &usage,
++                             const SupportColors &colors,
++                             std::function<void(SupportAction)> on_action)
++    : CornerWindow("Asteria のふりかえり", colors), on_action_(std::move(on_action)) {
 +  const auto button = [&](Button::Kind kind, const char *text, SupportAction action,
 +                          const QPainterPath &icon = {}) {
 +    return new Button(this, kind, QString::fromUtf8(text), icon, colors_,
@@ -41102,18 +41272,8 @@ index 000000000..8f8be2c8a
 +                             kShadow + kPadding, kShadow + 6);
 +  layout->setSpacing(0);
 +
-+  auto *head = new QHBoxLayout;
-+  head->setSpacing(10);
-+  head->addWidget(new Mark(this));
-+  auto *title = new QLabel(QStringLiteral("Asteria"), this);
-+  title->setFont(Font(17, true));
-+  QPalette ink = title->palette();
-+  ink.setColor(QPalette::WindowText, colors_.text);
-+  title->setPalette(ink);
-+  head->addWidget(title, 1);
-+  head->addWidget(button(Button::kClose, "あとで", SupportAction::kLater), 0,
-+                  Qt::AlignTop);
-+  layout->addLayout(head);
++  layout->addLayout(HeadRow(this, QStringLiteral("Asteria"), colors_,
++                            button(Button::kClose, "あとで", SupportAction::kLater)));
 +
 +  auto *numbers = new QHBoxLayout;
 +  numbers->setSpacing(kGap);
@@ -41140,7 +41300,36 @@ index 000000000..8f8be2c8a
 +  setFixedSize(kWidth + kShadow * 2, layout->minimumSize().height());
 +}
 +
-+void SupportWindow::ShowAtCorner() {
++UpdateWindow::UpdateWindow(const KotoriUpdateNotice &notice, const SupportColors &colors,
++                           std::function<void(UpdateAction)> on_action)
++    : CornerWindow("Asteria の新しい版", colors), on_action_(std::move(on_action)) {
++  constexpr int kInside = kWidth - kPadding * 2;
++  const auto button = [&](Button::Kind kind, const char *text, UpdateAction action, const QPainterPath &icon = {}) {
++    return new Button(this, kind, QString::fromUtf8(text), icon, colors_,
++                      [this, action] { on_action_(action); }, (kInside - kGap) / 2);
++  };
++  auto *layout = new QVBoxLayout(this);
++  layout->setContentsMargins(kShadow + kPadding, kShadow + kPadding, kShadow + kPadding, kShadow + 6);
++  layout->setSpacing(0);
++  layout->addLayout(HeadRow(this, QString::fromUtf8("Asteria v%1 が出ました").arg(notice.version), colors_,
++                            button(Button::kClose, "閉じる", UpdateAction::kClose)));
++  layout->addSpacing(notice.changes.isEmpty() ? 0 : 16);
++  for (qsizetype i = 0; i < notice.changes.size(); ++i) {
++    if (i > 0) layout->addSpacing(7);
++    layout->addWidget(new Change(this, notice.changes[i], colors_, kInside));
++  }
++  auto *actions = new QHBoxLayout;
++  actions->setSpacing(kGap);
++  actions->addWidget(button(Button::kPrimary, "ダウンロード", UpdateAction::kDownload, DownloadIcon()));
++  actions->addWidget(button(Button::kSecondary, "変わったところ", UpdateAction::kChanges, ListIcon()));
++  layout->addSpacing(18);
++  layout->addLayout(actions);
++  layout->addSpacing(6);
++  layout->addWidget(button(Button::kPlain, "今後は知らせない", UpdateAction::kStop), 0, Qt::AlignHCenter);
++  setFixedSize(kWidth + kShadow * 2, layout->minimumSize().height());
++}
++
++void CornerWindow::ShowAtCorner() {
 +  const QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
 +  if (screen == nullptr) screen = QGuiApplication::primaryScreen();
 +  if (screen == nullptr) return show();
@@ -41161,7 +41350,7 @@ index 000000000..8f8be2c8a
 +  });
 +}
 +
-+void SupportWindow::Dismiss() {
++void CornerWindow::Dismiss() {
 +  if (!isVisible() || !MotionAllowed()) {
 +    hide();
 +    deleteLater();
@@ -41176,7 +41365,7 @@ index 000000000..8f8be2c8a
 +  });
 +}
 +
-+void SupportWindow::paintEvent(QPaintEvent *event) {
++void CornerWindow::paintEvent(QPaintEvent *event) {
 +  QPainter painter(this);
 +  painter.setRenderHint(QPainter::Antialiasing);
 +  const QRectF card = QRectF(rect()).adjusted(kShadow, kShadow, -kShadow, -kShadow);
@@ -41190,7 +41379,13 @@ index 000000000..8f8be2c8a
 +  painter.fillPath(SmoothRect(card, kRadius), colors_.window);
 +  painter.setPen(QPen(colors_.edge, 1));
 +  painter.drawPath(SmoothRect(card.adjusted(0.5, 0.5, -0.5, -0.5), kRadius));
++}
++
++void SupportWindow::paintEvent(QPaintEvent *event) {
++  CornerWindow::paintEvent(event);
 +  // 数字と数字の間の線。
++  QPainter painter(this);
++  painter.setRenderHint(QPainter::Antialiasing);
 +  const auto numbers = findChildren<QWidget *>(QStringLiteral("number"));
 +  painter.setPen(QPen(colors_.line, 1));
 +  for (int i = 1; i < numbers.size(); ++i) {
@@ -41202,13 +41397,13 @@ index 000000000..8f8be2c8a
 +}  // namespace mozc::gui
 diff --git a/src/gui/tool/kotori_support_window.h b/src/gui/tool/kotori_support_window.h
 new file mode 100644
-index 000000000..84c405575
+index 000000000..36f80ff4f
 --- /dev/null
 +++ b/src/gui/tool/kotori_support_window.h
-@@ -0,0 +1,58 @@
-+// Asteria: 使った人の数字と、応援のボタンを出す、画面の右下の窓(docs/adr/0113)。
+@@ -0,0 +1,81 @@
++// Asteria: 画面の右下に出す窓。応援のお願い(docs/adr/0113)と、新しい版の知らせ(docs/adr/0134)。
 +//
-+// 説明の文は置かない。上の段に数字を 3 つ、下の段にボタンを 3 つ、同じ幅で並べる。数字は枠に入れず、細い線で区切る。
++// 応援のお願いには、説明の文は置かない。上の段に数字を 3 つ、下の段にボタンを 3 つ、同じ幅で並べる。数字は枠に入れず、細い線で区切る。
 +// 色は、頼みたいボタン 1 つだけに使う。打っている先からフォーカスを取らず、どれかを押すまで残る。
 +#ifndef MOZC_GUI_TOOL_KOTORI_SUPPORT_WINDOW_H_
 +#define MOZC_GUI_TOOL_KOTORI_SUPPORT_WINDOW_H_
@@ -41219,6 +41414,7 @@ index 000000000..84c405575
 +#include <array>
 +#include <functional>
 +
++#include "gui/config_dialog/kotori_settings_data.h"
 +#include "gui/tool/kotori_support_reminder.h"
 +
 +namespace mozc::gui {
@@ -41243,11 +41439,10 @@ index 000000000..84c405575
 +};
 +SupportColors SupportWindowColors(bool light);
 +
-+class SupportWindow : public QWidget {
++// 右下の窓の、形・影・出方・消え方。
++class CornerWindow : public QWidget {
 + public:
-+  SupportWindow(SupportAsk ask, const SupportUsage &usage,
-+                const SupportColors &colors,
-+                std::function<void(SupportAction)> on_action);
++  CornerWindow(const char *title, const SupportColors &colors);
 +  // マウスのある画面の右下に、フォーカスを取らずに出す。
 +  void ShowAtCorner();
 +  // 薄くしながら消し、自分を片づける。
@@ -41256,27 +41451,144 @@ index 000000000..84c405575
 + protected:
 +  void paintEvent(QPaintEvent *event) override;
 +
-+ private:
 +  const SupportColors colors_;
++};
++
++class SupportWindow : public CornerWindow {
++ public:
++  SupportWindow(SupportAsk ask, const SupportUsage &usage,
++                const SupportColors &colors,
++                std::function<void(SupportAction)> on_action);
++
++ protected:
++  void paintEvent(QPaintEvent *event) override;
++
++ private:
 +  std::function<void(SupportAction)> on_action_;
++};
++
++enum class UpdateAction { kClose, kDownload, kChanges, kStop };
++
++// 上に版、中に変わったところ(3 つまで)、下にボタンを 2 つ、同じ幅で並べる。
++class UpdateWindow : public CornerWindow {
++ public:
++  UpdateWindow(const KotoriUpdateNotice &notice, const SupportColors &colors,
++               std::function<void(UpdateAction)> on_action);
++
++ private:
++  std::function<void(UpdateAction)> on_action_;
 +};
 +
 +}  // namespace mozc::gui
 +
 +#endif  // MOZC_GUI_TOOL_KOTORI_SUPPORT_WINDOW_H_
+diff --git a/src/gui/tool/kotori_update_notice.cc b/src/gui/tool/kotori_update_notice.cc
+new file mode 100644
+index 000000000..5b62e707a
+--- /dev/null
++++ b/src/gui/tool/kotori_update_notice.cc
+@@ -0,0 +1,71 @@
++// Asteria: 新しい版の知らせ(kotori_update_notice.h)。
++#include "gui/tool/kotori_update_notice.h"
++
++#include <QApplication>
++#include <QByteArray>
++#include <QDesktopServices>
++#include <QSettings>
++#include <QTimer>
++
++#include "base/system_util.h"
++#include "gui/config_dialog/kotori_settings_data.h"
++#include "gui/config_dialog/kotori_web_settings.h"
++#include "gui/tool/kotori_support_reminder.h"
++#include "gui/tool/kotori_support_window.h"
++
++#ifdef _WIN32
++#include <windows.h>
++#endif  // _WIN32
++
++namespace {
++
++QByteArray ReadStandardInput() {
++  QByteArray all;
++#ifdef _WIN32
++  const HANDLE input = ::GetStdHandle(STD_INPUT_HANDLE);
++  char buffer[4096];
++  DWORD size = 0;
++  while (all.size() <= 16 * 1024 && ::ReadFile(input, buffer, sizeof(buffer), &size, nullptr) && size > 0) {
++    all.append(buffer, size);
++  }
++#endif  // _WIN32
++  return all;
++}
++
++}  // namespace
++
++int RunKotoriUpdateNotice(int argc, char *argv[]) {
++  using mozc::gui::UpdateAction;
++  const mozc::gui::KotoriUpdateNotice notice = mozc::gui::ParseKotoriUpdateNotice(ReadStandardInput());
++  if (!notice.valid()) return 1;
++  QApplication app(argc, argv);
++  app.setQuitOnLastWindowClosed(false);
++
++  // 消えたら自分で片づく。
++  mozc::gui::UpdateWindow *window = nullptr;
++  window = new mozc::gui::UpdateWindow(
++      notice, mozc::gui::SupportWindowColors(mozc::gui::KotoriWebSettingsWindow::InitialLight()),
++      [&](UpdateAction action) {
++        if (action == UpdateAction::kChanges) {
++          QDesktopServices::openUrl(notice.notes);
++          return;
++        }
++        if (action == UpdateAction::kDownload && !QDesktopServices::openUrl(notice.url)) return;
++        if (action == UpdateAction::kStop) {
++          // 設定画面の「新しい版が出たら知らせる」と同じ。asteria_updater.exe も読む。
++          QSettings(QString::fromStdString(mozc::SystemUtil::GetUserProfileDirectory()) + "/update.ini",
++                    QSettings::IniFormat)
++              .setValue("enabled", false);
++        }
++        window->Dismiss();
++      });
++  QObject::connect(window, &QObject::destroyed, &app, &QCoreApplication::quit);
++  QTimer::singleShot(60000, window, [window] { window->Dismiss(); });
++  QTimer watch;
++  QObject::connect(&watch, &QTimer::timeout, window, [window] {
++    if (mozc::gui::FullScreenApp()) window->Dismiss();
++  });
++  watch.start(1000);
++  window->ShowAtCorner();
++  return app.exec();
++}
+diff --git a/src/gui/tool/kotori_update_notice.h b/src/gui/tool/kotori_update_notice.h
+new file mode 100644
+index 000000000..c0e863141
+--- /dev/null
++++ b/src/gui/tool/kotori_update_notice.h
+@@ -0,0 +1,10 @@
++// Asteria: 新しい版の知らせ(docs/adr/0134)。変わったところとボタンを、画面の右下の窓に出す。
++//
++// パソコンを起動した後に、asteria_updater.exe が起こす。版ごとに 1 回だけ。署名を確かめた情報を、標準入力で受け取る。
++// 何もしなければ 1 分で消える。全画面のアプリが前に来たら、すぐ消える。見逃しても、設定画面を開いたときに出る。
++#ifndef MOZC_GUI_TOOL_KOTORI_UPDATE_NOTICE_H_
++#define MOZC_GUI_TOOL_KOTORI_UPDATE_NOTICE_H_
++
++int RunKotoriUpdateNotice(int argc, char *argv[]);
++
++#endif  // MOZC_GUI_TOOL_KOTORI_UPDATE_NOTICE_H_
 diff --git a/src/gui/tool/mozc_tool_libmain.cc b/src/gui/tool/mozc_tool_libmain.cc
-index 200ef7201..e10ef0823 100644
+index 200ef7201..f194ff23a 100644
 --- a/src/gui/tool/mozc_tool_libmain.cc
 +++ b/src/gui/tool/mozc_tool_libmain.cc
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,8 @@
  #include "base/init_mozc.h"
  #include "base/run_level.h"
  #include "gui/base/debug_util.h"
 +#include "gui/tool/kotori_support_reminder.h"
++#include "gui/tool/kotori_update_notice.h"
  
  #ifdef __APPLE__
  #include <cstdlib>
-@@ -57,6 +58,7 @@
+@@ -57,6 +59,7 @@
  #endif  // _WIN32
  
  ABSL_FLAG(std::string, mode, "about_dialog", "mozc_tool mode");
@@ -41284,7 +41596,7 @@ index 200ef7201..e10ef0823 100644
  ABSL_DECLARE_FLAG(std::string, error_type);
  
  // Run* are defined in each qt module
-@@ -137,7 +139,11 @@ int RunMozcTool(int argc, char *argv[]) {
+@@ -137,7 +140,13 @@ int RunMozcTool(int argc, char *argv[]) {
    mozc::gui::WinUtil::KeepJumpListUpToDate();
  #endif  // _WIN32
  
@@ -41293,6 +41605,8 @@ index 200ef7201..e10ef0823 100644
 +    return RunKotoriSupportActivation(argc, argv);
 +  } else if (absl::GetFlag(FLAGS_mode) == "support_reminder") {
 +    return RunKotoriSupportReminder(argc, argv);
++  } else if (absl::GetFlag(FLAGS_mode) == "update_notice") {
++    return RunKotoriUpdateNotice(argc, argv);
 +  } else if (absl::GetFlag(FLAGS_mode) == "config_dialog") {
      return RunConfigDialog(argc, argv);
    } else if (absl::GetFlag(FLAGS_mode) == "dictionary_tool") {
