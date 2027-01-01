@@ -73505,10 +73505,10 @@ index d8dbb0b66..846dd6850 100644
      srcs = ["tip_display_attributes.cc"],
 diff --git a/src/win32/tip/asteria_mistake_text.cc b/src/win32/tip/asteria_mistake_text.cc
 new file mode 100644
-index 000000000..6029f9630
+index 000000000..76fbddde4
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.cc
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,127 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
 +
@@ -73612,15 +73612,36 @@ index 000000000..6029f9630
 +  return lowest;
 +}
 +
++POINT AsteriaWordShift(const RECT& told, const RECT& last,
++                       const AsteriaWordClues& clues) {
++  const auto known = [](const RECT& rect) { return rect.bottom > rect.top; };
++  const auto on_caret_line = [&](LONG shift) {
++    return known(clues.caret) && known(last) &&
++           clues.caret.top < last.bottom + shift &&
++           clues.caret.bottom > last.top + shift;
++  };
++  // 打っている間、キャレットは最後の文字と同じ行にある。
++  if (on_caret_line(0)) return {};
++  if (known(clues.start)) {
++    // 打ち始めの文字は、続きを打っても左上へは動かない。画面を巻いたときは縦だけ、行の終わりから次の行へ移ったときは
++    // 左下へ動く。
++    const LONG line = told.bottom - told.top;
++    const POINT back = {clues.start.left - told.left,
++                        clues.start.top - told.top};
++    return back.x > line / 2 && back.y > line ? back : POINT{};
++  }
++  return on_caret_line(clues.origin.y) ? clues.origin : POINT{};
++}
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
 diff --git a/src/win32/tip/asteria_mistake_text.h b/src/win32/tip/asteria_mistake_text.h
 new file mode 100644
-index 000000000..151c77863
+index 000000000..e3f105ac9
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,83 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 間違いの知らせ(#394、docs/adr/0103)の位置を、アプリに渡す単位へ直す。
 +//
@@ -73687,6 +73708,18 @@ index 000000000..151c77863
 +                       const std::vector<RECT>& others, const RECT& document,
 +                       bool vertical);
 +
++// Word が答えた場所を確かめる手がかり。分からないものは、空の四角にする。
++struct AsteriaWordClues {
++  RECT start = {};   // 同じ文で、前に使った打ち始めの場所。Word の窓が動いていれば、その分も動かしておく
++  RECT caret = {};   // Windows のキャレットの場所
++  POINT origin = {};  // 文書の枠の左上
++};
++
++// Word は、打った直後に、文字の場所を画面ではなく文書の枠の左上から数えて答えることがある(#452)。窓が左上へずれて出る。
++// told(打ち始めの文字)と last(最後の文字)に足す量を返す。ずれていなければ 0。横書きだけで使う。
++POINT AsteriaWordShift(const RECT& told, const RECT& last,
++                       const AsteriaWordClues& clues);
++
 +}  // namespace tsf
 +}  // namespace win32
 +}  // namespace mozc
@@ -73694,10 +73727,10 @@ index 000000000..151c77863
 +#endif  // MOZC_WIN32_TIP_ASTERIA_MISTAKE_TEXT_H_
 diff --git a/src/win32/tip/asteria_mistake_text_test.cc b/src/win32/tip/asteria_mistake_text_test.cc
 new file mode 100644
-index 000000000..f7148ad42
+index 000000000..597c7cd17
 --- /dev/null
 +++ b/src/win32/tip/asteria_mistake_text_test.cc
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,203 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "win32/tip/asteria_mistake_text.h"
 +
@@ -73860,6 +73893,41 @@ index 000000000..f7148ad42
 +  EXPECT_EQ(lowest(first, first, {{440, 40, 460, 40}, {440, 40, 460, 60}},
 +                   document, true),
 +            (Rect{440, 40, 460, 60}));
++}
++
++// Asteria: Word が、文書の枠の左上から数えた場所を答えたときは、画面の場所に直す(#452)。
++TEST(AsteriaMistakeTextTest, WordShift) {
++  using Shift = std::pair<LONG, LONG>;
++  const auto shift = [](const RECT& told, const RECT& last,
++                        const AsteriaWordClues& clues) {
++    const POINT p = AsteriaWordShift(told, last, clues);
++    return Shift{p.x, p.y};
++  };
++  const Shift none = {0, 0};
++  const POINT origin = {225, 279};
++  // 画面の場所は (480, 520)。3 行目の最後の文字は (530, 664)。
++  const RECT start = {480, 520, 500, 544};
++  const RECT last = {530, 664, 550, 688};
++  const RECT told = {255, 241, 275, 265};
++  const RECT told_last = {305, 385, 325, 409};
++  const RECT caret = {550, 664, 551, 688};
++  // 手がかりがなければ、答えのとおり。
++  EXPECT_EQ(shift(told, told_last, {}), none);
++  // 前に使った場所から左上へ飛んだら、戻す。
++  EXPECT_EQ(shift(told, told_last, {start, {}, origin}), (Shift{225, 279}));
++  EXPECT_EQ(shift(told, told_last, {start, caret, origin}),
++            (Shift{225, 279}));
++  // 正しい答え、画面を巻いたとき、次の行の頭へ移ったとき、少しの違いは、そのまま。
++  EXPECT_EQ(shift(start, last, {start, {}, origin}), none);
++  EXPECT_EQ(shift({480, 320, 500, 344}, last, {start, {}, origin}), none);
++  EXPECT_EQ(shift({120, 568, 140, 592}, last, {start, {}, origin}), none);
++  EXPECT_EQ(shift({478, 517, 498, 541}, last, {start, {}, origin}), none);
++  // キャレットが最後の文字と同じ行にあれば、前の場所と違っても正しい。別の所をクリックして打ち始めたときなど。
++  EXPECT_EQ(shift(told, told_last, {start, {325, 385, 326, 409}, origin}),
++            none);
++  // 打ち始めで、前の場所がまだないときは、枠の左上を足すとキャレットの行に合うなら直す。
++  EXPECT_EQ(shift(told, told_last, {{}, caret, origin}), (Shift{225, 279}));
++  EXPECT_EQ(shift(told, told_last, {{}, {550, 800, 551, 824}, origin}), none);
 +}
 +
 +}  // namespace
@@ -75730,7 +75798,7 @@ index 7f4581b20..4d0734f1f 100644
  }  // namespace win32
  }  // namespace mozc
 diff --git a/src/win32/tip/tip_private_context.h b/src/win32/tip/tip_private_context.h
-index 13f3b8d69..51347526c 100644
+index 13f3b8d69..1981e61e2 100644
 --- a/src/win32/tip/tip_private_context.h
 +++ b/src/win32/tip/tip_private_context.h
 @@ -33,6 +33,7 @@
@@ -75741,7 +75809,7 @@ index 13f3b8d69..51347526c 100644
  
  #include "client/client_interface.h"
  #include "protocol/commands.pb.h"
-@@ -68,6 +69,27 @@ class TipPrivateContext {
+@@ -68,6 +69,29 @@ class TipPrivateContext {
    VirtualKey* mutable_last_down_key();
    const InputBehavior& input_behavior() const;
    InputBehavior* mutable_input_behavior();
@@ -75764,6 +75832,8 @@ index 13f3b8d69..51347526c 100644
 +    LONG extra = 0;    // 1 行目のほかに避ける高さ(縦書きでは幅)
 +    std::string text;  // 古い入力欄で、場所をたずねたときの文
 +    std::string word_text;  // Word で、並べ終えた後に聞き直すよう頼んだ文
++    RECT word_start = {};   // Word で、最後に使った打ち始めの文字の場所
++    POINT word_window = {};  // そのときの、Word の窓の左上
 +  };
 +  AsteriaLines* mutable_asteria_lines();
  
@@ -77580,7 +77650,7 @@ index 89a6b8fdc..ca263bc9d 100644
  
  }  // namespace tsf
 diff --git a/src/win32/tip/tip_ui_handler_conventional.cc b/src/win32/tip/tip_ui_handler_conventional.cc
-index abcdf6c03..b54fe9bcc 100644
+index abcdf6c03..d2c20f532 100644
 --- a/src/win32/tip/tip_ui_handler_conventional.cc
 +++ b/src/win32/tip/tip_ui_handler_conventional.cc
 @@ -29,12 +29,16 @@
@@ -77653,7 +77723,7 @@ index abcdf6c03..b54fe9bcc 100644
  bool FillVisibility(ITfUIElementMgr* ui_element_manager,
                      TipPrivateContext* private_context,
                      RendererCommand* command) {
-@@ -197,11 +176,199 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
+@@ -197,11 +176,236 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
    return selection_range;
  }
  
@@ -77731,8 +77801,7 @@ index abcdf6c03..b54fe9bcc 100644
 +// Asteria: Word の文書(Outlook のメールの本文も)に打っているか。文書を並べる部品は、どちらも wwlib.dll。
 +bool AsteriaIsWord() { return ::GetModuleHandleW(L"wwlib.dll") != nullptr; }
 +
-+// Asteria: 変換中の文の最後の行を探すための、最後の文字を聞くほかの聞き方。文全体を囲む四角、選択の場所、Windows の
-+// キャレットの場所。
++// Asteria: 変換中の文の最後の行を探すための、最後の文字を聞くほかの聞き方。文全体を囲む四角と、選択の場所。
 +std::vector<RECT> AsteriaOtherLineRects(ITfContext* context,
 +                                        ITfContextView* context_view,
 +                                        TfEditCookie read_cookie,
@@ -77750,16 +77819,43 @@ index abcdf6c03..b54fe9bcc 100644
 +                                         selection.get(), &rect, nullptr))) {
 +    rects.push_back(rect);
 +  }
++  return rects;
++}
++
++// Asteria: Windows のキャレットの、画面での場所。なければ空の四角。
++RECT AsteriaCaretRect() {
 +  GUITHREADINFO info = {};
 +  info.cbSize = sizeof(info);
-+  if (::GetGUIThreadInfo(::GetCurrentThreadId(), &info) &&
-+      info.hwndCaret != nullptr) {
-+    rect = info.rcCaret;
-+    ::MapWindowPoints(info.hwndCaret, HWND_DESKTOP,
-+                      reinterpret_cast<POINT*>(&rect), 2);
-+    rects.push_back(rect);
++  if (!::GetGUIThreadInfo(::GetCurrentThreadId(), &info) ||
++      info.hwndCaret == nullptr) {
++    return {};
 +  }
-+  return rects;
++  RECT rect = info.rcCaret;
++  ::MapWindowPoints(info.hwndCaret, HWND_DESKTOP,
++                    reinterpret_cast<POINT*>(&rect), 2);
++  return rect;
++}
++
++// Asteria: Word の答えがずれていたら(AsteriaWordShift)、足す量を返す。使った打ち始めの場所は lines に覚える。
++POINT AsteriaFixWordShift(HWND target_window, const RECT& told,
++                          const RECT& last, const RECT& caret, int length,
++                          TipPrivateContext::AsteriaLines* lines) {
++  RECT window = {};
++  ::GetWindowRect(::GetAncestor(target_window, GA_ROOT), &window);
++  AsteriaWordClues clues;
++  clues.caret = caret;
++  ::ClientToScreen(target_window, &clues.origin);
++  // 1 文字目は、新しい文の打ち始めなので、前の文の場所と比べない。
++  if (length > 1) {
++    clues.start = lines->word_start;
++    ::OffsetRect(&clues.start, window.left - lines->word_window.x,
++                 window.top - lines->word_window.y);
++  }
++  const POINT shift = AsteriaWordShift(told, last, clues);
++  lines->word_start = told;
++  ::OffsetRect(&lines->word_start, shift.x, shift.y);
++  lines->word_window = {window.left, window.top};
++  return shift;
 +}
 +
 +// Asteria: 打っている文が次の行へ折り返しているとき、text_rect(打ち始めの文字の場所)を最後の行まで広げる。候補の窓は、
@@ -77769,8 +77865,8 @@ index abcdf6c03..b54fe9bcc 100644
 +                           ITfContext* context, ITfContextView* context_view,
 +                           TfEditCookie read_cookie,
 +                           ITfRange* composition_range, HWND target_window,
-+                           const RECT& document_rect, const RECT& told,
-+                           bool vertical, RECT* text_rect) {
++                           RECT document_rect, const RECT& told, bool vertical,
++                           RECT* text_rect) {
 +  std::string text;
 +  for (const Preedit::Segment& segment :
 +       private_context->last_output().preedit().segment()) {
@@ -77814,17 +77910,28 @@ index abcdf6c03..b54fe9bcc 100644
 +  if (AsteriaIsWord()) {
 +    // Word は、最後の文字の場所を 1 行目のまま答えるか、まだ答えないことがある。ほかの聞き方でも探し、並べ終えた後に
 +    // もう一度だけ聞き直す。
-+    last = AsteriaLowestLine(told, found ? last : told,
-+                             AsteriaOtherLineRects(context, context_view,
-+                                                   read_cookie,
-+                                                   composition_range),
-+                             document_rect, vertical);
++    if (!found) last = told;
++    std::vector<RECT> others = AsteriaOtherLineRects(
++        context, context_view, read_cookie, composition_range);
++    const RECT caret = AsteriaCaretRect();
++    RECT start = told;
++    if (!vertical) {
++      const POINT shift = AsteriaFixWordShift(target_window, told, last, caret,
++                                              length, lines);
++      for (RECT* rect : {&start, &last, text_rect}) {
++        ::OffsetRect(rect, shift.x, shift.y);
++      }
++      for (RECT& rect : others) ::OffsetRect(&rect, shift.x, shift.y);
++      document_rect.bottom += shift.y;
++    }
++    others.push_back(caret);
++    last = AsteriaLowestLine(start, last, others, document_rect, vertical);
 +    found = true;
 +    if (lines->word_text != text) {
 +      lines->word_text = text;
 +      text_service->AsteriaScheduleUIUpdate(kAsteriaWordLayoutDelayMs);
 +      // 下の行がまだ分からないうちは、前と同じだけ避けておく。
-+      found = vertical ? last.left < told.left : last.bottom > told.bottom;
++      found = vertical ? last.left < start.left : last.bottom > start.bottom;
 +    }
 +  }
 +  if (found) {
@@ -77854,7 +77961,7 @@ index abcdf6c03..b54fe9bcc 100644
                        TfEditCookie read_cookie, bool has_composition,
                        ApplicationInfo* app_info, bool* no_layout) {
    if (private_context == nullptr) {
-@@ -217,7 +384,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -217,7 +421,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -77864,7 +77971,7 @@ index abcdf6c03..b54fe9bcc 100644
  
    wil::com_ptr_nothrow<ITfRange> range =
        has_composition ? GetCompositionRange(context, read_cookie)
-@@ -238,13 +406,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -238,13 +443,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
    if (FAILED(target_range->Collapse(read_cookie, TF_ANCHOR_START))) {
      return false;
    }
@@ -77881,7 +77988,7 @@ index abcdf6c03..b54fe9bcc 100644
      return false;
    }
  
-@@ -273,6 +437,38 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -273,6 +474,38 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -77920,7 +78027,7 @@ index abcdf6c03..b54fe9bcc 100644
    RendererCommand::CharacterPosition* composition_target =
        app_info->mutable_composition_target();
    composition_target->set_position(0);
-@@ -283,6 +479,16 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -283,6 +516,16 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      composition_target->set_vertical_writing(vertical_writing);
    }
  
@@ -77937,7 +78044,7 @@ index abcdf6c03..b54fe9bcc 100644
    RendererCommand::Point* point = composition_target->mutable_top_left();
    if (vertical_writing) {
      // [Vertical Writing]
-@@ -345,7 +551,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
+@@ -345,7 +588,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
    DCHECK(ui_element_manager);
    FillVisibility(ui_element_manager.get(), private_context, command);
    FillWindowHandle(context, app_info);
