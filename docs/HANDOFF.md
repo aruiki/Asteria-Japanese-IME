@@ -4,6 +4,8 @@
 - **新しい版のお知らせを、変更点の入った Asteria の窓に変えた**([ADR 0134](adr/0134-update-window-with-changes.md)、[記録](verification/update-window-20270102.md))。
   設定画面を開いたときと、サインインの 2 分後(版ごとに 1 回、全画面のアプリが前にあれば出さない)に知らせる。公開するときは
   `sign_update.py make … --change "変更点"` を 3 つまで付ける。窓は `mozc_tool.exe --mode=update_notice`。
+- **AI を動かす GPU を設定で選べるようにした**(#506、[ADR 0133](adr/0133-choose-the-gpu.md)、[記録](verification/choose-gpu-20270102.md))。使える専用 GPU が 2 つ以上ある PC だけに出る。
+  名前で覚え、なくなったら自動に戻る。GPU が 2 枚ある本物の PC では試していない。v5.23.0 で出す。
 - **設定「前に入力した文を先に出す」を足し、外来語の一覧のいらない候補を減らした**([503 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/503)・
   [528 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/528)、[ADR 0131](adr/0131-past-inputs-while-typing.md)、[記録](verification/candidate-list-20270102.md))。
   オンにすると、1 文字目から、前に確定した文が変換の結果の上に出る(既定はオフ)。「ＬＯＶＥアンドピース」「栗エイト」のような候補は出さない。v5.23.0 で出す。
