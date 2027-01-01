@@ -63,9 +63,8 @@
   公開中のモデルの MSI と CI のキャッシュを使うので、v5.22.0 の公開には響かない。`training/genmai/` の版を替えるとキャッシュの鍵が変わり、利用者に 1.5 GB を取り直させるおそれがあるので、
   同じ中身になることを確かめてから、後の版で直す。
 - **MultiType は、初めはオフのまま**にする。[結果](verification/multitype-20261230.md)を見て、利用者が 12/30 に決めた。次の版でも変えない。
-- **v5.21.0 の知らせを始める。** 12/31 21:31 に公開した([記録](verification/release-v5210-20261231.md))。知らせは、まだ v5.20.0 のもの(10 台に 1 台、12/30 15:34 から)のまま。
-  始めてよいかを利用者に聞いてから、`python -X utf8 mozc/tools/sign_update.py make v5.21.0 --percent <割合> --msi <確かめた Asteria64.msi> --out notice.txt` で
-  作って `publish` する。不具合の報告があれば `sign_update.py stop`。
+- **v5.22.0 の知らせを、全部の PC に広げる。** 2027-01-01 に 10 台に 1 台で始めた([記録](verification/release-v5220-20270101.md))。1 日たって不具合の報告がなければ、利用者に聞いてから、
+  `python -X utf8 mozc/tools/sign_update.py make v5.22.0 --percent 100 --msi <確かめた Asteria64.msi> --out notice.txt` で作り、`publish` で出す。困ったことがあれば `stop`。
   **`update.txt` は二度と置かない。** v5.13.0〜v5.15.0 の更新役が読んで、画面なしに入れてしまう。
 - [425 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/425)(カスペルスキーが v5.13.0 の更新役を「トロイの木馬」とした)は、12/30 に閉じた
   (利用者の指示。疑われた自動更新は v5.16.0 でなくし、その後の報告がない)。なぜ疑われたかと、今の版がどう判定されるかは確かめていない。コード署名は、申し込みが利用者の名前でしかできないので、まだ何もしていない。
