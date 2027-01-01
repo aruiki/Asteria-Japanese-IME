@@ -294,7 +294,7 @@ class Console(App):
     first = "kana"
     also = ("mt_command",)
     skip = ("click_while_typing", "reconvert", "reconvert_cancel", "reconvert_sentence", "pick_with_mouse", "long_sentence",
-            "tab_prediction", "mode_per_app", "edit_after_commit")
+            "tab_prediction", "mode_per_app", "edit_after_commit", "type_over", "type_over_after_restart")
 
     def launch(self):
         self.file = Path(tempfile.mkdtemp()) / "lines.txt"
@@ -632,6 +632,22 @@ def space_twice(a):
     return got
 
 
+def space_twice_newline(a):
+    """Space を 2 回 → Enter を 2 回、と間を空けずに押す(2 番目の候補で確定し、そこで改行する)"""
+    ((keys, word),) = next_places(a, 1)
+    a.d.type(keys, gap=0.004)
+    for key in ("space", "space", "enter", "enter"):
+        a.d.press(key, gap=0)
+    a.d.type("kana")
+    a.d.press("enter")
+    a.flush()
+    wait(lambda: a.lines()[1:] == ["かな"], 8)
+    first, rest = (a.lines() + [""])[0], a.lines()[1:]
+    need(rest == ["かな"] and first == first.strip(), f"改行が消えたか、空白が入った: {a.text()!r}")
+    need(first not in (word, to_kana(keys)), f"2 番目の候補でない: {first!r}")
+    return a.settled()
+
+
 def cancel_at_once(a):
     """Space のすぐ後に Esc(読みに戻る。打った文字は消えない)"""
     want = ""
@@ -655,6 +671,29 @@ def edit_after_commit(a):
     a.d.type("kana", gap=0.004)
     a.d.press("enter", gap=0)
     return word[:-1] + "かな" + word[-1]
+
+
+def replace_all(a, gap, n=1):
+    """変換して確定(n 語) → 全部選ぶ → 打つ。選んだ文字が消えて、打った文字だけが残るまで待つ"""
+    words = next_places(a, n)
+    for keys, _ in words:
+        a.d.type(keys, gap=0.004)
+        for key in ("space", "enter"):
+            a.d.press(key, gap=gap)
+    a.d.press("a", "ctrl", gap=gap)
+    a.d.type("kana", gap=0.004)
+    a.d.press("enter", gap=gap)
+    wait(lambda: a.text() == "かな", 15)  # 変換サーバーが立ち上がった直後は、変換に何秒かかかる
+    need(a.text() == "かな", f"「{'」「'.join(w for _, w in words)}」を選んで打った: {a.settled()!r}")
+
+
+def type_over(a):
+    """文字を選んで打つと、選んだ文字が消えて置き換わる。確定してすぐ選んでも同じ"""
+    replace_all(a, 0.6)
+    for n in (1, 2):
+        a.clear()
+        replace_all(a, 0, n)
+    return "かな"
 
 
 def fast_typing(a):
@@ -1221,6 +1260,17 @@ def server_restart(a):
             return want
 
 
+def type_over_after_restart(a):
+    """変換サーバーが立ち上がった直後の、待ちの長い変換でも、確定してすぐ選んで打った文字が置き換わる"""
+    for n in (1, 2):
+        subprocess.run(["taskkill", "/F", "/IM", "mozc_server.exe"], capture_output=True)
+        time.sleep(0.5)
+        a.ime(True)
+        replace_all(a, 0, n)
+        a.clear()
+    return convert(a)
+
+
 def fixed_from_start(a):
     """間違いを「自動で直す」設定: Space のときにもう直っていて、Esc で打ったとおりに戻る(#394)。橙の点線は画像で見る"""
     typed, fixed = "明日の会議には来れると思います", "明日の会議には来られると思います"
@@ -1690,13 +1740,13 @@ MULTITYPE_ONLY = [mt_command, mt_code, mt_code_string, mt_code_toggle, mt_passwo
 
 # 最後まで試せたが、外れた操作があったときの終了コード(道具が途中で止まったときの 1 と分ける)。
 OUT_OF_ORDER = 3
-CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, off_at_once, switched_off_at_once,
-         switched_off_while_typing, type_on_at_once, space_twice, cancel_at_once, fast_typing, go_on_typing,
+CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, type_over, off_at_once,
+         switched_off_at_once, switched_off_while_typing, type_on_at_once, space_twice, space_twice_newline, cancel_at_once, fast_typing, go_on_typing,
          backspace, cancel, pick_with_keys, pick_with_mouse, leave_and_return, click_while_typing, latin_and_back,
          toggle_key, reconvert, reconvert_cancel, reconvert_sentence, long_sentence, space_through_sentence, focus_mark,
          window_below_lines,
          katakana_key, tab_prediction, tab_at_once, tab_escape, window_while_waiting, slow_pc, mistake_notice, mistake_tab, mistake_left, click_back, mode_per_app]
-LAST = [window_restart, window_replaced, server_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
+LAST = [window_restart, window_replaced, server_restart, type_over_after_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
 APPS = dict(**MULTITYPE_APPS, notepad=Notepad, edit=Host, richedit=Host, wpf=Wpf, edge=Edge, edge_editable=EdgeEditable, chrome=Chrome,
             chrome_dark=ChromeDark, firefox=Firefox, firefox_dark=FirefoxDark, vscode=VSCode, console=Console)
