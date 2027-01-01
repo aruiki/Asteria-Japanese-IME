@@ -1337,7 +1337,7 @@ index 6fc37e2..2d2fd2c 100644
  	<string>6.0</string>
  	<key>CFBundleName</key>
 diff --git a/src/engine/BUILD.bazel b/src/engine/BUILD.bazel
-index 8f2091f..fff27a1 100644
+index 8f2091f..37631cc 100644
 --- a/src/engine/BUILD.bazel
 +++ b/src/engine/BUILD.bazel
 @@ -366,6 +366,7 @@ mozc_cc_library(
@@ -1348,11 +1348,100 @@ index 8f2091f..fff27a1 100644
          "//rewriter:__pkg__",
          "//session:__pkg__",
      ],
+@@ -453,6 +454,7 @@ mozc_cc_library(
+     deps = [
+         "//base:file_util",
+         "//base:system_util",
++        "//rewriter:asteria_engine_client",
+         "//rewriter:asteria_engine_header",
+     ] + mozc_select(
+         windows = ["//base/win32:wide_char"],
+diff --git a/src/engine/asteria_switchless.cc b/src/engine/asteria_switchless.cc
+index 344dc77..9774d95 100644
+--- a/src/engine/asteria_switchless.cc
++++ b/src/engine/asteria_switchless.cc
+@@ -14,11 +14,18 @@
+ #include "base/file_util.h"
+ #include "base/system_util.h"
+ #include "rewriter/asteria_engine.h"
++#include "rewriter/asteria_engine_client.h"
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+ 
+ #include "base/win32/wide_char.h"
++#elif defined(__APPLE__)
++#include <dlfcn.h>
++
++// Asteria: 下の関数の引き方(::GetProcAddress)を、Mac でもそのまま使う(docs/adr/0128)。
++using HMODULE = void*;
++static void* GetProcAddress(HMODULE module, const char* name) { return ::dlsym(module, name); }
+ #endif  // _WIN32
+ 
+ namespace mozc {
+@@ -26,7 +33,7 @@ namespace {
+ 
+ std::atomic<const AsteriaSwitchless*> g_instance{nullptr};
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ // 1 度に分ける所の数の上限。
+ constexpr size_t kMaxPieces = 32;
+ 
+@@ -41,9 +48,13 @@ class Library final : public AsteriaSwitchless {
+   static const Library* Open() {
+     const std::string server_dir = SystemUtil::GetServerDirectory();
+     const std::string dll =
+-        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, "asteria_engine.dll"));
++        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, kAsteriaEngineFile));
++#ifdef _WIN32
+     HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
+                                       LOAD_WITH_ALTERED_SEARCH_PATH);
++#else   // _WIN32
++    HMODULE module = ::dlopen(dll.c_str(), RTLD_NOW | RTLD_LOCAL);
++#endif  // _WIN32
+     if (module == nullptr) return nullptr;
+     const auto open = reinterpret_cast<decltype(&asteria_switchless_open)>(
+         ::GetProcAddress(module, "asteria_switchless_open"));
+@@ -100,14 +111,14 @@ class Library final : public AsteriaSwitchless {
+   decltype(&asteria_switchless_is_code) is_code_ = nullptr;
+   ::AsteriaSwitchless* self_ = nullptr;
+ };
+-#endif  // _WIN32
++#endif  // _WIN32 || __APPLE__
+ 
+ }  // namespace
+ 
+ const AsteriaSwitchless* AsteriaSwitchless::Get() {
+   static std::once_flag once;
+   if (const AsteriaSwitchless* instance = g_instance.load()) return instance;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+   // 読み込み(0.2 秒ほど)で、打鍵を止めない。
+   std::call_once(once, [] {
+     std::thread([] {
+@@ -117,7 +128,7 @@ const AsteriaSwitchless* AsteriaSwitchless::Get() {
+       }
+     }).detach();
+   });
+-#endif  // _WIN32
++#endif  // _WIN32 || __APPLE__
+   return nullptr;
+ }
+ 
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index bdaf6d4..bef000a 100644
+index bdaf6d4..d374d32 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
-@@ -3997,6 +3997,7 @@ void EngineConverter::AsteriaNoteCommitted(const composer::Composer& composer,
+@@ -2650,6 +2650,7 @@ std::string EngineConverter::AsteriaSwitchlessKeys(
+     const composer::Composer& composer) const {
+   if (!config_->asteria_switchless() || config_->preedit_method() != config::Config::ROMAN ||
+       composer.GetInputFieldType() == commands::Context::PASSWORD ||
++      composer.GetInputFieldType() == commands::Context::ASTERIA_NO_LEARNING ||
+       composer.GetCursor() != composer.GetLength()) {
+     return "";
+   }
+@@ -3997,6 +3998,7 @@ void EngineConverter::AsteriaNoteCommitted(const composer::Composer& composer,
    // 候補の一覧で選び直したまま確定したときは、選び直した文で数える。
    AsteriaCheckMistakes();
    if (config_->incognito_mode() || request_->is_incognito_mode() ||
@@ -2658,10 +2747,10 @@ index 0000000..8b48e38
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsItems.swift b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
 new file mode 100644
-index 0000000..e73f7f8
+index 0000000..d0874dc
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,400 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の設定画面の項目の表(docs/adr/0128)。ページの分け方・文言・効く条件は、Windows の画面
 +// (gui/config_dialog/web/settings.js)に合わせる。Mac で効かない項目は出さず、理由を `hiddenOnMac` に書く。
@@ -2794,6 +2883,7 @@ index 0000000..e73f7f8
 +  }
 +
 +  static let usesAi: (SettingsState) -> Bool = { $0.bool("kotori_lm_enabled") }
++  static let typesRomaji: (SettingsState) -> Bool = { $0.int("preedit_method") == 0 }
 +
 +  // MARK: 変換
 +
@@ -2808,6 +2898,24 @@ index 0000000..e73f7f8
 +          keys: ["asteria_think_preset", "asteria_think_level"], control: .thinking,
 +          get: ThinkingTime.shown, set: { value, _ in ThinkingTime.patch(value) },
 +          enabled: { $0.aiRuns }, keywords: "速い 正確 標準 じっくり 最大"),
++      ]),
++    SettingsSection(
++      title: "MultiType",
++      items: [
++        toggle(
++          "asteria_switchless", "切り替えずに日本語と英語を打つ",
++          // Mac では、開いているのがプログラムか文章かを、入力部が知らない(docs/adr/0128)。
++          note: "ターミナルで日本語を打つときは「かな」キー、プログラムを書くときは「英数」キーを押します。",
++          example: "kyouhagoogledekensaku → きょうはgoogleでけんさく",
++          keywords: "マルチタイプ 半角 全角 英数 かな 自動 切り替えなし入力", enabled: typesRomaji),
++        SettingItem(
++          id: "asteria_multi_type_start", title: "打ち始め",
++          note: { _ in "ローマ字では、日本語と分かるまで、打った英字のまま出します。" }, keys: ["asteria_multi_type_start"],
++          control: .segments([Choice(0, "ローマ字"), Choice(1, "ひらがな")]),
++          get: { $0.int("asteria_multi_type_start") },
++          set: { value, _ in ["asteria_multi_type_start": value] },
++          enabled: { typesRomaji($0) && $0.bool("asteria_switchless") },
++          keywords: "MultiType マルチタイプ 英字 初め 既定"),
 +      ]),
 +    SettingsSection(
 +      title: "打っている間",
@@ -3026,8 +3134,6 @@ index 0000000..e73f7f8
 +    "asteria_settings_theme": "配色。Mac では、システムの外観に従う",
 +    "asteria_ai_model": "軽量(CPU)の AI。Mac には同梱していない(docs/adr/0128)",
 +    "asteria_accurate_on_integrated_gpu": "内蔵 GPU で高精度の AI を使うか。Mac の GPU は、専用の GPU として数える",
-+    "asteria_switchless": "MultiType。入力している場所を渡すのは Windows の入力部だけ(docs/adr/0115)",
-+    "asteria_multi_type_start": "MultiType の打ち始め。MultiType を出さないので要らない",
 +    "kotori_lm_quality": "効かなくなった設定(docs/adr/0097)。Windows の画面にもない",
 +    "kotori_suggest_min_chars": "どこからも読まれていない設定。Windows の画面にもない",
 +  ]
@@ -3397,10 +3503,10 @@ index 0000000..decdd1c
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
 new file mode 100644
-index 0000000..43444dd
+index 0000000..7c2bf78
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,151 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面の状態の動き(保存・失敗したときの戻し・検索・キー)。窓は出さない(docs/adr/0128)。
 +
@@ -3511,13 +3617,24 @@ index 0000000..43444dd
 +  func testSearchFindsTheWordsPeopleUse() {
 +    for (word, id) in [
 +      ("ショートカット", "keymap"), ("プライバシー", "incognito_mode"), ("ＡＩ 変換", "kotori_lm_enabled"),
-+      ("顔文字", "candidate_kinds"), ("初期化", "reset"),
++      ("顔文字", "candidate_kinds"), ("初期化", "reset"), ("マルチタイプ", "asteria_switchless"),
 +    ] {
 +      model.query = word
 +      XCTAssertTrue(model.found.flatMap(\.items).contains { $0.id == id }, word)
 +    }
 +    model.query = "zzz"
 +    XCTAssertTrue(model.found.isEmpty)
++  }
++
++  // かな入力では、打ったキーから英語のつづりが分からない。
++  func testMultiTypeNeedsRomaji() {
++    let items = ["asteria_switchless", "asteria_multi_type_start"].map(item)
++    var state = model.state
++    for (kana, on, expected) in [(0, false, [true, false]), (0, true, [true, true]), (1, true, [false, false])] {
++      state.config["preedit_method"] = kana
++      state.config["asteria_switchless"] = on
++      XCTAssertEqual(items.map { $0.enabled(state) }, expected)
++    }
 +  }
 +
 +  func testTheMenuBarIsJapaneseAndHasTheStandardKeys() {
@@ -5488,7 +5605,7 @@ index 87aa474..1ebe903 100644
 +"asteriaDoNotActivateLabel" = "後で自分で追加する";
 +"asteriaUpgradeMessage" = "Asteria 日本語入力を更新しました。設定と、覚えた言葉は、そのまま残っています。";
 diff --git a/src/mac/BUILD.bazel b/src/mac/BUILD.bazel
-index 0bb5db9..738c883 100644
+index 0bb5db9..486e12a 100644
 --- a/src/mac/BUILD.bazel
 +++ b/src/mac/BUILD.bazel
 @@ -30,6 +30,8 @@
@@ -5518,7 +5635,7 @@ index 0bb5db9..738c883 100644
      infoplists = ["Info.plist"],
      resources = [
          "//data/images/mac:direct.tiff",
-@@ -153,6 +155,110 @@ mozc_objc_library(
+@@ -153,6 +155,135 @@ mozc_objc_library(
      ],
  )
  
@@ -5594,6 +5711,7 @@ index 0bb5db9..738c883 100644
 +    hdrs = ["asteria_proofread.h"],
 +    sdk_frameworks = ["Cocoa"],
 +    deps = [
++        ":asteria_multi_type",
 +        "//base:util",
 +        "//protocol:candidate_window_cc_proto",
 +        "//protocol:commands_cc_proto",
@@ -5626,21 +5744,46 @@ index 0bb5db9..738c883 100644
 +    ],
 +)
 +
++# Asteria: MultiType(docs/adr/0115)の、入力部の側。
++mozc_cc_library(
++    name = "asteria_multi_type",
++    srcs = ["asteria_multi_type.cc"],
++    hdrs = ["asteria_multi_type.h"],
++    deps = [
++        "//protocol:commands_cc_proto",
++        "//protocol:config_cc_proto",
++        "@com_google_absl//absl/strings",
++    ],
++)
++
++mozc_cc_test(
++    name = "asteria_multi_type_test",
++    size = "small",
++    srcs = ["asteria_multi_type_test.cc"],
++    deps = [
++        ":asteria_multi_type",
++        "//protocol:commands_cc_proto",
++        "//protocol:config_cc_proto",
++        "//testing:gunit_main",
++    ],
++)
++
  mozc_objc_library(
      name = "mozc_imk_input_controller",
      srcs = ["mozc_imk_input_controller.mm"],
-@@ -168,6 +274,10 @@ mozc_objc_library(
+@@ -168,6 +299,11 @@ mozc_objc_library(
      ],
      tags = ["manual"],
      deps = [
 +        ":asteria_mark_window",
 +        ":asteria_mistake_mark",
++        ":asteria_multi_type",
 +        ":asteria_proofread",
 +        ":asteria_text_area",
          ":common",
          ":keycode_map",
          ":renderer_receiver",
-@@ -185,8 +295,10 @@ mozc_objc_library(
+@@ -185,8 +321,10 @@ mozc_objc_library(
          "//protocol:renderer_cc_proto",
          "//renderer:renderer_client",
          "//renderer:renderer_interface",
@@ -5651,15 +5794,18 @@ index 0bb5db9..738c883 100644
      ],
  )
  
-@@ -197,6 +309,7 @@ mozc_objc_test(
+@@ -195,8 +333,10 @@ mozc_objc_test(
+     size = "small",
+     srcs = ["mozc_imk_input_controller_test.mm"],
      deps = [
++        ":asteria_multi_type",
          ":keycode_map",
          ":mozc_imk_input_controller",
 +        "//base:util",
          "//base/mac:mac_util",
          "//client:client_mock",
          "//protocol:candidate_window_cc_proto",
-@@ -392,7 +505,7 @@ mozc_macos_application(
+@@ -392,7 +532,7 @@ mozc_macos_application(
      bundle_name = "Uninstall" +
                    mozc_select(
                        default = "GoogleJapaneseInput",
@@ -5668,7 +5814,7 @@ index 0bb5db9..738c883 100644
                        prod = "GoogleJapaneseInput",
                    ),
      infoplists = ["Uninstaller/Info.plist"],
-@@ -506,9 +619,16 @@ mozc_py_binary(
+@@ -506,9 +646,16 @@ mozc_py_binary(
  # Create a zip file for package. The files in the zip file are codesigned.
  genrule(
      name = "package_files",
@@ -5687,7 +5833,7 @@ index 0bb5db9..738c883 100644
            " --output $@" +
            mozc_select(
                default = " --noqt",
-@@ -556,10 +676,44 @@ mozc_py_binary(
+@@ -556,10 +703,44 @@ mozc_py_binary(
  
  genrule(
      name = "package",
@@ -5734,7 +5880,7 @@ index 0bb5db9..738c883 100644
            ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
            ' --keychain "' + KEYCHAIN_INSTALLER_SELECT + '"' +
            mozc_select(
-@@ -585,7 +739,7 @@ genrule(
+@@ -585,7 +766,7 @@ genrule(
          ":keystone_install",
          ":package",
      ],
@@ -5743,7 +5889,7 @@ index 0bb5db9..738c883 100644
      cmd = " ".join([
          "$(location //build_tools:build_diskimage_mac)",
          "--output $@",
-@@ -594,7 +748,7 @@ genrule(
+@@ -594,7 +775,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -5752,7 +5898,7 @@ index 0bb5db9..738c883 100644
          prod = " --volname GoogleJapaneseInput",
      ),
      exec_compatible_with = ["@platforms//os:macos"],
-@@ -608,7 +762,7 @@ genrule(
+@@ -608,7 +789,7 @@ genrule(
  genrule(
      name = "diskimage_signed",
      srcs = [":diskimage"],
@@ -5761,7 +5907,7 @@ index 0bb5db9..738c883 100644
      cmd = " ".join([
          "cp $(location :diskimage) $@ &&",
          "chmod u+w $@ &&",
-@@ -620,7 +774,7 @@ genrule(
+@@ -620,7 +801,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -7173,6 +7319,388 @@ index 0000000..4731319
 +}  // namespace
 +}  // namespace mac
 +}  // namespace mozc
+diff --git a/src/mac/asteria_multi_type.cc b/src/mac/asteria_multi_type.cc
+new file mode 100644
+index 0000000..6efc94d
+--- /dev/null
++++ b/src/mac/asteria_multi_type.cc
+@@ -0,0 +1,123 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++
++#include "mac/asteria_multi_type.h"
++
++#include "absl/strings/ascii.h"
++#include "absl/strings/match.h"
++#include "absl/strings/string_view.h"
++#include "protocol/commands.pb.h"
++#include "protocol/config.pb.h"
++
++namespace mozc {
++namespace mac {
++namespace {
++
++using ::mozc::commands::CompositionMode;
++using ::mozc::commands::Context;
++using ::mozc::commands::KeyEvent;
++
++// bundle ID の始まり。版や配り方の違い(com.microsoft.VSCodeInsiders など)も同じに扱う。
++constexpr absl::string_view kTerminals[] = {
++    "com.apple.Terminal",
++    "com.googlecode.iterm2",
++    "com.mitchellh.ghostty",
++    "com.github.wez.wezterm",
++    "org.alacritty",
++    "net.kovidgoyal.kitty",
++    "dev.warp.",
++    "co.zeit.hyper",
++    "org.tabby",
++    "com.raphaelamorim.rio",
++};
++constexpr absl::string_view kEditors[] = {
++    "com.microsoft.VSCode",
++    "com.vscodium",
++    "com.visualstudio.code.oss",
++    "com.todesktop.230313mzl4w4u92",  // Cursor
++    "com.exafunction.windsurf",
++    "dev.zed.Zed",
++    "com.apple.dt.Xcode",
++    "com.sublimetext.",
++    "com.jetbrains.",
++    "com.google.android.studio",
++    "com.panic.Nova",
++    "com.macromates.TextMate",
++    "org.gnu.Emacs",
++    "org.vim.MacVim",
++    "com.neovide.neovide",
++};
++
++// 変換サーバーの見分けの表(crates/asteria-switchless/src/place.rs)にある端末の名前。表は Windows の実行ファイルの名前なので、Mac の
++// 端末もこの名前で渡す。題名を付けないと、引用符と「# 」の中のほかは、コマンドとみなされる。
++constexpr char kTerminalName[] = "windowsterminal";
++
++bool g_enabled = false;
++// 次に文章を書く所で打ち始めたときに、日本語入力をオンにするか。
++bool g_turns_on = false;
++
++template <typename List>
++bool StartsWithAny(absl::string_view text, const List& list) {
++  for (const absl::string_view prefix : list) {
++    if (absl::StartsWith(text, prefix)) return true;
++  }
++  return false;
++}
++
++}  // namespace
++
++AsteriaAppKind AsteriaKindOfApp(absl::string_view bundle_id) {
++  if (StartsWithAny(bundle_id, kTerminals)) return AsteriaAppKind::kTerminal;
++  if (StartsWithAny(bundle_id, kEditors)) return AsteriaAppKind::kEditor;
++  return AsteriaAppKind::kText;
++}
++
++void AsteriaMultiType::SetConfig(const config::Config& config) {
++  // かな入力では、打ったキーから英語のつづりが分からない(変換サーバーの側も同じ)。
++  const bool enabled =
++      config.asteria_switchless() && config.preedit_method() == config::Config::ROMAN;
++  if (enabled != g_enabled) g_turns_on = enabled;
++  g_enabled = enabled;
++}
++
++bool AsteriaMultiType::Enabled() { return g_enabled; }
++
++void AsteriaMultiType::ResetForTest() {
++  g_enabled = false;
++  g_turns_on = false;
++}
++
++bool AsteriaMultiType::Chose(absl::string_view bundle_id, bool japanese) {
++  const AsteriaAppKind kind = AsteriaKindOfApp(bundle_id);
++  writes_code_ = kind == AsteriaAppKind::kEditor && !japanese;
++  // 文章を書く所で切ったら、勝手にオンにしない。コードを書くアプリで切ったのは、コードに戻るため。
++  g_turns_on = g_enabled && !japanese && kind != AsteriaAppKind::kText;
++  return g_enabled && japanese && kind == AsteriaAppKind::kTerminal;
++}
++
++bool AsteriaMultiType::IsChoice(CompositionMode from, CompositionMode to) {
++  const bool knew = knows_mode_;
++  knows_mode_ = true;
++  const bool turned_on = from == commands::DIRECT && to == commands::HIRAGANA;
++  const bool turned_off = from == commands::HIRAGANA && to == commands::DIRECT;
++  return knew && (turned_on || turned_off);
++}
++
++bool AsteriaMultiType::WantsToTurnOn(absl::string_view bundle_id, const KeyEvent& key) {
++  return g_turns_on && AsteriaKindOfApp(bundle_id) == AsteriaAppKind::kText &&
++         key.key_code() < 0x80 && absl::ascii_isalpha(key.key_code()) &&
++         key.modifier_keys().empty() && !key.has_special_key();
++}
++
++void AsteriaMultiType::TurnedOn() { g_turns_on = false; }
++
++bool AsteriaMultiType::FillPlace(absl::string_view bundle_id, Context* context) const {
++  // セキュア入力中は、MultiType を働かせない。
++  if (!g_enabled || context->input_field_type() == Context::ASTERIA_NO_LEARNING) return true;
++  const bool terminal = AsteriaKindOfApp(bundle_id) == AsteriaAppKind::kTerminal;
++  if (terminal || writes_code_) context->set_asteria_app(kTerminalName);
++  // 英数キーでコードにしたエディターでは、引用符の中でも、打ったとおりに渡す。
++  return !writes_code_;
++}
++
++}  // namespace mac
++}  // namespace mozc
+diff --git a/src/mac/asteria_multi_type.h b/src/mac/asteria_multi_type.h
+new file mode 100644
+index 0000000..46f3d31
+--- /dev/null
++++ b/src/mac/asteria_multi_type.h
+@@ -0,0 +1,59 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++// Asteria: MultiType(docs/adr/0115、Mac での違いは docs/adr/0128)の、入力部の側。コードやコマンドを書く所かどうかを変換サーバーに
++// 伝え、文章を書く所で打ち始めたときに日本語入力をオンにする。
++
++#ifndef MOZC_MAC_ASTERIA_MULTI_TYPE_H_
++#define MOZC_MAC_ASTERIA_MULTI_TYPE_H_
++
++#include "absl/strings/string_view.h"
++#include "protocol/commands.pb.h"
++#include "protocol/config.pb.h"
++
++namespace mozc {
++namespace mac {
++
++enum class AsteriaAppKind {
++  kText,      // ふつうのアプリ
++  kEditor,    // プログラムを書くアプリ
++  kTerminal,  // コマンドを打つアプリ
++};
++AsteriaAppKind AsteriaKindOfApp(absl::string_view bundle_id);
++
++// 入力欄(MozcImkInputController)ごとに 1 つ持つ。オンかどうかと、次にオンにするかは、全部の欄で共有する。Mac の入力モードは
++// アプリごとではなく、全部のアプリで 1 つだから。
++//
++// Windows と違い、ウィンドウの題名は使わない。ほかのアプリの題名を読むには、画面収録かアクセシビリティの許可が要る。題名がないと、
++// エディターで開いているのがプログラムか文章かは分からないので、コードの行だと自分で決めつけず、利用者の英数・かなキーに従う。
++class AsteriaMultiType {
++ public:
++  // 設定を読んだとき。
++  static void SetConfig(const config::Config& config);
++  static bool Enabled();
++  static void ResetForTest();
++
++  // 利用者が、かな(japanese)か英数を選んだとき。コードを書く所でも日本語を打てるように、変換サーバーへも伝えるなら true。
++  bool Chose(absl::string_view bundle_id, bool japanese);
++
++  // macOS が入力モードを伝えてきたとき。利用者がメニューなどで選んだものなら true。欄に入るたびに、今のモードも伝えてくる。
++  bool IsChoice(commands::CompositionMode from, commands::CompositionMode to);
++  // 入力欄を離れたとき。
++  void Left() { knows_mode_ = false; }
++
++  // 英字のモードで key を打ったときに、日本語入力をオンにするか。オンにしたら TurnedOn を呼ぶ。
++  static bool WantsToTurnOn(absl::string_view bundle_id, const commands::KeyEvent& key);
++  static void TurnedOn();
++
++  // キーと一緒に送る context に、コードを書く所ならそのことを入れる。カーソルの前の文字も読むなら true。
++  bool FillPlace(absl::string_view bundle_id, commands::Context* context) const;
++
++ private:
++  // この欄に入ってから、macOS が今のモードを伝えてきたか。
++  bool knows_mode_ = false;
++  // エディターの欄で、利用者が英数キーを押したか。かなキーを押すまで、コードを書く所とみなす。
++  bool writes_code_ = false;
++};
++
++}  // namespace mac
++}  // namespace mozc
++
++#endif  // MOZC_MAC_ASTERIA_MULTI_TYPE_H_
+diff --git a/src/mac/asteria_multi_type_test.cc b/src/mac/asteria_multi_type_test.cc
+new file mode 100644
+index 0000000..4b9322d
+--- /dev/null
++++ b/src/mac/asteria_multi_type_test.cc
+@@ -0,0 +1,182 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++
++#include "mac/asteria_multi_type.h"
++
++#include "protocol/commands.pb.h"
++#include "protocol/config.pb.h"
++#include "testing/gunit.h"
++
++namespace mozc {
++namespace mac {
++namespace {
++
++using ::mozc::commands::Context;
++using ::mozc::commands::KeyEvent;
++
++constexpr char kNotes[] = "com.apple.Notes";
++constexpr char kTerminal[] = "com.apple.Terminal";
++constexpr char kCode[] = "com.microsoft.VSCode";
++
++config::Config MultiType(bool on, config::Config::PreeditMethod method = config::Config::ROMAN) {
++  config::Config config;
++  config.set_asteria_switchless(on);
++  config.set_preedit_method(method);
++  return config;
++}
++
++KeyEvent Letter(char letter) {
++  KeyEvent key;
++  key.set_key_code(letter);
++  return key;
++}
++
++class AsteriaMultiTypeTest : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    AsteriaMultiType::ResetForTest();
++    AsteriaMultiType::SetConfig(MultiType(true));
++  }
++  void TearDown() override { AsteriaMultiType::ResetForTest(); }
++
++  bool TurnsOn(const char* app) { return AsteriaMultiType::WantsToTurnOn(app, Letter('a')); }
++
++  AsteriaMultiType field_;
++};
++
++TEST_F(AsteriaMultiTypeTest, KnowsTheApps) {
++  for (const char* app : {"com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
++                          "com.github.wez.wezterm", "org.alacritty", "net.kovidgoyal.kitty",
++                          "dev.warp.Warp-Stable"}) {
++    EXPECT_EQ(AsteriaKindOfApp(app), AsteriaAppKind::kTerminal) << app;
++  }
++  for (const char* app : {"com.microsoft.VSCode", "com.microsoft.VSCodeInsiders",
++                          "com.apple.dt.Xcode", "dev.zed.Zed", "com.sublimetext.4",
++                          "com.jetbrains.intellij", "com.todesktop.230313mzl4w4u92"}) {
++    EXPECT_EQ(AsteriaKindOfApp(app), AsteriaAppKind::kEditor) << app;
++  }
++  for (const char* app : {"", "com.apple.Notes", "com.apple.TextEdit", "com.google.Chrome",
++                          "com.microsoft.Word", "com.tinyspeck.slackmacgap"}) {
++    EXPECT_EQ(AsteriaKindOfApp(app), AsteriaAppKind::kText) << app;
++  }
++}
++
++TEST_F(AsteriaMultiTypeTest, NothingHappensWhenOff) {
++  for (const config::Config& config :
++       {MultiType(false), MultiType(true, config::Config::KANA)}) {
++    AsteriaMultiType::SetConfig(config);
++    EXPECT_FALSE(AsteriaMultiType::Enabled());
++    for (const char* app : {kNotes, kTerminal, kCode}) {
++      EXPECT_FALSE(TurnsOn(app)) << app;
++      for (const bool japanese : {false, true}) {
++        EXPECT_FALSE(field_.Chose(app, japanese)) << app;
++        EXPECT_FALSE(TurnsOn(kNotes)) << app;
++        Context context;
++        EXPECT_TRUE(field_.FillPlace(app, &context));
++        EXPECT_FALSE(context.has_asteria_app());
++      }
++    }
++  }
++}
++
++TEST_F(AsteriaMultiTypeTest, TellsOnlyWhereCommandsAreTyped) {
++  Context text;
++  EXPECT_TRUE(field_.FillPlace(kNotes, &text));
++  EXPECT_FALSE(text.has_asteria_app());
++  Context terminal;
++  EXPECT_TRUE(field_.FillPlace(kTerminal, &terminal));
++  EXPECT_EQ(terminal.asteria_app(), "windowsterminal");
++  EXPECT_FALSE(terminal.has_asteria_window_title());
++}
++
++// 開いているのがプログラムか文章かは分からないので、英数キーを押すまでは日本語も打てる。
++TEST_F(AsteriaMultiTypeTest, EditorFollowsTheKeys) {
++  Context first;
++  EXPECT_TRUE(field_.FillPlace(kCode, &first));
++  EXPECT_FALSE(first.has_asteria_app());
++
++  EXPECT_FALSE(field_.Chose(kCode, false));
++  Context code;
++  EXPECT_FALSE(field_.FillPlace(kCode, &code));
++  EXPECT_TRUE(code.has_asteria_app());
++  // ほかの欄には及ばない。
++  Context other;
++  EXPECT_TRUE(AsteriaMultiType().FillPlace(kCode, &other));
++  EXPECT_FALSE(other.has_asteria_app());
++
++  EXPECT_FALSE(field_.Chose(kCode, true));
++  Context words;
++  EXPECT_TRUE(field_.FillPlace(kCode, &words));
++  EXPECT_FALSE(words.has_asteria_app());
++}
++
++TEST_F(AsteriaMultiTypeTest, SecureInputIsAsIfOff) {
++  for (const char* app : {kTerminal, kCode}) {
++    field_.Chose(app, false);
++    Context context;
++    context.set_input_field_type(Context::ASTERIA_NO_LEARNING);
++    EXPECT_TRUE(field_.FillPlace(app, &context));
++    EXPECT_FALSE(context.has_asteria_app());
++  }
++}
++
++TEST_F(AsteriaMultiTypeTest, TurnsOnOnceWhereTextIsWritten) {
++  EXPECT_FALSE(TurnsOn(kTerminal));
++  EXPECT_FALSE(TurnsOn(kCode));
++  EXPECT_TRUE(TurnsOn(kNotes));
++  KeyEvent shortcut = Letter('a');
++  shortcut.add_modifier_keys(KeyEvent::CTRL);
++  KeyEvent enter;
++  enter.set_special_key(KeyEvent::ENTER);
++  for (const KeyEvent& key : {shortcut, enter, Letter('1'), Letter(' '), KeyEvent()}) {
++    EXPECT_FALSE(AsteriaMultiType::WantsToTurnOn(kNotes, key));
++  }
++  AsteriaMultiType::TurnedOn();
++  EXPECT_FALSE(TurnsOn(kNotes));
++  // 設定を読み直しても、もうオンにしない。入れ直したときだけ。
++  AsteriaMultiType::SetConfig(MultiType(true));
++  EXPECT_FALSE(TurnsOn(kNotes));
++  AsteriaMultiType::SetConfig(MultiType(false));
++  AsteriaMultiType::SetConfig(MultiType(true));
++  EXPECT_TRUE(TurnsOn(kNotes));
++}
++
++TEST_F(AsteriaMultiTypeTest, StaysOffWhereTheUserTurnedItOff) {
++  field_.Chose(kNotes, false);
++  EXPECT_FALSE(TurnsOn(kNotes));
++  EXPECT_FALSE(TurnsOn("com.apple.Safari"));
++}
++
++// コードを書くアプリで英数キーを押したのは、コードに戻るため。ほかのアプリでは、また日本語から打てる。
++TEST_F(AsteriaMultiTypeTest, EisuInCodeDoesNotTurnOffOtherApps) {
++  for (const char* app : {kTerminal, kCode}) {
++    AsteriaMultiType::TurnedOn();
++    field_.Chose(app, true);
++    EXPECT_FALSE(TurnsOn(kNotes)) << app;
++    field_.Chose(app, false);
++    EXPECT_FALSE(TurnsOn(app)) << app;
++    EXPECT_TRUE(TurnsOn(kNotes)) << app;
++  }
++}
++
++TEST_F(AsteriaMultiTypeTest, KanaAllowsJapaneseInTerminals) {
++  EXPECT_TRUE(field_.Chose(kTerminal, true));
++  EXPECT_FALSE(field_.Chose(kTerminal, false));
++  EXPECT_FALSE(field_.Chose(kNotes, true));
++}
++
++TEST_F(AsteriaMultiTypeTest, ModeToldOnEnteringIsNotAChoice) {
++  // 欄に入ると、今のモードが伝わる。
++  EXPECT_FALSE(field_.IsChoice(commands::DIRECT, commands::HIRAGANA));
++  EXPECT_TRUE(field_.IsChoice(commands::HIRAGANA, commands::DIRECT));
++  EXPECT_TRUE(field_.IsChoice(commands::DIRECT, commands::HIRAGANA));
++  // 変わらない知らせと、打っている途中だけの英数字は、選んだものではない。
++  EXPECT_FALSE(field_.IsChoice(commands::HIRAGANA, commands::HIRAGANA));
++  EXPECT_FALSE(field_.IsChoice(commands::HIRAGANA, commands::HALF_ASCII));
++  EXPECT_FALSE(field_.IsChoice(commands::HALF_ASCII, commands::DIRECT));
++  field_.Left();
++  EXPECT_FALSE(field_.IsChoice(commands::HIRAGANA, commands::DIRECT));
++}
++
++}  // namespace
++}  // namespace mac
++}  // namespace mozc
 diff --git a/src/mac/asteria_proofread.h b/src/mac/asteria_proofread.h
 new file mode 100644
 index 0000000..d20d0f2
@@ -7261,10 +7789,10 @@ index 0000000..d20d0f2
 +#endif  // MOZC_MAC_ASTERIA_PROOFREAD_H_
 diff --git a/src/mac/asteria_proofread.mm b/src/mac/asteria_proofread.mm
 new file mode 100644
-index 0000000..d573b12
+index 0000000..cee1aef
 --- /dev/null
 +++ b/src/mac/asteria_proofread.mm
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,517 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +#import "mac/asteria_proofread.h"
 +
@@ -7281,6 +7809,7 @@ index 0000000..d573b12
 +#include "absl/strings/match.h"
 +#include "absl/strings/string_view.h"
 +#include "base/util.h"
++#include "mac/asteria_multi_type.h"
 +#include "protocol/commands.pb.h"
 +
 +using mozc::commands::CandidateWindow;
@@ -7380,11 +7909,8 @@ index 0000000..d573b12
 +AsteriaProofreadPlace AsteriaProofreadPlaceOf(NSString *bundleIdentifier,
 +                                              NSArray<NSString *> *attributes) {
 +  // ターミナルの字は、選べても書き換えられない。開くと、打つ所に同じ文がもう 1 つ入る。
-+  static NSSet<NSString *> *const terminals = [NSSet setWithObjects:
-+      @"com.apple.Terminal", @"com.googlecode.iterm2", @"com.mitchellh.ghostty",
-+      @"net.kovidgoyal.kitty", @"com.github.wez.wezterm", @"org.alacritty",
-+      @"dev.warp.Warp-Stable", @"co.zeit.hyper", nil];
-+  if ([terminals containsObject:bundleIdentifier]) {
++  if (mozc::mac::AsteriaKindOfApp([bundleIdentifier UTF8String] ?: "") ==
++      mozc::mac::AsteriaAppKind::kTerminal) {
 +    return AsteriaProofreadNever;
 +  }
 +  // macOS の標準の入力欄(NSTextView)だけが、字形の指定(NSGlyphInfo)を受け取る。WebKit・Chromium・Firefox・Qt の入力欄は
@@ -9853,10 +10379,10 @@ index b8bb5c8..668dd4a 100755
 +rm -Rf "/Applications/Asteria"
  /usr/bin/true
 diff --git a/src/mac/mozc_imk_input_controller.h b/src/mac/mozc_imk_input_controller.h
-index b3000a3..45f2d52 100644
+index b3000a3..084c2a0 100644
 --- a/src/mac/mozc_imk_input_controller.h
 +++ b/src/mac/mozc_imk_input_controller.h
-@@ -31,15 +31,20 @@
+@@ -31,15 +31,22 @@
  #import <InputMethodKit/InputMethodKit.h>
  
  #import "mac/KeyCodeMap.h"
@@ -9873,11 +10399,13 @@ index b3000a3..45f2d52 100644
  // For mozc::commands::CompositionMode
  #include "client/client_interface.h"
 +#include "mac/asteria_mistake_mark.h"
++
++#include "mac/asteria_multi_type.h"
 +#include "mac/asteria_text_area.h"
  #include "protocol/commands.pb.h"
  #include "protocol/config.pb.h"
  #include "protocol/renderer_command.pb.h"
-@@ -51,7 +56,7 @@
+@@ -51,7 +58,7 @@
   * For the detail of IMKInputController itself, see the ADC document
   * http://developer.apple.com/documentation/Cocoa/Reference/IMKInputController_Class/
   */
@@ -9886,7 +10414,7 @@ index b3000a3..45f2d52 100644
   @private
    /** Instance variables are all strong references. */
  
-@@ -97,6 +102,49 @@
+@@ -97,6 +104,52 @@
    /** |mozcClient_| manages connection to the mozc server. */
    std::unique_ptr<mozc::client::ClientInterface> mozcClient_;
  
@@ -9933,10 +10461,13 @@ index b3000a3..45f2d52 100644
 +  /** Asteria: 選んだ文章の校正(docs/adr/0110)。 */
 +  AsteriaProofread *asteriaProofread_;
 +
++  /** Asteria: MultiType(docs/adr/0115)の、この欄の様子。 */
++  mozc::mac::AsteriaMultiType asteriaMultiType_;
++
    /** |imkClientForTest_| holds the reference to the client object for unit test. */
    id imkClientForTest_;
  
-@@ -113,6 +161,10 @@
+@@ -113,6 +166,10 @@
  @property(readonly) const mozc::commands::RendererCommand &rendererCommand;
  @property(readwrite, assign) NSRange replacementRange;
  @property(readwrite, retain) id imkClientForTest;
@@ -9947,7 +10478,7 @@ index b3000a3..45f2d52 100644
  
  /** Sets the RendererReceiver used by all instances of the controller.
   * the RendererReceiver is a singleton object used as a proxy to receive messages from
-@@ -247,6 +299,8 @@
+@@ -247,6 +304,8 @@
  /** Fills the surrounding context (preceding_text and following_text). Returns false if fails to get
   * the surrounding context from the client.
   *
@@ -9957,7 +10488,7 @@ index b3000a3..45f2d52 100644
   * @param client The host application as the source of surrounding context.
   * @return YES if context was filled; NO otherwise.
 diff --git a/src/mac/mozc_imk_input_controller.mm b/src/mac/mozc_imk_input_controller.mm
-index af627f8..8901130 100644
+index af627f8..5be6e7a 100644
 --- a/src/mac/mozc_imk_input_controller.mm
 +++ b/src/mac/mozc_imk_input_controller.mm
 @@ -36,21 +36,28 @@
@@ -10185,7 +10716,7 @@ index af627f8..8901130 100644
  
    // Sets this controller as the active controller to receive messages from the renderer process.
    [gRendererReceiver setCurrentController:self];
-@@ -305,6 +440,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -305,6 +440,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (void)deactivateServer:(id)sender {
@@ -10194,10 +10725,11 @@ index af627f8..8901130 100644
 +  // Asteria: 離れた入力欄に、後から届いた答えを書かない。間違いの点線も、ほかのアプリの上に残さない。
 +  [self asteriaCancelRefresh];
 +  [self asteriaUpdateMarks:nullptr];
++  asteriaMultiType_.Left();
    if (imkClientForTest_) {
      return;
    }
-@@ -321,6 +461,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -321,6 +462,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    [super deactivateServer:sender];
  }
  
@@ -10210,7 +10742,27 @@ index af627f8..8901130 100644
  - (NSUInteger)recognizedEvents:(id)sender {
    // Because we want to handle single Shift key pressing later, now I
    // turned on NSFlagsChanged also.
-@@ -396,7 +542,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -340,7 +487,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+     new_mode = mozc::commands::DIRECT;
+   }
+ 
++  const bool asteriaChosen = asteriaMultiType_.IsChoice(mode_, new_mode);
+   [self switchMode:new_mode client:sender];
++  if (asteriaChosen) {
++    [self asteriaChose:new_mode != mozc::commands::DIRECT];
++  }
+   [self handleConfig];
+   [super setValue:value forTag:tag client:sender];
+ }
+@@ -360,6 +511,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+     input_mode = KANA;
+   }
+   [keyCodeMap_ setInputMode:input_mode];
++  mozc::mac::AsteriaMultiType::SetConfig(config);
+   yenSignCharacter_ = config.yen_sign_character();
+ 
+   if (config.use_japanese_layout()) {
+@@ -396,7 +548,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    KeyEvent keyEvent;
    Output output;
    keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -10219,7 +10771,7 @@ index af627f8..8901130 100644
    if (output.has_result()) {
      [self commitText:output.result().value().c_str() client:sender];
    }
-@@ -417,10 +563,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -417,10 +569,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -10236,7 +10788,7 @@ index af627f8..8901130 100644
      if ([composedString_ length] > 0) {
        [self updateComposedString:nullptr];
        [self clearCandidates];
-@@ -435,7 +584,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -435,7 +590,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::ON);
@@ -10245,7 +10797,7 @@ index af627f8..8901130 100644
    }
  
    // Switch composition mode.
-@@ -444,7 +593,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -444,7 +599,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    command.set_type(mozc::commands::SessionCommand::SWITCH_COMPOSITION_MODE);
    command.set_composition_mode(new_mode);
    Output output;
@@ -10254,7 +10806,7 @@ index af627f8..8901130 100644
    mode_ = new_mode;
  }
  
-@@ -464,6 +613,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -464,6 +619,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  
    [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
    replacementRange_ = NSMakeRange(NSNotFound, 0);
@@ -10262,7 +10814,7 @@ index af627f8..8901130 100644
  }
  
  - (void)launchWordRegisterTool:(id)client {
-@@ -482,7 +632,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -482,7 +638,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (void)invokeReconvert:(const SessionCommand *)command client:(id)sender {
@@ -10271,7 +10823,7 @@ index af627f8..8901130 100644
      return;
    }
  
-@@ -509,10 +659,14 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -509,10 +665,14 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      if (!text) {
        return;
      }
@@ -10287,7 +10839,7 @@ index af627f8..8901130 100644
      replacementRange_ = selectedRange;
      [self processOutput:&output client:sender];
    }
-@@ -536,7 +690,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -536,7 +696,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    SessionCommand command;
    Output output;
    command.set_type(SessionCommand::UNDO);
@@ -10296,7 +10848,7 @@ index af627f8..8901130 100644
      [self processOutput:&output client:sender];
    }
  }
-@@ -550,6 +704,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -550,6 +710,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    }
  
    DLOG(INFO) << output->Utf8DebugString();
@@ -10308,7 +10860,7 @@ index af627f8..8901130 100644
    if (output->has_url()) {
      NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
      [self openLink:[NSURL URLWithString:url]];
-@@ -585,6 +744,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -585,6 +750,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  
    [self updateComposedString:&(output->preedit())];
    [self updateCandidates:output];
@@ -10316,7 +10868,7 @@ index af627f8..8901130 100644
  
    if (output->has_mode()) {
      CompositionMode new_mode = output->mode();
-@@ -618,6 +778,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -618,6 +784,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      }
    }
  
@@ -10330,7 +10882,7 @@ index af627f8..8901130 100644
    // Handle callbacks.
    if (output->has_callback() && output->callback().has_session_command()) {
      const SessionCommand &callback_command = output->callback().session_command();
-@@ -627,13 +794,279 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -627,13 +800,310 @@ bool CanSurroundingText(absl::string_view bundle_id) {
        [self invokeUndo:sender];
      } else {
        Output output_for_callback;
@@ -10608,10 +11160,41 @@ index af627f8..8901130 100644
 +  [self asteriaCancelRefresh];
 +}
 +
++#pragma mark Asteria: MultiType
++
++// 利用者が、キーやメニューで日本語(かな)か英字(英数)を選んだ。端末では、かなを選んだ後だけ日本語を打つ。
++- (void)asteriaChose:(BOOL)japanese {
++  if (!asteriaMultiType_.Chose(clientBundle_, japanese) || [composedString_ length] > 0) {
++    return;
++  }
++  mozc::commands::Context context = [self asteriaContext];
++  asteriaMultiType_.FillPlace(clientBundle_, &context);
++  KeyEvent key;
++  key.set_special_key(KeyEvent::ON);
++  Output output;  // 未確定の文字はないので、画面は変わらない。
++  mozcClient_->SendKeyWithContext(key, context, &output);
++}
++
++// 文章を書く所で打ち始めたら、日本語入力をオンにする。入力モードだけを変え、入力ソースは変えない。
++- (void)asteriaTurnOnForKey:(const KeyEvent &)key client:(id)sender {
++  if (mode_ != mozc::commands::DIRECT ||
++      !mozc::mac::AsteriaMultiType::WantsToTurnOn(clientBundle_, key) || asteriaIsSecureInput_() ||
++      !CanDisplayModeSwitch(clientBundle_)) {
++    return;
++  }
++  // 文字を打つ欄がないアプリ(ゲームなど)は、位置を答えない。
++  if (CanSelectedRange(clientBundle_) && [sender selectedRange].location == NSNotFound) {
++    return;
++  }
++  mozc::mac::AsteriaMultiType::TurnedOn();
++  [self switchMode:mozc::commands::HIRAGANA client:sender];
++  [self switchDisplayMode];
++}
++
  #pragma mark Mozc Server methods
  
  #pragma mark IMKServerInput Protocol
-@@ -658,6 +1091,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -658,6 +1128,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      return;
    }
  
@@ -10621,7 +11204,7 @@ index af627f8..8901130 100644
    [composedString_ deleteCharactersInRange:NSMakeRange(0, [composedString_ length])];
    cursorPosition_ = -1;
    if (preedit != nullptr) {
-@@ -681,13 +1117,22 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -681,13 +1154,22 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      replacementRange_ = NSMakeRange(NSNotFound, 0);
    }
  
@@ -10644,7 +11227,7 @@ index af627f8..8901130 100644
    if ([composedString_ length] == 0) {
      DLOG(INFO) << "Nothing is committed.";
      return;
-@@ -696,8 +1141,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -696,8 +1178,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  
    SessionCommand command;
    Output output;
@@ -10657,7 +11240,7 @@ index af627f8..8901130 100644
    [self clearCandidates];
    [self updateComposedString:nullptr];
  }
-@@ -747,44 +1194,187 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -747,44 +1231,187 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    //    cursor position correctly.  The candidate window moves
    //    frequently with those application, which irritates users.
    //  - Kotoeri does this too.
@@ -10681,7 +11264,9 @@ index af627f8..8901130 100644
 +}
 +
 +#pragma mark Asteria: 候補の窓を出す場所
-+
+ 
+-  NSRect preeditRect = NSZeroRect;
+-  const int32_t position = rendererCommand_.output().candidate_window().position();
 +/** 注目している文節の先頭。候補の窓の position は文字の数なので、アプリに渡す UTF-16 の位置に直す。 */
 +- (int)asteriaFocusedIndex {
 +  const NSUInteger position = rendererCommand_.output().candidate_window().position();
@@ -10695,9 +11280,7 @@ index af627f8..8901130 100644
 +  }
 +  return static_cast<int>(index);
 +}
- 
--  NSRect preeditRect = NSZeroRect;
--  const int32_t position = rendererCommand_.output().candidate_window().position();
++
 +/** 変換中の |index| 文字目が載っている行を、アプリに聞く。 */
 +- (std::optional<mozc::mac::AsteriaTextLines>)asteriaLinesAt:(int)index {
    // Some applications throws error when we call attributesForCharacterIndex.
@@ -10716,13 +11299,7 @@ index af627f8..8901130 100644
 +  }
 +  return std::nullopt;
 +}
- 
--    // IMKBaseline: Left-bottom of the composition.
--    NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
--    // IMKTextOrientation: 0: vertical writing, 1: horizontal writing.
--    // IMKLineHeight: Height of the composition (in horizontal writing).
--    // NSFont: Font information of the composition.
--    // IMKLineAscent: Not sure. A float number. (e.g. 9.240234)
++
 +/** 窓が重なってはいけない範囲を、窓を描くプロセスに渡す形にする。 */
 +- (void)asteriaSetTextLines {
 +  const std::optional<mozc::mac::AsteriaTextLines> &lines = asteriaTextArea_.lines();
@@ -10738,7 +11315,13 @@ index af627f8..8901130 100644
 +  rendererCommand_.mutable_application_info()->mutable_composition_target()->set_vertical_writing(
 +      lines->vertical);
 +}
-+
+ 
+-    // IMKBaseline: Left-bottom of the composition.
+-    NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
+-    // IMKTextOrientation: 0: vertical writing, 1: horizontal writing.
+-    // IMKLineHeight: Height of the composition (in horizontal writing).
+-    // NSFont: Font information of the composition.
+-    // IMKLineAscent: Not sure. A float number. (e.g. 9.240234)
 +#pragma mark Asteria: 言葉の間違いの点線
  
 -    const int right_offset = preeditRect.size.width;
@@ -10867,7 +11450,7 @@ index af627f8..8901130 100644
  }
  
  - (void)updateCandidates:(const Output *)output {
-@@ -814,28 +1404,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -814,28 +1441,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
@@ -10939,16 +11522,35 @@ index af627f8..8901130 100644
  - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
    if (event == nullptr || [event isEqual:[NSNull null]]) {
      return NO;
-@@ -904,6 +1528,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -871,6 +1532,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+     if ([event keyCode] == kVK_JIS_Kana) {
+       [self switchMode:mozc::commands::HIRAGANA client:sender];
+       [self switchDisplayMode];
++      [self asteriaChose:YES];
+       if (isDoubleTap) {
+         SessionCommand command;
+         command.set_type(SessionCommand::CONVERT_REVERSE);
+@@ -886,6 +1548,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+           ([composedString_ length] == 0) ? mozc::commands::DIRECT : mozc::commands::HALF_ASCII;
+       [self switchMode:new_mode client:sender];
+       [self switchDisplayMode];
++      [self asteriaChose:NO];
+     }
+   }
+ 
+@@ -904,6 +1567,11 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      return NO;
    }
  
 +  [asteriaProofread_ beforeKey];
++  if (!asteriaProofread_.active) {
++    [self asteriaTurnOnForKey:keyEvent client:sender];
++  }
 +
    // If the key event is turn on event, the key event has to be sent
    // to the server anyway.
    if (mode_ == mozc::commands::DIRECT && !mozcClient_->IsDirectModeCommand(keyEvent)) {
-@@ -925,18 +1551,30 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -925,18 +1593,32 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      [originalString_ appendFormat:@"%c", keyEvent.key_code()];
    }
  
@@ -10958,6 +11560,7 @@ index af627f8..8901130 100644
      // TODO(komatsu, horo): Support Google Omnibox too.
      context.add_experimental_features("google_search_box");
    }
++  const bool asteriaReads = asteriaMultiType_.FillPlace(clientBundle_, &context);
    keyEvent.set_mode(mode_);
 -
 -  if ([composedString_ length] == 0 && CanSelectedRange(clientBundle_) &&
@@ -10967,7 +11570,8 @@ index af627f8..8901130 100644
 +                              within:kAsteriaFinishCommit];
 +
 +  // Asteria: セキュア入力中は、アプリの文字を読まない。
-+  if (context.input_field_type() != mozc::commands::Context::ASTERIA_NO_LEARNING &&
++  if (asteriaReads &&
++      context.input_field_type() != mozc::commands::Context::ASTERIA_NO_LEARNING &&
 +      [composedString_ length] == 0 && CanSelectedRange(clientBundle_) &&
        CanSurroundingText(clientBundle_)) {
      [self fillSurroundingContext:&context client:sender];
@@ -10983,7 +11587,7 @@ index af627f8..8901130 100644
      return NO;
    }
  
-@@ -947,7 +1585,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -947,7 +1629,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  #pragma mark ControllerCallback
  - (void)sendCommand:(const SessionCommand &)command {
    Output output;
@@ -10993,10 +11597,10 @@ index af627f8..8901130 100644
    }
  
 diff --git a/src/mac/mozc_imk_input_controller_test.mm b/src/mac/mozc_imk_input_controller_test.mm
-index d4f4780..3b61179 100644
+index d4f4780..5cbfc91 100644
 --- a/src/mac/mozc_imk_input_controller_test.mm
 +++ b/src/mac/mozc_imk_input_controller_test.mm
-@@ -39,13 +39,16 @@
+@@ -39,13 +39,17 @@
  #include <memory>
  #include <string>
  #include <utility>
@@ -11010,10 +11614,11 @@ index d4f4780..3b61179 100644
 +#include "base/util.h"
  #include "client/client_mock.h"
 +#include "mac/asteria_mistake_mark.h"
++#include "mac/asteria_multi_type.h"
  #include "protocol/candidate_window.pb.h"
  #include "renderer/renderer_interface.h"
  #include "testing/gmock.h"
-@@ -92,7 +95,25 @@
+@@ -92,7 +96,25 @@
    NSString *overriddenLayout_;
    NSAttributedString *attributedString_;
    absl::flat_hash_map<std::string, int> counters_;
@@ -11039,7 +11644,7 @@ index d4f4780..3b61179 100644
  @property(readwrite, weak) NSString *bundleIdentifier;
  @property(readwrite, assign) NSRect expectedCursor;
  @property(readwrite) NSDictionary *expectedAttributes;
-@@ -110,6 +131,15 @@
+@@ -110,6 +132,15 @@
  @synthesize selectedMode = selectedMode_;
  @synthesize insertedText = insertedText_;
  @synthesize overriddenLayout = overriddenLayout_;
@@ -11055,7 +11660,7 @@ index d4f4780..3b61179 100644
  
  - (MockClient *)init {
    self = [super init];
-@@ -131,6 +161,10 @@
+@@ -131,6 +162,10 @@
  
  - (NSDictionary *)attributesForCharacterIndex:(int)index lineHeightRectangle:(NSRect *)rect {
    counters_["attributesForCharacterIndex:lineHeightRectangle:"]++;
@@ -11066,7 +11671,7 @@ index d4f4780..3b61179 100644
    *rect = expectedCursor;
    return expectedAttributes;
  }
-@@ -142,7 +176,19 @@
+@@ -142,7 +177,19 @@
  
  - (NSRange)markedRange {
    counters_["markedRange"]++;
@@ -11087,7 +11692,7 @@ index d4f4780..3b61179 100644
  }
  
  - (void)selectInputMode:(NSString *)mode {
-@@ -155,10 +201,14 @@
+@@ -155,10 +202,14 @@
  }
  
  - (NSInteger)length {
@@ -11102,7 +11707,7 @@ index d4f4780..3b61179 100644
    return [attributedString_ attributedSubstringFromRange:range];
  }
  
-@@ -166,12 +216,17 @@
+@@ -166,12 +217,17 @@
  - (void)setMarkedText:(id)string
         selectionRange:(NSRange)selectionRange
       replacementRange:(NSRange)replacementRange {
@@ -11121,7 +11726,7 @@ index d4f4780..3b61179 100644
  }
  
  - (void)overrideKeyboardWithKeyboardNamed:(NSString *)newLayout {
-@@ -198,6 +253,17 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
+@@ -198,6 +254,17 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
  
  constexpr NSTimeInterval kDoubleTapInterval = 0.5;
  int gOpenURLCount = 0;
@@ -11139,7 +11744,7 @@ index d4f4780..3b61179 100644
  BOOL openURL_test(id self, SEL selector, NSURL *url) {
    gOpenURLCount++;
    return true;
-@@ -245,6 +311,9 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -245,6 +312,9 @@ class MozcImkInputControllerTest : public testing::Test {
      Method method = class_getInstanceMethod([NSWorkspace class], @selector(openURL:));
      method_setImplementation(method, reinterpret_cast<IMP>(openURL_test));
      gOpenURLCount = 0;
@@ -11149,7 +11754,7 @@ index d4f4780..3b61179 100644
  
      SetUpController();
    }
-@@ -264,6 +333,9 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -264,6 +334,9 @@ class MozcImkInputControllerTest : public testing::Test {
      controller_ = [[MozcImkInputController alloc] initWithServer:nil
                                                          delegate:nil
                                                            client:mock_client_];
@@ -11159,7 +11764,7 @@ index d4f4780..3b61179 100644
      mock_server_.expectedController = controller_;
      auto mock_mozc_client = std::make_unique<mozc::client::ClientMock>();
      mock_mozc_client_ = mock_mozc_client.get();
-@@ -488,6 +560,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
+@@ -488,6 +561,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
    EXPECT_FALSE(rendererCommand.visible());
  }
  
@@ -11279,7 +11884,7 @@ index d4f4780..3b61179 100644
  TEST_F(MozcImkInputControllerTest, OpenLink) {
    EXPECT_EQ(gOpenURLCount, 0);
    [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
-@@ -621,6 +806,11 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
+@@ -621,6 +807,11 @@ TEST_F(MozcImkInputControllerTest, DoubleTapKanaReconvert) {
    commands::SessionCommand actual_command;
    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
        .WillOnce(DoAll(SaveArg<0>(&actual_command), Return(true)));
@@ -11291,7 +11896,7 @@ index d4f4780..3b61179 100644
    EXPECT_EQ(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_), YES);
    // Check if it sent an undo command.
    EXPECT_THAT(actual_command, Type(commands::SessionCommand::CONVERT_REVERSE));
-@@ -798,7 +988,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -798,7 +989,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
  
    mock_client_.expectedRange = NSMakeRange(22, 1);
    [controller_ fillSurroundingContext:&context client:(id)mock_client_];
@@ -11300,7 +11905,7 @@ index d4f4780..3b61179 100644
    EXPECT_EQ([mock_client_ getCounter:"selectedRange"], 3);
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  
-@@ -816,5 +1006,799 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -816,5 +1007,948 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  }
  
@@ -12096,6 +12701,155 @@ index d4f4780..3b61179 100644
 +  AsteriaRunFor(0.3);
 +  EXPECT_TRUE(gAsteriaMarks.empty());
 +  EXPECT_TRUE(asked_.empty());
++}
++
++// Asteria: ここから、MultiType(docs/adr/0115)。
++class AsteriaMultiTypeControllerTest : public MozcImkInputControllerTest {
++ protected:
++  void SetUp() override {
++    MozcImkInputControllerTest::SetUp();
++    mac::AsteriaMultiType::ResetForTest();
++  }
++  void TearDown() override {
++    mac::AsteriaMultiType::ResetForTest();
++    MozcImkInputControllerTest::TearDown();
++  }
++
++  // |app| の入力欄に入る。送ったものは sent_ に残す。
++  void Enter(NSString *app, bool multi_type) {
++    ResetClientBundleIdentifier(app);
++    sent_.clear();
++    config::Config config;
++    config.set_asteria_switchless(multi_type);
++    config.set_preedit_method(config::Config::ROMAN);
++    ON_CALL(*mock_mozc_client_, GetConfig(NotNull()))
++        .WillByDefault(DoAll(SetArgPointee<0>(config), Return(true)));
++    ON_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
++        .WillByDefault([this](const commands::KeyEvent &key, const commands::Context &context,
++                              commands::Output *output) {
++          const std::string name =
++              key.has_special_key() ? commands::KeyEvent::SpecialKey_Name(key.special_key())
++                                    : std::string(1, static_cast<char>(key.key_code()));
++          sent_.push_back(name + (context.has_asteria_app() ? "@code" : ""));
++          return true;
++        });
++    ON_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
++        .WillByDefault([this](const commands::SessionCommand &command, const commands::Context &,
++                              commands::Output *) {
++          sent_.push_back(commands::CompositionMode_Name(command.composition_mode()));
++          return true;
++        });
++    [controller_ handleConfig];
++    mock_client_.expectedRange = NSMakeRange(0, 0);
++  }
++
++  void Type(NSString *letter) {
++    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
++                                      location:NSZeroPoint
++                                 modifierFlags:0
++                                     timestamp:0
++                                  windowNumber:0
++                                       context:nil
++                                    characters:letter
++                   charactersIgnoringModifiers:letter
++                                     isARepeat:NO
++                                       keyCode:kVK_ANSI_A];
++    [controller_ handleEvent:event client:mock_client_];
++  }
++
++  std::vector<std::string> sent_;
++};
++
++using AsteriaSent = std::vector<std::string>;
++
++TEST_F(AsteriaMultiTypeControllerTest, NothingChangesWhenOff) {
++  for (NSString *app in @[ @"com.apple.Notes", @"com.apple.Terminal", @"com.microsoft.VSCode" ]) {
++    SCOPED_TRACE([app UTF8String]);
++    Enter(app, false);
++    Type(@"a");  // 英字のモードでは、アプリにそのまま渡る。
++    EXPECT_EQ(controller_.mode, commands::DIRECT);
++    EXPECT_EQ(sent_, AsteriaSent{});
++    SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_);
++    Type(@"a");
++    EXPECT_EQ(sent_, (AsteriaSent{"ON", "HIRAGANA", "a"}));
++    sent_.clear();
++    SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_);
++    Type(@"a");
++    EXPECT_EQ(sent_, AsteriaSent{"OFF"});
++  }
++}
++
++TEST_F(AsteriaMultiTypeControllerTest, TurnsOnWhenWritingStarts) {
++  Enter(@"com.apple.Notes", true);
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::HIRAGANA);
++  EXPECT_EQ(mock_client_.selectedMode, "com.apple.inputmethod.Japanese");
++  EXPECT_EQ(sent_, (AsteriaSent{"ON", "HIRAGANA", "a"}));
++  // 利用者が切ったら、もうオンにしない。
++  SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_);
++  sent_.clear();
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::DIRECT);
++  Enter(@"com.apple.Safari", true);
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::DIRECT);
++  EXPECT_EQ(sent_, AsteriaSent{});
++}
++
++TEST_F(AsteriaMultiTypeControllerTest, DoesNotTurnOnElsewhere) {
++  Enter(@"com.apple.Notes", true);
++  gSecureInput = true;
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::DIRECT);
++  gSecureInput = false;
++  mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);  // 文字を打つ欄がない
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::DIRECT);
++  for (NSString *app in @[ @"com.apple.Terminal", @"com.microsoft.VSCode" ]) {
++    Enter(app, true);
++    Type(@"a");
++    EXPECT_EQ(controller_.mode, commands::DIRECT) << [app UTF8String];
++    EXPECT_EQ(sent_, AsteriaSent{});
++  }
++}
++
++TEST_F(AsteriaMultiTypeControllerTest, KanaTypesJapaneseInTerminal) {
++  Enter(@"com.apple.Terminal", true);
++  controller_.mode = commands::HIRAGANA;  // ほかのアプリで日本語入力をオンにしてから来た。
++  Type(@"l");
++  EXPECT_EQ(sent_, AsteriaSent{"l@code"});
++  sent_.clear();
++  // ON を受け取った変換サーバーは、コマンドの行でも日本語を受け取る。
++  SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_);
++  EXPECT_EQ(sent_, AsteriaSent{"ON@code"});
++  sent_.clear();
++  SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_);
++  EXPECT_EQ(sent_, AsteriaSent{"OFF"});
++  EXPECT_EQ(controller_.mode, commands::DIRECT);
++  // コマンドに戻っただけなので、ほかのアプリでは、また日本語から打てる。
++  Enter(@"com.apple.Notes", true);
++  Type(@"a");
++  EXPECT_EQ(controller_.mode, commands::HIRAGANA);
++}
++
++TEST_F(AsteriaMultiTypeControllerTest, EditorPassesKeysAfterEisu) {
++  Enter(@"com.microsoft.VSCode", true);
++  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"let s = \""]];
++  mock_client_.expectedRange = NSMakeRange(9, 0);
++  controller_.mode = commands::HIRAGANA;
++  Type(@"a");
++  EXPECT_EQ(sent_, AsteriaSent{"a"});
++  SendKeyEvent(kVK_JIS_Eisu, controller_, mock_client_);
++  controller_.mode = commands::HIRAGANA;  // ほかのアプリで日本語入力をオンにして、戻ってきた。
++  sent_.clear();
++  const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
++  Type(@"a");
++  EXPECT_EQ(sent_, AsteriaSent{"a@code"});
++  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
++  SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_);
++  sent_.clear();
++  Type(@"a");
++  EXPECT_EQ(sent_, AsteriaSent{"a"});
 +}
 +
  }  // namespace
@@ -15578,7 +16332,7 @@ index c4eef65..906de24 100644
      deps = [
          ":keymap",
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 6506eaf..080ef35 100644
+index 6506eaf..b2d4aa8 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -482,6 +482,14 @@ void Session::EnsureIMEIsOn() {
@@ -15631,7 +16385,16 @@ index 6506eaf..080ef35 100644
      if (next.output().has_result()) {
        result.mutable_value()->append(next.output().result().value());
        result.mutable_key()->append(next.output().result().key());
-@@ -2830,6 +2857,8 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
+@@ -1736,6 +1763,8 @@ bool Session::IMEOff(commands::Command* command) {
+   context_->mutable_converter()->Reset();
+ 
+   SetSessionState(ImeContext::DIRECT, context_.get());
++  // Asteria: 切ったら、コードを書く所で日本語を打つのも終わり。Mac では、英数キーがいつもここへ来る(docs/adr/0128)。
++  asteria_japanese_in_code_ = false;
+   OutputMode(command);
+   return true;
+ }
+@@ -2830,6 +2859,8 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
  bool Session::KotoriCountsUsage() const {
    return context_->composer().GetInputFieldType() !=
               commands::Context::PASSWORD &&
@@ -15640,7 +16403,7 @@ index 6506eaf..080ef35 100644
           !context_->GetConfig().incognito_mode() &&
           !context_->GetRequest().is_incognito_mode();
  }
-@@ -4045,6 +4074,22 @@ void Session::KotoriApplyInputFieldType(const commands::Command& command) {
+@@ -4045,6 +4076,22 @@ void Session::KotoriApplyInputFieldType(const commands::Command& command) {
    const commands::Context::InputFieldType type =
        command.input().context().input_field_type();
    if (context_->composer().GetInputFieldType() == type) return;
@@ -15664,7 +16427,7 @@ index 6506eaf..080ef35 100644
    context_->mutable_composer()->SetInputFieldType(type);
  }
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index c20ea05..62bb4a7 100644
+index c20ea05..35c4358 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -11727,6 +11727,62 @@ TEST_F(SessionTest, KotoriAiFirstPreservesTypingAfterQueuedEnter) {
@@ -15985,6 +16748,49 @@ index c20ea05..62bb4a7 100644
  // Asteria: 間違いの知らせ(#394、docs/adr/0103)が出ている間のキーとクリック。
  class SessionMistakeNoticeTest : public SessionTest {
   protected:
+@@ -13211,6 +13508,42 @@ TEST_F(SessionMultiTypeTest, TurningOnByHandAllowsJapaneseInCode) {
+   EXPECT_TRUE(Takes("a", "code.exe", "let "));
+ }
+ 
++// docs/adr/0128: Mac では、端末でかなを押すと ON が届き、英数を押すと、いつもほんとうにオフになる。
++TEST_F(SessionMultiTypeTest, TurningOffEndsJapaneseInCode) {
++  EXPECT_FALSE(Takes("a", "code.exe", "let "));
++  EXPECT_TRUE(Takes("ON", "code.exe", "let "));
++  EXPECT_TRUE(Takes("a", "code.exe", "let "));
++  EXPECT_EQ(GetComposition(command_), "あ");
++  Takes("Escape", "code.exe", "let ");
++  EXPECT_TRUE(Takes("OFF", "", ""));
++  EXPECT_EQ(session_->context().state(), ImeContext::DIRECT);
++  // ほかのアプリでオンにして、戻ってきた。
++  EXPECT_TRUE(Takes("ON", "", ""));
++  EXPECT_FALSE(Takes("a", "code.exe", "let "));
++}
++
++// docs/adr/0128: Mac のセキュア入力中は、オフのときと同じ。打った文字も覚えておかない。
++TEST_F(SessionMultiTypeTest, IsAsIfOffWhereNothingIsLearned) {
++  const auto type = [&](absl::string_view keys, commands::Context::InputFieldType field) {
++    for (const char key : keys) {
++      const std::string name = key == '\n' ? "Enter" : std::string(1, key);
++      EXPECT_TRUE(SetSendKeyCommand(name, &command_));
++      command_.mutable_input()->mutable_context()->set_input_field_type(field);
++      EXPECT_TRUE(session_->SendKey(&command_));
++    }
++  };
++  type("tokyon", commands::Context::ASTERIA_NO_LEARNING);
++  EXPECT_EQ(GetComposition(command_), "ときょｎ");
++  type("\n", commands::Context::ASTERIA_NO_LEARNING);
++  type("tokyon", commands::Context::NORMAL);
++  EXPECT_EQ(GetComposition(command_), "tokyoｎ");
++  EXPECT_EQ(fake_.last_left, "");
++  // ふつうの欄で確定した文字は、次の文を分けるときに使う。
++  type("\n", commands::Context::NORMAL);
++  type("tokyon", commands::Context::NORMAL);
++  EXPECT_EQ(fake_.last_left, "tokyoｎ");
++}
++
+ TEST_F(SessionMultiTypeTest, TellsTheAppWhatIsNeeded) {
+   commands::Command command;
+   command.mutable_input()->mutable_context()->set_asteria_app("code.exe");
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
 index 960be11..accd456 100644
 --- a/src/win32/tip/BUILD.bazel

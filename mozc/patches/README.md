@@ -60,6 +60,7 @@ Mac だけのファイル:
 | `mac/KeyCodeMap.*` | Control+Shift+文字を小文字にそろえ、Control+Shift+R(再変換)を効かせる |
 | `mac/asteria_text_area.*` | 変換中の文字が何行目まであるかをアプリに聞く(候補の窓を重ねないため) |
 | `mac/asteria_mistake_mark.*`、`mac/asteria_mark_window.*` | 言葉の間違いの点線。場所をアプリに聞き、透明なウィンドウで重ねて描く |
+| `mac/asteria_multi_type.*` | MultiType の入力部の側。ターミナル・エディター・そのほかのアプリを見分け、かな・英数キーに合わせる |
 | `mac/asteria_proofread.*` | 書き終えた文章の校正。選んだ文章を、アプリの入力欄で 1 文ずつ(ページでは全体を 1 つで)開く |
 | `gui/asteria_mac/*` | SwiftUI の設定画面(`settings_ui/`)と、その読み書き。Mac の GPU・AI の状態・メモリ。Qt の窓の見た目 |
 | `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない。校正の結果を短く知らせる(`asteria_notice`) |
