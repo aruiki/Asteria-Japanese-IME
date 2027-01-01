@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **前に入力した文を、途中で切らずに全部出すようにした**(#503、[記録](verification/candidate-list-20270102.md))。「。」で終わる文を、それを除いて
+  覚える(`user_history_predictor.cc`)。CI で動かない `user_history_predictor_test` は、手元で `--test_tag_filters=` を付けて動かす。
 - **設定画面の表示部品(WebView2)が Microsoft のサーバーにつなぐのを止めた**(#541、[ADR 0137](adr/0137-settings-window-without-network.md)、
   [記録](verification/settings-no-network-20270102.md))。つないでいたのは SmartScreen と Edge の更新の確認で、入力した文字は送っていない。v5.23.0 で出す。
 - **ライブ変換が替わるまでの時間を選べるようにし、年から曜日までの日付の候補を足した**(#535・#536、[ADR 0136](adr/0136-live-conversion-delay.md)、

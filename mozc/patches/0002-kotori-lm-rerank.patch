@@ -41789,10 +41789,51 @@ index 543548630..e2b6e687e 100644
    const ConversionRequest convreq =
        CreateConversionRequest(ConversionRequest::SUGGESTION);
 diff --git a/src/prediction/user_history_predictor.cc b/src/prediction/user_history_predictor.cc
-index be9b93cd2..d065eecc1 100644
+index be9b93cd2..1c5dd99bd 100644
 --- a/src/prediction/user_history_predictor.cc
 +++ b/src/prediction/user_history_predictor.cc
-@@ -1339,7 +1339,10 @@ bool UserHistoryPredictor::LookupEntry(
+@@ -160,6 +160,40 @@ bool EndsWithPunctuation(absl::string_view value) {
+   });
+ }
+ 
++// Asteria: 終わりの句読点(続けて打ったものも)を除く。
++absl::string_view WithoutLastPunctuations(absl::string_view value) {
++  while (!value.empty()) {
++    const auto* mark = absl::c_find_if(kPunctuations, [&value](absl::string_view x) {
++      return absl::EndsWith(value, x);
++    });
++    if (mark == std::end(kPunctuations)) break;
++    value.remove_suffix(mark->size());
++  }
++  return value;
++}
++
++// Asteria: かなか漢字で終わるか。記号や英数字で終わるもの(パスワードなど)は、句読点を除いて覚えない。
++bool EndsInJapanese(absl::string_view value) {
++  if (value.empty()) return false;
++  switch (Util::GetScriptType(
++      Util::Utf8SubString(value, Util::CharsLen(value) - 1, 1))) {
++    case Util::HIRAGANA:
++    case Util::KATAKANA:
++    case Util::KANJI:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// Asteria: 付いても同じ語とみなす助詞。「です」「した」は、付くと文になるので入れない。
++bool IsParticle(absl::string_view rest) {
++  constexpr absl::string_view kParticles[] = {
++      "は", "が", "を", "に",   "の",   "と",   "も",   "へ",
++      "で", "や", "か", "には", "では", "とは", "から", "まで"};
++  return absl::c_linear_search(kParticles, rest);
++}
++
+ // Returns romanaized string.
+ std::string ToRoman(absl::string_view str) {
+   return japanese_util::HiraganaToRomanji(str);
+@@ -1339,7 +1373,10 @@ bool UserHistoryPredictor::LookupEntry(
  
      // The new entry was input within 10 seconds.
      // TODO(taku): This is a simple heuristics.
@@ -41803,14 +41844,14 @@ index be9b93cd2..d065eecc1 100644
          abs(static_cast<int32_t>(next_entry->last_access_time() -
                                   last_entry->last_access_time())) <= 10 &&
          !StartsWithPunctuation(next_entry->value()) &&
-@@ -1737,9 +1740,21 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
+@@ -1737,9 +1774,20 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
    // Current LRU-based candidates = ["東京は"]
    //   target="東京" -> Replace "東京は" and "東京"
  
 -  auto starts_with = [](absl::string_view text, absl::string_view prefix) {
 -    return text.starts_with(prefix) &&
 -           Util::IsScriptType(text.substr(prefix.size()), Util::HIRAGANA);
-+  // Asteria: PC では、続きが助詞ほどの短いひらがな(東京|は)のときだけ、短い方にまとめる。「お世話になっております」を
++  // Asteria: PC では、続きが助詞(東京|は)のときだけ、短い方にまとめる。「お世話になっております」を
 +  // 「お世話」や「お世話になっ」に縮めると、Tab で前に入力した文が出なくなる(#485)。
 +  const bool whole_sentences =
 +      request.request_type() == ConversionRequest::SUGGESTION &&
@@ -41819,16 +41860,15 @@ index be9b93cd2..d065eecc1 100644
 +    if (!text.starts_with(prefix)) return false;
 +    const absl::string_view rest = text.substr(prefix.size());
 +    if (!Util::IsScriptType(rest, Util::HIRAGANA)) return false;
-+    constexpr size_t kParticle = 2;
-+    return !whole_sentences || prefix.empty() ||
-+           (Util::CharsLen(rest) <= kParticle &&
++    return !whole_sentences || prefix.empty() || rest.empty() ||
++           (IsParticle(rest) &&
 +            !Util::IsScriptType(
 +                Util::Utf8SubString(prefix, Util::CharsLen(prefix) - 1, 1),
 +                Util::HIRAGANA));
    };
  
    auto is_redandant = [&](absl::string_view target,
-@@ -1802,6 +1817,33 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
+@@ -1802,6 +1850,39 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
      inserted_char_coverage += value_len;
    }
  
@@ -41850,9 +41890,15 @@ index be9b93cd2..d065eecc1 100644
 +              return false;
 +            }
 +            const ConstEntrySnapshot stored = storage_.Lookup(*whole);
-+            return stored && stored->inner_segment_boundary_size() > 1 &&
-+                   (!part_stored || part_stored->last_access_time() <=
-+                                        stored->last_access_time());
++            if (!stored) return false;
++            // 1 文節の文(確認しました)は、かなが続くだけの断片(確認し)を除く。
++            const bool is_whole =
++                stored->inner_segment_boundary_size() > 1 ||
++                Util::IsScriptType(absl::string_view(whole->value())
++                                       .substr(part->value().size()),
++                                   Util::HIRAGANA);
++            return is_whole && (!part_stored || part_stored->last_access_time() <=
++                                                    stored->last_access_time());
 +          });
 +      if (!is_cut) kept.push_back(part);
 +    }
@@ -41862,8 +41908,55 @@ index be9b93cd2..d065eecc1 100644
    std::vector<Result> results;
    results.reserve(entries.size());
  
+@@ -2358,10 +2439,42 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
+     UserHistoryPredictor::RevertEntries& revert_entries) {
+   // Inserts all_key/all_value.
+   // We don't insert it for mobile.
+-  if (learning_segments.conversion_segments.size() > 1) {
+-    Insert(request, 0, 0, learning_segments.conversion_segments_key,
+-           learning_segments.conversion_segments_value, "",
+-           learning_segments.inner_segment_boundary, {},
++  // Asteria: 「。」などで終わる文は、それを除いて覚える(#503)。除かないと覚えず、途中までの断片だけが候補に出る。
++  absl::string_view all_key = learning_segments.conversion_segments_key;
++  absl::string_view all_value = learning_segments.conversion_segments_value;
++  converter::InnerSegmentBoundary all_boundary =
++      learning_segments.inner_segment_boundary;
++  size_t all_size = learning_segments.conversion_segments.size();
++  // 1 文節の文は、助詞や「です」の付いたもの(お疲れ様です。)だけ。語だけなら、中身(お疲れ様)を覚える今までの動きに任せる。
++  bool has_ending = false;
++  if (!IsMixedConversionEnabled(request) && EndsWithPunctuation(all_value) &&
++      EndsWithPunctuation(all_key) &&
++      EndsInJapanese(WithoutLastPunctuations(all_value))) {
++    const absl::string_view key = WithoutLastPunctuations(all_key);
++    const absl::string_view value = WithoutLastPunctuations(all_value);
++    converter::InnerSegmentBoundaryBuilder builder;
++    all_size = 0;
++    for (const SegmentForLearning& segment :
++         learning_segments.conversion_segments) {
++      const size_t key_begin = segment.key_begin;
++      const size_t value_begin = segment.value_begin;
++      if (key_begin >= key.size() || value_begin >= value.size()) break;
++      const size_t key_left = key.size() - key_begin;
++      const size_t value_left = value.size() - value_begin;
++      ++all_size;
++      builder.Add(std::min(segment.key.size(), key_left),
++                  std::min(segment.value.size(), value_left),
++                  std::min(segment.content_key.size(), key_left),
++                  std::min(segment.content_value.size(), value_left));
++      has_ending = segment.value.size() > value_left &&
++                   segment.content_value.size() < value_left;
++    }
++    all_boundary = builder.Build(key, value);
++    all_key = key;
++    all_value = value;
++  }
++  if (all_size > 1 || has_ending) {
++    Insert(request, 0, 0, all_key, all_value, "", all_boundary, {},
+            learning_segments.allow_partial_match, /* allow_partial_match */
+            last_access_time, revert_entries);
+   }
 diff --git a/src/prediction/user_history_predictor_test.cc b/src/prediction/user_history_predictor_test.cc
-index 7b22afefd..6eee6fa0c 100644
+index 7b22afefd..c0e882f54 100644
 --- a/src/prediction/user_history_predictor_test.cc
 +++ b/src/prediction/user_history_predictor_test.cc
 @@ -102,6 +102,7 @@ using ::mozc::config::Config;
@@ -41874,14 +41967,67 @@ index 7b22afefd..6eee6fa0c 100644
  using ::testing::ElementsAre;
  using ::testing::Invoke;
  using ::testing::Return;
-@@ -5153,6 +5154,71 @@ TEST_F(UserHistoryPredictorTest, RemoveRedundantCandidates) {
+@@ -2081,7 +2082,8 @@ TEST_F(UserHistoryPredictorTest, MultiSegmentsSingleInput) {
+     if (is_mobile) {
+       EXPECT_EQ(results[0].value, "太郎は花子に");
+     } else {
+-      EXPECT_EQ(results[0].value, "太郎は花子に難しい");
++      // Asteria: 断片ではなく、確定した文の全部を出す(#485)。
++      EXPECT_EQ(results[0].value, "太郎は花子に難しい本を読ませた");
+     }
+   }
+ }
+@@ -2183,12 +2185,13 @@ TEST_F(UserHistoryPredictorTest, Regression2843371Case2) {
+       SetUpInputForSuggestion("えど(", &composer_, &segments_proxy);
+   results = predictor->Predict(convreq2);
+   EXPECT_FALSE(results.empty());
+-  EXPECT_EQ(results[0].value, "江戸(東京");
++  // Asteria: 断片ではなく、終わりの「。」を除いた文の全部を出す(#503)。
++  EXPECT_EQ(results[0].value, "江戸(東京)は蝦夷(北海道)ではない");
+ 
+   results = predictor->Predict(convreq2);
+   EXPECT_FALSE(results.empty());
+ 
+-  EXPECT_EQ(results[0].value, "江戸(東京");
++  EXPECT_EQ(results[0].value, "江戸(東京)は蝦夷(北海道)ではない");
+ }
+ 
+ TEST_F(UserHistoryPredictorTest, Regression2843371Case3) {
+@@ -2276,7 +2279,8 @@ TEST_F(UserHistoryPredictorTest, Regression2843775) {
+   EXPECT_FALSE(results.empty());
+ 
+   // Do not allow the bigram connecting to punctuation.
+-  EXPECT_EQ(results[0].value, "そうです");
++  // Asteria: 1 回で確定した文の全部は出す(#485)。
++  EXPECT_EQ(results[0].value, "そうです。よろしくお願いします");
+ }
+ 
+ TEST_F(UserHistoryPredictorTest, DuplicateString) {
+@@ -4418,9 +4422,9 @@ TEST_F(UserHistoryPredictorTest, JoinedSegmentsTestDesktop) {
+       SetUpInputForSuggestion("わたし", &composer_, &segments_proxy);
+   results = predictor->Predict(convreq2);
+   EXPECT_FALSE(results.empty());
+-  EXPECT_EQ(results.size(), 2);
+-  EXPECT_EQ(results[0].value, "私の");
+-  EXPECT_EQ(results[1].value, "私の名前は");
++  // Asteria: 断片(私の)は出さず、確定した文の全部だけを出す(#485)。
++  ASSERT_EQ(results.size(), 1);
++  EXPECT_EQ(results[0].value, "私の名前は");
+ 
+   segments_proxy.Clear();
+ 
+@@ -5153,6 +5157,91 @@ TEST_F(UserHistoryPredictorTest, RemoveRedundantCandidates) {
             {"東京", "東京駅", "大阪駅", "大阪"});
    run_test({"東京は", "東京", "大阪", "大阪駅"}, {"東京", "大阪", "大阪駅"});
    run_test({"東京", "東京は", "大阪駅", "大阪"}, {"東京", "大阪駅", "大阪"});
 +  // Asteria: 前に入力した文は、語や活用の途中に縮めない(#485)。
++  run_test({"お世話", "お世話になっ", "お世話になっております"},
++           {"お世話", "お世話になっ", "お世話になっております"});
++  run_test({"行き", "行きます"}, {"行き", "行きます"});
++  // 文より前に覚えた断片は、文があれば出さない(#503)。
 +  run_test({"お世話になっております", "お世話になっ", "お世話"},
-+           {"お世話になっております", "お世話になっ", "お世話"});
-+  run_test({"行きます", "行き"}, {"行きます", "行き"});
++           {"お世話になっております"});
++  run_test({"確認しました", "確認し"}, {"確認しました"});
 +}
 +
 +// Asteria: 1 回の確定で入力した文があれば、その断片は出さない。別々に確定した言葉は、つながっても断片とみなさない(#485)。
@@ -41935,6 +42081,22 @@ index 7b22afefd..6eee6fa0c 100644
 +  commit({{"へいめんず", "平面図"}});
 +  commit({{"へいめんず", "平面図"}});
 +  EXPECT_THAT(suggest("へいめ"), ElementsAre("平面図"));
++
++  // 「。」で終わる文も、1 回で全部が出る。「です」の手前までに縮めない(#503)。
++  commit({{"おせわに", "お世話に"}, {"なっております。", "なっております。"}});
++  EXPECT_THAT(suggest("おせ"), ElementsAre("お世話になっております"));
++  {
++    clock->Advance(absl::Seconds(2));
++    SegmentsProxy segments_proxy;
++    const ConversionRequest convreq = SetUpInputForConversion(
++        "おつかれさまです。", &composer_, &segments_proxy);
++    segments_proxy.AddCandidate(0, "お疲れ様です。");
++    segments_proxy.PushBackInnerSegmentBoundary(0, 0, 27, 21, 18, 12);
++    predictor->Finish(convreq, segments_proxy.MakeLearningResults(), kRevertId);
++  }
++  EXPECT_THAT(suggest("おつ"), ElementsAre("お疲れ様です"));
++  commit({{"いい", "いい"}, {"てんきです", "天気です"}, {"。", "。"}});
++  EXPECT_THAT(suggest("いい"), ElementsAre("いい天気です"));
 +
 +  // 1 回で確定した文は、それで始まる長い文があっても残る。
 +  const Words kShort = {{"かいぎに", "会議に"}, {"でます", "出ます"}};
