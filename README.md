@@ -87,7 +87,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/bars-dark.png">
-    <img src="docs/images/readme/bars-light.png" alt="4 つの問題集で、最初の変換が正しかった割合の棒グラフ。味見ベンチ V2 は Asteria 86.8%、mitsume nano 76.4%。MCK-Bench は Asteria 86.5%、Exner LM 1.0 76.2%。文化庁「異字同訓」は Asteria 86.5%、zenz-v3.2-small 84.5%。HardBench は Asteria 76.5%、Genmai 90M v2.1.2 83.3%" width="100%">
+    <img src="docs/images/readme/bars-light.png" alt="4 つの問題集で、最初の変換が正しかった割合の棒グラフ。AJIMEE-Bench v2 は Asteria 86.8%、mitsume nano 76.4%。MCK-Bench は Asteria 86.5%、Exner LM 1.0 76.2%。文化庁「異字同訓」は Asteria 86.5%、zenz-v3.2-small 84.5%。HardBench は Asteria 76.5%、Genmai 90M v2.1.2 83.3%" width="100%">
   </picture>
 </p>
 
@@ -101,13 +101,13 @@ HardBench では、Genmai が上でした。短い言葉の選び分けが、次
 
 | 問題集 | GPU あり | GPU なし |
 | --- | ---: | ---: |
-| 味見ベンチ V2（628問） | 86.8% | 85.8% |
+| AJIMEE-Bench v2（628問） | 86.8% | 85.8% |
 | MCK-Bench（400組） | 86.5% | 77.5% |
 | 文化庁「異字同訓」の用例（200問） | 86.5% | 84.5% |
 | KanaKanji-HardBench（400問） | 76.5% | 62.8% |
 
 - 前の文を渡し、文を打ち終えて 0.7 秒待ってから Space を押した、最初の変換です。
-- 味見ベンチ V2 は、628問のうち 498問を Asteria の調整に使っています。残りの 130問では、GPU ありが 78.5%、GPU なしが 75.4% でした。ほかの 3 つは、調整に使っていません。
+- AJIMEE-Bench v2 は、628問のうち 498問を Asteria の調整に使っています。残りの 130問では、GPU ありが 78.5%、GPU なしが 75.4% でした。ほかの 3 つは、調整に使っていません。
 - MCK-Bench は、同じ読みの言葉を使う文を組にして、組の全部が正しかったときだけ正解に数えます。
 - HardBench では、クラウドの AI（OpenAI 6.2 Astra）に 97.5% という公開値があります。
 

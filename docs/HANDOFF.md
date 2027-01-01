@@ -47,7 +47,7 @@
 - **まだ直していない**: Firefox の、文章を自分で持つページ(Discord などをまねた欄)で、校正の一覧が一度出た後に消えたことが 1 回ある。同じ操作を 140 回くり返しても起きず、原因は確かめていない。
   文字の場所を答えない瞬間に当たったとみて、0.1 秒後に聞き直す直しを枝 `fix/list-comes-back` に書いた(効くかを確かめる方法がないので、まだ入れていない)。
 - **まだ直していない**: 「くーばねてぃす」が、GPU のある PC で「Cooked」になる。AI が作った文の英字は、読みと合うかを見分けられない(`crates/asteria-engine/src/reading_match.rs`)。
-- **味見ベンチ V2 の外れを見て、書き方を直した**(利用者の最優先。[記録](verification/ajimee-v2-20270101.md)、[ADR 0125](adr/0125-numbers-in-digits.md))。GPU ありは 85.0% → 86.8%、GPU なしは 85.5% → 85.8%。
+- **AJIMEE-Bench v2 の外れを見て、書き方を直した**(利用者の最優先。[記録](verification/ajimee-v2-20270101.md)、[ADR 0125](adr/0125-numbers-in-digits.md))。GPU ありは 85.0% → 86.8%、GPU なしは 85.5% → 85.8%。
   助数詞の付く数を算用数字に、凄い → すごい、わかる → 分かる、「公開して公開した」→「公開して後悔した」など。利用者の希望は 90%。今の 2 つの AI の選び方を変えるだけでは 88.9% が上限。AI の学習で上げるしかないが、選ぶ役の追加学習は前に 2 回試して届いていない([数字](verification/judge-train-20261223.md))。同じやり方はくり返さない。
 - **GPU のない PC の打ち間違い・時刻・数字を直した**([486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)、[記録](verification/cpu-accuracy-20270101.md))。「明日の3時」が「朝の3時」、`1ji` が「1次」になるのも直した(後の方は GPU でも起きていた)。
 - **かな入力の打ち間違いを、前の文も見て直すようにした**([497 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/497)、[ADR 0126](adr/0126-kana-input-typos.md)、[記録](verification/kana-input-typos-20270101.md))。
@@ -108,7 +108,7 @@ Sandbox で前の版からの更新 → 公開の文は、その版で変わっ�
 - **打ち間違いの補正を切る設定をなくし、いつも補正する**(利用者の判断、[ADR 0114](adr/0114-always-fix-typos.md))。前の版でオフにして保存した設定も読まない。
   README の設定画面の絵は、なくしたスイッチのない v5.18.2 の画面に替えた(絵の元と作り方は `docs/images/readme/`)。
 
-**v5.22.0(2027-01-01)**: 確かめた結果は [release-v5220](verification/release-v5220-20270101.md)。上の「v5.22.0 で出す」と、校正・味見ベンチ・かな入力・固まりの項目がこの版。
+**v5.22.0(2027-01-01)**: 確かめた結果は [release-v5220](verification/release-v5220-20270101.md)。上の「v5.22.0 で出す」と、校正・AJIMEE-Bench v2・かな入力・固まりの項目がこの版。
 
 **v5.21.0(2026-12-31)**: 確かめた結果は [release-v5210](verification/release-v5210-20261231.md)。
 - 好きなキーの割り当て(REQ-11-8、[ADR 0121](adr/0121-assign-keys.md))、AI モデルの選択([ADR 0119](adr/0119-ai-model-choice.md))、入力中の予測のスイッチ、
