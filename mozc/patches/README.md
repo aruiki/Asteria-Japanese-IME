@@ -62,14 +62,14 @@ Mac だけのファイル:
 | `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
 | `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
-| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。入れ替えと削除のときに、launchd の古い登録を外す。変換サーバーと候補の窓は、アプリと同じ優先度(`ProcessType`)で動かす |
+| `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。AI のモデルは別の部品にし、アプリだけの更新用の pkg も作る。入れ替えと削除のときに、launchd の古い登録を外す。変換サーバーと候補の窓は、アプリと同じ優先度(`ProcessType`)で動かす |
 
 Windows と共通のファイル:
 
 | ファイル | 目的 |
 | --- | --- |
 | `rewriter/llama_runtime.cc`、`rewriter/asteria_engine_client.*`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp とエンジンの dylib を実行時に読む。関数を引く行を変えずに済むよう、Mac で `HMODULE` と `GetProcAddress` を用意する |
-| `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方と、dylib の名前(`asteria_engine_client.h`) |
+| `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方、モデルを置く場所、dylib の名前(`asteria_engine_client.h`) |
 | `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる。学習しない欄の文字を、取り消しや前の文に使わない |
 | `protocol/commands.proto`、`request/conversion_request.h`、`engine/engine_converter.cc` | 学習だけを止める欄の種類(`ASTERIA_NO_LEARNING`) |
 | `client/client.cc` | 通信に失敗したときのキーの記録を、Mac では書かない |

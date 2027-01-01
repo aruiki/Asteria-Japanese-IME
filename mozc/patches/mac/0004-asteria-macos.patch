@@ -287,10 +287,10 @@ index 3158901..5625f69 100644
  #
 diff --git a/src/data/asteria_mac/BUILD.bazel b/src/data/asteria_mac/BUILD.bazel
 new file mode 100644
-index 0000000..c449667
+index 0000000..e26f587
 --- /dev/null
 +++ b/src/data/asteria_mac/BUILD.bazel
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,41 @@
 +# Asteria: Mac 版の Asteria.app/Contents/Resources に入れるもの(docs/adr/0128)。辞書・モデル・dylib はコミットしない。
 +# ビルドの前にここに置く(mozc/tools/mac/setup_mozc_tree.sh)。
 +filegroup(
@@ -299,7 +299,6 @@ index 0000000..c449667
 +        "LICENSE-llama.cpp.txt",
 +        "asteria_engine.dylib",
 +        "asteria_system.dict",
-+        "genmai-310M-q8_0.gguf",
 +        "libggml.dylib",
 +        "libggml-base.dylib",
 +        "libggml-cpu.dylib",
@@ -309,8 +308,6 @@ index 0000000..c449667
 +        "mitsume/LICENSE",
 +        "mitsume/NOTICE-mitsume.txt",
 +        "mitsume/english.dat",
-+        "tinyswallow-1.5b-q5_k_m.gguf",
-+        "zenz-v2.5-small-q8_0.gguf",
 +        "//data/kotori:LICENSE-GPL-3.0.txt",
 +        "//data/kotori:NOTICE-fast-collocations.txt",
 +        "//data/kotori:NOTICE-short-lexicon.txt",
@@ -321,6 +318,17 @@ index 0000000..c449667
 +        "//rewriter:KotoriEnglish.tsv",
 +        "//rewriter:KotoriEnglish-source.json",
 +        "//rewriter:NOTICE-katakana-english.txt",
++    ],
++    visibility = ["//mac:__pkg__"],
++)
++
++# AI のモデル。更新で受け取り直さないよう、アプリとは別の部品(AsteriaModels)にして、アプリの外に置く。
++filegroup(
++    name = "models",
++    srcs = [
++        "genmai-310M-q8_0.gguf",
++        "tinyswallow-1.5b-q5_k_m.gguf",
++        "zenz-v2.5-small-q8_0.gguf",
 +    ],
 +    visibility = ["//mac:__pkg__"],
 +)
@@ -5110,7 +5118,7 @@ index fd74169..387ee6e 100644
  
  // Load the installed Google Japanese Input to the system.
 diff --git a/src/mac/BUILD.bazel b/src/mac/BUILD.bazel
-index 0bb5db9..2a2244c 100644
+index 0bb5db9..3acaaf8 100644
 --- a/src/mac/BUILD.bazel
 +++ b/src/mac/BUILD.bazel
 @@ -30,6 +30,8 @@
@@ -5208,7 +5216,7 @@ index 0bb5db9..2a2244c 100644
 -    srcs = [":zipped_installer_files"],
 +    srcs = [
 +        ":zipped_installer_files",
-+        # Asteria: 変換サーバーが読むもの(エンジン・辞書・AI のモデル・llama.cpp)と、使っているものの使用許諾
++        # Asteria: 変換サーバーが読むもの(エンジン・辞書・llama.cpp)と、使っているものの使用許諾
 +        # (docs/adr/0128)。大きいので、アプリのリソースではなく、署名の前にここで入れる。
 +        "//data/asteria_mac:runtime_files",
 +    ],
@@ -5220,16 +5228,54 @@ index 0bb5db9..2a2244c 100644
            " --output $@" +
            mozc_select(
                default = " --noqt",
-@@ -557,7 +588,7 @@ mozc_py_binary(
+@@ -556,10 +587,44 @@ mozc_py_binary(
+ 
  genrule(
      name = "package",
-     srcs = [":package_files"],
+-    srcs = [":package_files"],
 -    outs = ["Mozc.pkg"],
++    srcs = [
++        ":package_files",
++        "//data/asteria_mac:models",
++    ],
 +    outs = ["Asteria.pkg"],
      cmd = "$(location :build_package) --input $(location :package_files)" +
            " --output $@" +
++          " --model_files $(locations //data/asteria_mac:models)" +
++          ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
++          ' --keychain "' + KEYCHAIN_INSTALLER_SELECT + '"' +
++          mozc_select(
++              default = "",
++              oss = " --oss",
++              prod = "",
++          ),
++    exec_compatible_with = ["@platforms//os:macos"],
++    # Set local for `productsign` with the local KeyChain.
++    local = True,
++    # TODO(b/269007577): version_file, auto_updater_dir and build_type should be supported.
++    tags = ["manual"],
++    target_compatible_with = ["@platforms//os:macos"],
++    tools = [":build_package"],
++    visibility = [
++        "//:__pkg__",
++    ],
++)
++
++# Asteria: 更新用。AI のモデルを入れず、入っているモデルがこの版のものと同じときだけ入れる。
++genrule(
++    name = "update_package",
++    srcs = [
++        ":package_files",
++        "//data/asteria_mac:models",
++    ],
++    outs = ["Asteria-update.pkg"],
++    cmd = "$(location :build_package) --input $(location :package_files)" +
++          " --output $@ --update" +
++          " --model_files $(locations //data/asteria_mac:models)" +
            ' --codesign_identity "' + CODESIGN_IDENTITY_INSTALLER_SELECT + '"' +
-@@ -585,7 +616,7 @@ genrule(
+           ' --keychain "' + KEYCHAIN_INSTALLER_SELECT + '"' +
+           mozc_select(
+@@ -585,7 +650,7 @@ genrule(
          ":keystone_install",
          ":package",
      ],
@@ -5238,7 +5284,7 @@ index 0bb5db9..2a2244c 100644
      cmd = " ".join([
          "$(location //build_tools:build_diskimage_mac)",
          "--output $@",
-@@ -594,7 +625,7 @@ genrule(
+@@ -594,7 +659,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -5247,7 +5293,7 @@ index 0bb5db9..2a2244c 100644
          prod = " --volname GoogleJapaneseInput",
      ),
      exec_compatible_with = ["@platforms//os:macos"],
-@@ -608,7 +639,7 @@ genrule(
+@@ -608,7 +673,7 @@ genrule(
  genrule(
      name = "diskimage_signed",
      srcs = [":diskimage"],
@@ -5256,7 +5302,7 @@ index 0bb5db9..2a2244c 100644
      cmd = " ".join([
          "cp $(location :diskimage) $@ &&",
          "chmod u+w $@ &&",
-@@ -620,7 +651,7 @@ genrule(
+@@ -620,7 +685,7 @@ genrule(
      ]) +
      # mozc_select cannot be in join, as it's treated as a function rather than a string.
      mozc_select(
@@ -5502,7 +5548,7 @@ index 3ff05df..bd69dbb 100644
 -CFBundleName = "Mozc の削除";
 +CFBundleName = "Asteria の削除";
 diff --git a/src/mac/Uninstaller/Uninstaller.mm b/src/mac/Uninstaller/Uninstaller.mm
-index 18ca3e8..04f8b53 100644
+index 18ca3e8..918ec12 100644
 --- a/src/mac/Uninstaller/Uninstaller.mm
 +++ b/src/mac/Uninstaller/Uninstaller.mm
 @@ -30,6 +30,7 @@
@@ -5513,20 +5559,23 @@ index 18ca3e8..04f8b53 100644
  
  #import "DialogsController.h"
  
-@@ -81,9 +82,9 @@ bool DeleteFiles(const AuthorizationRef &auth) {
+@@ -81,10 +82,11 @@ bool DeleteFiles(const AuthorizationRef &auth) {
        "/Applications/GoogleJapaneseInput.localized", nullptr};
  #else   // GOOGLE_JAPANESE_INPUT_BUILD
    const char *kRemovePaths[] = {
 -      "/Library/Input Methods/Mozc.app",
 -      "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist",
 -      "/Library/LaunchAgents/org.mozc.inputmethod.Japanese.Renderer.plist", "/Applications/Mozc",
+-      nullptr};
 +      "/Library/Input Methods/Asteria.app",
 +      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.Converter.plist",
 +      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.Renderer.plist", "/Applications/Asteria",
-       nullptr};
++      // AI のモデル。利用者の設定と学習(~/Library の下)は、ここでは消さない。
++      "/Library/Application Support/Asteria", nullptr};
  #endif  // GOOGLE_JAPANESE_INPUT_BUILD
    for (int i = 0; kRemovePaths[i] != nullptr; ++i) {
-@@ -98,6 +99,24 @@ bool DeleteFiles(const AuthorizationRef &auth) {
+     rmArgs[1] = kRemovePaths[i];
+@@ -98,6 +100,24 @@ bool DeleteFiles(const AuthorizationRef &auth) {
    return true;
  }
  
@@ -5551,7 +5600,7 @@ index 18ca3e8..04f8b53 100644
  bool UnregisterKeystoneTicket(const AuthorizationRef &auth) {
    const char *kKsadminPath = "/Library/Google/GoogleSoftwareUpdate/"
                               "GoogleSoftwareUpdate.bundle/Contents/MacOS/ksadmin";
-@@ -134,6 +153,7 @@ bool RunReboot(const AuthorizationRef &auth) {
+@@ -134,6 +154,7 @@ bool RunReboot(const AuthorizationRef &auth) {
    if (OpenUninstallSurvey() && DeleteFiles(auth) && UnregisterKeystoneTicket(auth)) {
  #else   // GOOGLE_JAPANESE_INPUT_BUILD
    if (DeleteFiles(auth)) {
@@ -6016,10 +6065,72 @@ index 0000000..c8bfe41
 +}  // namespace mac
 +}  // namespace mozc
 diff --git a/src/mac/build_package.py b/src/mac/build_package.py
-index a5785ea..b7a304e 100644
+index a5785ea..54ae181 100644
 --- a/src/mac/build_package.py
 +++ b/src/mac/build_package.py
-@@ -62,8 +62,8 @@ def main():
+@@ -34,6 +34,7 @@ This script creates a .pkg file with pkgbuild and productbuild
+ """
+ 
+ import argparse
++import hashlib
+ import os
+ import plistlib
+ import shutil
+@@ -55,24 +56,73 @@ def ParseArguments():
+       help='Code signing identity. Use "-" to skip codesigning.',
+   )
+   parser.add_argument('--keychain')
++  # Asteria: アプリの外に置く AI のモデル。--update では入れずに、入っているものを確かめる。
++  parser.add_argument('--model_files', nargs='*', default=[])
++  parser.add_argument('--update', action='store_true')
+   return parser.parse_args()
+ 
+ 
++_MODEL_DIR = 'Library/Application Support/Asteria/Models'
++_RESOURCES = '/Library/Input Methods/Asteria.app/Contents/Resources'
++
++
++def BuildModelsPackage(files):
++  """Asteria: AI のモデルだけの部品を作る。大きくて、更新ではほとんど変わらない。"""
++  model_dir = os.path.join('models', _MODEL_DIR)
++  os.makedirs(model_dir)
++  for path in files:
++    dst = os.path.join(model_dir, os.path.basename(path))
++    shutil.copyfile(path, dst)
++    os.chmod(dst, 0o644)
++  # エンジンは、英単語の表をモデルと同じフォルダーから読む。表は小さく、版ごとに変わるので、アプリの中のものを指す。
++  for name in ('KotoriEnglish.tsv', 'mitsume'):
++    os.symlink(f'{_RESOURCES}/{name}', os.path.join(model_dir, name))
++  util.RunOrDie([
++      '/usr/bin/pkgbuild', '--root', 'models',
++      '--identifier', 'dev.stemstudio.pkg.AsteriaModels',
++      '--version', '1',
++      'AsteriaModels.pkg',
++  ])
++
++
++def RequireModels(files):
++  """Asteria: 更新用。この版のモデルが入っていなければ入れないよう、preinstall に一覧を渡す。"""
++  with open('scripts/models.sha256', 'w') as f:
++    for path in files:
++      with open(path, 'rb') as model:
++        digest = hashlib.sha256()
++        while chunk := model.read(1 << 20):
++          digest.update(chunk)
++      f.write(f'{digest.hexdigest()}  {os.path.basename(path)}\n')
++
++
++def RemoveModelsFromDistribution():
++  """Asteria: 更新用。モデルの部品を外す。入れ替えなので、ログアウトも求めない。"""
++  with open('distribution.xml', encoding='utf-8') as f:
++    lines = [line for line in f if 'AsteriaModels' not in line]
++  text = ''.join(lines)
++  assert text.count(' onConclusion="RequireLogout"') == 1
++  with open('distribution.xml', 'w', encoding='utf-8') as f:
++    f.write(text.replace(' onConclusion="RequireLogout"', ''))
++
++
+ def main():
    args = ParseArguments()
  
    if args.oss:
@@ -6030,8 +6141,9 @@ index a5785ea..b7a304e 100644
    else:
      identifier = 'com.google.pkg.GoogleJapaneseInput'
      pkg_name = 'GoogleJapaneseInput.pkg'
-@@ -71,8 +71,9 @@ def main():
+ 
    output_path = os.path.abspath(args.output)
++  model_files = [os.path.abspath(path) for path in args.model_files]
  
    with tempfile.TemporaryDirectory() as tmp_dir:
 -    # Use the unzip command to extract symbolic links properly.
@@ -6042,6 +6154,32 @@ index a5785ea..b7a304e 100644
      os.chdir(os.path.join(tmp_dir, 'installer'))
  
      # Generate a component property list from the root directory, then clear
+@@ -93,6 +143,16 @@ def main():
+     with open(component_plist, 'wb') as f:
+       plistlib.dump(components, f)
+ 
++    if args.update:
++      RequireModels(model_files)
++      RemoveModelsFromDistribution()
++    else:
++      BuildModelsPackage(model_files)
++    with open(
++        'root/Library/Input Methods/Asteria.app/Contents/Info.plist', 'rb'
++    ) as f:
++      version = plistlib.load(f)['CFBundleVersion']
++
+     pkgbuild_commands = [
+         '/usr/bin/pkgbuild',
+         '--root',
+@@ -101,6 +161,8 @@ def main():
+         component_plist,
+         '--identifier',
+         identifier,
++        '--version',
++        version,
+         '--scripts',
+         'scripts/',
+         pkg_name,  # pkg_name is configured in distribution.xml.
 diff --git a/src/mac/installer/BUILD.bazel b/src/mac/installer/BUILD.bazel
 index 338b0e5..022da48 100644
 --- a/src/mac/installer/BUILD.bazel
@@ -6170,10 +6308,10 @@ index 51b9463..bd93c3f 100644
 -"Mozc" = "Mozc";
 +"Asteria" = "Asteria";
 diff --git a/src/mac/installer/distribution.xml b/src/mac/installer/distribution.xml
-index 0fa185a..a2965db 100644
+index 0fa185a..5174166 100644
 --- a/src/mac/installer/distribution.xml
 +++ b/src/mac/installer/distribution.xml
-@@ -31,22 +31,23 @@
+@@ -31,22 +31,28 @@
  -->
  
  <installer-gui-script minSpecVersion="1">
@@ -6185,6 +6323,7 @@ index 0fa185a..a2965db 100644
      </allowed-os-versions>
 -    <pkg-ref id="org.mozc.pkg.JapaneseInput"/>
 +    <pkg-ref id="dev.stemstudio.pkg.Asteria"/>
++    <pkg-ref id="dev.stemstudio.pkg.AsteriaModels"/>
      <domains enable_localSystem="true"/>
      <options rootVolumeOnly="true"/>
 -    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
@@ -6192,6 +6331,7 @@ index 0fa185a..a2965db 100644
      <choices-outline>
          <line choice="default">
 -            <line choice="org.mozc.pkg.JapaneseInput"/>
++            <line choice="dev.stemstudio.pkg.AsteriaModels"/>
 +            <line choice="dev.stemstudio.pkg.Asteria"/>
          </line>
      </choices-outline>
@@ -6202,6 +6342,9 @@ index 0fa185a..a2965db 100644
 +        <pkg-ref id="dev.stemstudio.pkg.Asteria"/>
      </choice>
 -    <pkg-ref id="org.mozc.pkg.JapaneseInput" version="0" onConclusion="none">Mozc.pkg</pkg-ref>
++    <!-- Asteria: 更新用の pkg では、AsteriaModels と書いた行を外す(build_package.py)。1 つを 1 行に書く。 -->
++    <choice id="dev.stemstudio.pkg.AsteriaModels" visible="false"><pkg-ref id="dev.stemstudio.pkg.AsteriaModels"/></choice>
++    <pkg-ref id="dev.stemstudio.pkg.AsteriaModels" version="0">AsteriaModels.pkg</pkg-ref>
 +    <!-- Asteria: 入れた直後は macOS が入力部を起動できない(imklaunchagent の LaunchInputMethod が -50 で失敗する)ので、ログアウトを求める。 -->
 +    <pkg-ref id="dev.stemstudio.pkg.Asteria" version="0" onConclusion="RequireLogout">Asteria.pkg</pkg-ref>
  </installer-gui-script>
@@ -6241,17 +6384,27 @@ index a85a471..c1d91e5 100755
 +done
 +exit 0
 diff --git a/src/mac/installer/preflight_template.sh b/src/mac/installer/preflight_template.sh
-index b8bb5c8..da48115 100755
+index b8bb5c8..668dd4a 100755
 --- a/src/mac/installer/preflight_template.sh
 +++ b/src/mac/installer/preflight_template.sh
-@@ -1,4 +1,4 @@
+@@ -1,4 +1,14 @@
  #!/bin/sh
  
 -rm -Rf "/Applications/Mozc"
++# Asteria: 更新用の pkg(Asteria-update.pkg)には AI のモデルが入っていない。この版のモデルが入っていなければ、何も変えずに止める。
++sums="$(cd "$(dirname "$0")" && pwd)/models.sha256"
++if [ -f "$sums" ] &&
++  ! (cd "/Library/Application Support/Asteria/Models" && /usr/bin/shasum -a 256 -c "$sums" > /dev/null 2>&1); then
++  echo "Asteria: この版の AI のモデルが入っていない。Asteria.pkg で入れ直す。" >&2
++  exit 1
++fi
++# 前の版は、モデルをアプリの中に置いていた。残すと、アプリの署名が合わなくなる。
++rm -f "/Library/Input Methods/Asteria.app/Contents/Resources/"*.gguf
++
 +rm -Rf "/Applications/Asteria"
  /usr/bin/true
 diff --git a/src/mac/mozc_imk_input_controller.h b/src/mac/mozc_imk_input_controller.h
-index b3000a3..428e620 100644
+index b3000a3..e2239df 100644
 --- a/src/mac/mozc_imk_input_controller.h
 +++ b/src/mac/mozc_imk_input_controller.h
 @@ -40,6 +40,7 @@
@@ -6262,7 +6415,7 @@ index b3000a3..428e620 100644
  #include "protocol/commands.pb.h"
  #include "protocol/config.pb.h"
  #include "protocol/renderer_command.pb.h"
-@@ -97,6 +98,24 @@
+@@ -97,6 +98,30 @@
    /** |mozcClient_| manages connection to the mozc server. */
    std::unique_ptr<mozc::client::ClientInterface> mozcClient_;
  
@@ -6274,6 +6427,12 @@ index b3000a3..428e620 100644
 +
 +  /** Asteria: セキュア入力が有効か。ふだんは IsSecureEventInputEnabled。テストで差し替える。 */
 +  Boolean (*asteriaIsSecureInput_)(void);
++
++  /** Asteria: 利用者がほかのアプリへ移るか、どこかをクリックすると変わる値。確定を待つ間に見る。テストで差し替える。 */
++  uint64_t (*asteriaWhereUserIs_)(void);
++
++  /** Asteria: 待っている確定を済ませている途中か。 */
++  BOOL asteriaFinishing_;
 +
 +  /** Asteria: 前の文を読む長さ(UTF-16)。読むのが遅いアプリでは縮める。 */
 +  NSUInteger asteriaPrecedingLength_;
@@ -6287,15 +6446,16 @@ index b3000a3..428e620 100644
    /** |imkClientForTest_| holds the reference to the client object for unit test. */
    id imkClientForTest_;
  
-@@ -113,6 +132,7 @@
+@@ -113,6 +138,8 @@
  @property(readonly) const mozc::commands::RendererCommand &rendererCommand;
  @property(readwrite, assign) NSRange replacementRange;
  @property(readwrite, retain) id imkClientForTest;
 +@property(readwrite, assign) Boolean (*asteriaIsSecureInput)(void);
++@property(readwrite, assign) uint64_t (*asteriaWhereUserIs)(void);
  
  /** Sets the RendererReceiver used by all instances of the controller.
   * the RendererReceiver is a singleton object used as a proxy to receive messages from
-@@ -247,6 +267,8 @@
+@@ -247,6 +274,8 @@
  /** Fills the surrounding context (preceding_text and following_text). Returns false if fails to get
   * the surrounding context from the client.
   *
@@ -6305,7 +6465,7 @@ index b3000a3..428e620 100644
   * @param client The host application as the source of surrounding context.
   * @return YES if context was filled; NO otherwise.
 diff --git a/src/mac/mozc_imk_input_controller.mm b/src/mac/mozc_imk_input_controller.mm
-index af627f8..1ef3e7b 100644
+index af627f8..86329de 100644
 --- a/src/mac/mozc_imk_input_controller.mm
 +++ b/src/mac/mozc_imk_input_controller.mm
 @@ -36,12 +36,16 @@
@@ -6347,7 +6507,7 @@ index af627f8..1ef3e7b 100644
  
  using mozc::kProductNameInEnglish;
  using mozc::MacProcess;
-@@ -85,10 +93,78 @@ RendererReceiver *gRendererReceiver = nil;
+@@ -85,10 +93,98 @@ RendererReceiver *gRendererReceiver = nil;
  //  DoubleClickInterval can be get from NSEvent (MacOSX ver >= 10.6)
  constexpr NSTimeInterval kDoubleTapInterval = 0.5;
  
@@ -6363,6 +6523,26 @@ index af627f8..1ef3e7b 100644
 +// Asteria: サーバーが「少し後で、もう一度尋ねて」と返したか(候補の取り直し・確定待ち)。
 +bool AsteriaAsksToRefresh(const Output &output) {
 +  return output.callback().session_command().type() == SessionCommand::KOTORI_REFRESH_SUGGESTION;
++}
++
++// Asteria: 前面のアプリと、マウスのボタンを押しているか。確定を待つ間はメインスレッドが止まり、アプリからの知らせ
++// (deactivateServer など)も届かないので、画面の側に直接尋ねる。NSWorkspace の frontmostApplication は、止まっている間は
++// 古いままで、クリックの回数(CGEventSourceCounterForEventType)は 0.5 秒遅れる(2027-01-01、macOS 27.2 で測った)。
++uint64_t AsteriaWhereUserIs() {
++  uint32_t front = 0;
++  @autoreleasepool {
++    NSArray<NSDictionary *> *windows = CFBridgingRelease(::CGWindowListCopyWindowInfo(
++        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
++    for (NSDictionary *window in windows) {
++      if ([window[(id)kCGWindowLayer] intValue] == kCGNormalWindowLevel) {
++        front = [window[(id)kCGWindowOwnerPID] unsignedIntValue];
++        break;
++      }
++    }
++  }
++  const bool pressed =
++      ::CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
++  return static_cast<uint64_t>(front) * 2 + (pressed ? 1 : 0);
 +}
 +
 +// Asteria: カーソルの前の文は、Windows 版(win32/tip/tip_surrounding_text.cc)と同じ長さまで読む(Mozc は 20 文字)。
@@ -6430,26 +6610,29 @@ index af627f8..1ef3e7b 100644
  
  constexpr absl::string_view kRomanModeId = "com.apple.inputmethod.Roman";
  constexpr absl::string_view kKatakanaModeId = "com.apple.inputmethod.Japanese.Katakana";
-@@ -186,6 +262,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -186,6 +282,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  @synthesize rendererCommand = rendererCommand_;
  @synthesize replacementRange = replacementRange_;
  @synthesize imkClientForTest = imkClientForTest_;
 +@synthesize asteriaIsSecureInput = asteriaIsSecureInput_;
++@synthesize asteriaWhereUserIs = asteriaWhereUserIs_;
  - (mozc::client::ClientInterface *)mozcClient {
    return mozcClient_.get();
  }
-@@ -227,6 +304,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -227,6 +325,12 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    mozcClient_ = mozc::client::ClientFactory::NewClient();
    lastKeyDownTime_ = 0;
    lastKeyCode_ = 0;
 +  asteriaRefreshScheduled_ = NO;
 +  asteriaIsSecureInput_ = &IsSecureEventInputEnabled;
++  asteriaWhereUserIs_ = &AsteriaWhereUserIs;
++  asteriaFinishing_ = NO;
 +  asteriaPrecedingLength_ = kAsteriaLongRead;
 +  asteriaReadsToSkip_ = 0;
  
    // We don't check the return value of NSBundle because it fails during tests.
    [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
-@@ -289,6 +370,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -289,6 +393,10 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      mozcRenderer_->ExecCommand(rendererCommand_);
    }
    [self handleConfig];
@@ -6460,16 +6643,17 @@ index af627f8..1ef3e7b 100644
  
    // Sets this controller as the active controller to receive messages from the renderer process.
    [gRendererReceiver setCurrentController:self];
-@@ -305,6 +390,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -305,6 +413,9 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (void)deactivateServer:(id)sender {
++  [self asteriaFinishCommitBeforeLeaving:sender];
 +  // Asteria: 離れた入力欄に、後から届いた答えを書かない。
 +  [self asteriaCancelRefresh];
    if (imkClientForTest_) {
      return;
    }
-@@ -396,7 +483,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -396,7 +507,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    KeyEvent keyEvent;
    Output output;
    keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -6478,7 +6662,7 @@ index af627f8..1ef3e7b 100644
    if (output.has_result()) {
      [self commitText:output.result().value().c_str() client:sender];
    }
-@@ -417,7 +504,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -417,7 +528,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
@@ -6487,7 +6671,7 @@ index af627f8..1ef3e7b 100644
      if (output.has_result()) {
        [self commitText:output.result().value().c_str() client:sender];
      }
-@@ -435,7 +522,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -435,7 +546,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      KeyEvent keyEvent;
      Output output;
      keyEvent.set_special_key(mozc::commands::KeyEvent::ON);
@@ -6496,7 +6680,7 @@ index af627f8..1ef3e7b 100644
    }
  
    // Switch composition mode.
-@@ -444,7 +531,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -444,7 +555,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    command.set_type(mozc::commands::SessionCommand::SWITCH_COMPOSITION_MODE);
    command.set_composition_mode(new_mode);
    Output output;
@@ -6505,7 +6689,7 @@ index af627f8..1ef3e7b 100644
    mode_ = new_mode;
  }
  
-@@ -512,7 +599,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -512,7 +623,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      sending_command.set_text([text UTF8String]);
    }
  
@@ -6514,7 +6698,7 @@ index af627f8..1ef3e7b 100644
      replacementRange_ = selectedRange;
      [self processOutput:&output client:sender];
    }
-@@ -536,7 +623,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -536,7 +647,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    SessionCommand command;
    Output output;
    command.set_type(SessionCommand::UNDO);
@@ -6523,7 +6707,7 @@ index af627f8..1ef3e7b 100644
      [self processOutput:&output client:sender];
    }
  }
-@@ -550,6 +637,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -550,6 +661,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    }
  
    DLOG(INFO) << output->Utf8DebugString();
@@ -6531,7 +6715,7 @@ index af627f8..1ef3e7b 100644
    if (output->has_url()) {
      NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
      [self openLink:[NSURL URLWithString:url]];
-@@ -618,6 +706,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -618,6 +730,13 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      }
    }
  
@@ -6545,7 +6729,7 @@ index af627f8..1ef3e7b 100644
    // Handle callbacks.
    if (output->has_callback() && output->callback().has_session_command()) {
      const SessionCommand &callback_command = output->callback().session_command();
-@@ -627,13 +722,137 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -627,13 +746,171 @@ bool CanSurroundingText(absl::string_view bundle_id) {
        [self invokeUndo:sender];
      } else {
        Output output_for_callback;
@@ -6620,10 +6804,23 @@ index af627f8..1ef3e7b 100644
 +}
 +
 +// 待っている確定を、その場で済ませる。待つ間に押されたキーは、アプリの列に順番のまま残る。
-+- (void)asteriaFinishCommit:(id)sender {
++//
++// 入力部は全部のアプリで 1 つなので、待つ間は、ほかのアプリのキーも止まる(Windows 版で止まるのは、そのアプリだけ)。
++// 利用者がほかのアプリや欄へ移ったら、待つのをやめて、AI なしの変換で確定する。
++- (void)asteriaFinishCommit:(id)sender within:(absl::Duration)limit {
++  asteriaFinishing_ = YES;
++  @try {
++    [self asteriaWaitAndCommit:sender within:limit];
++  } @finally {
++    asteriaFinishing_ = NO;
++  }
++}
++
++- (void)asteriaWaitAndCommit:(id)sender within:(absl::Duration)limit {
 +  SessionCommand command;
 +  command.set_type(SessionCommand::KOTORI_REFRESH_SUGGESTION);
-+  const absl::Time deadline = absl::Now() + kAsteriaFinishCommit;
++  const absl::Time deadline = absl::Now() + limit;
++  const uint64_t place = asteriaWhereUserIs_();
 +  bool withoutAi = false;
 +  while (true) {
 +    Output output;
@@ -6641,7 +6838,7 @@ index af627f8..1ef3e7b 100644
 +    if (!waiting) {
 +      return;
 +    }
-+    if (absl::Now() >= deadline) {
++    if (withoutAi || absl::Now() >= deadline || asteriaWhereUserIs_() != place) {
 +      // 待っている確定が 2 つ以上続いていれば、1 つずつ済む。
 +      if (withoutAi && !output.has_result()) {
 +        return;
@@ -6659,24 +6856,45 @@ index af627f8..1ef3e7b 100644
 +// ここで済ませないと、そのキーが消えるか、確定した文字より先にアプリへ届く。
 +- (void)asteriaFinishCommitBeforeKey:(const KeyEvent &)key
 +                             context:(const mozc::commands::Context &)context
-+                              client:(id)sender {
++                              client:(id)sender
++                              within:(absl::Duration)limit {
 +  if (!asteriaRefreshScheduled_) {
 +    return;
 +  }
 +  Output output;
 +  if (mozcClient_->TestSendKeyWithContext(key, context, &output) && AsteriaAsksToRefresh(output)) {
-+    [self asteriaFinishCommit:sender];
++    [self asteriaFinishCommit:sender within:limit];
 +  }
++}
++
++// 入力欄を離れるときに、もう Enter を押した文があれば、AI を待たずに、離れる欄に確定する。まだ Enter を押していない文は
++// そのまま残し、戻ったときに続きを打てるようにする。
++- (void)asteriaFinishCommitBeforeLeaving:(id)sender {
++  // 確定した文字をアプリに渡している間に、離れた知らせが割り込むことがある。続きは、渡している側が済ませる。
++  if (asteriaFinishing_) {
++    return;
++  }
++  // Enter を押した文が待っていれば、次の Enter は「確定の後で効くキー」になる。
++  KeyEvent enter;
++  enter.set_special_key(KeyEvent::ENTER);
++  enter.set_mode(mode_);
++  [self asteriaFinishCommitBeforeKey:enter
++                             context:[self asteriaContext]
++                              client:sender
++                              within:absl::ZeroDuration()];
 +}
 +
 +// 日本語入力を切る。待っている確定と、その後ろに並んだ文字があれば、それを先に済ませる。
 +- (void)asteriaTurnOff:(const KeyEvent &)key output:(Output *)output client:(id)sender {
 +  const mozc::commands::Context context = [self asteriaContext];
-+  [self asteriaFinishCommitBeforeKey:key context:context client:sender];
++  [self asteriaFinishCommitBeforeKey:key
++                             context:context
++                              client:sender
++                              within:kAsteriaFinishCommit];
 +  mozcClient_->SendKeyWithContext(key, context, output);
 +  if (AsteriaAsksToRefresh(*output)) {
 +    output->Clear();
-+    [self asteriaFinishCommit:sender];
++    [self asteriaFinishCommit:sender within:kAsteriaFinishCommit];
 +  }
 +  [self asteriaCancelRefresh];
 +}
@@ -6684,15 +6902,16 @@ index af627f8..1ef3e7b 100644
  #pragma mark Mozc Server methods
  
  #pragma mark IMKServerInput Protocol
-@@ -688,6 +907,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -688,6 +965,8 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (void)commitComposition:(id)sender {
++  [self asteriaFinishCommitBeforeLeaving:sender];
 +  [self asteriaCancelRefresh];
    if ([composedString_ length] == 0) {
      DLOG(INFO) << "Nothing is committed.";
      return;
-@@ -697,7 +917,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -697,7 +976,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    SessionCommand command;
    Output output;
    command.set_type(SessionCommand::SUBMIT);
@@ -6701,7 +6920,7 @@ index af627f8..1ef3e7b 100644
    [self clearCandidates];
    [self updateComposedString:nullptr];
  }
-@@ -747,44 +967,71 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -747,44 +1026,71 @@ bool CanSurroundingText(absl::string_view bundle_id) {
    //    cursor position correctly.  The candidate window moves
    //    frequently with those application, which irritates users.
    //  - Kotoeri does this too.
@@ -6796,7 +7015,7 @@ index af627f8..1ef3e7b 100644
  }
  
  - (void)updateCandidates:(const Output *)output {
-@@ -814,28 +1061,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -814,28 +1120,62 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  }
  
  - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
@@ -6868,7 +7087,7 @@ index af627f8..1ef3e7b 100644
  - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
    if (event == nullptr || [event isEqual:[NSNull null]]) {
      return NO;
-@@ -925,14 +1206,17 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -925,14 +1265,20 @@ bool CanSurroundingText(absl::string_view bundle_id) {
      [originalString_ appendFormat:@"%c", keyEvent.key_code()];
    }
  
@@ -6879,16 +7098,20 @@ index af627f8..1ef3e7b 100644
      context.add_experimental_features("google_search_box");
    }
    keyEvent.set_mode(mode_);
-+  [self asteriaFinishCommitBeforeKey:keyEvent context:context client:sender];
- 
+-
 -  if ([composedString_ length] == 0 && CanSelectedRange(clientBundle_) &&
++  [self asteriaFinishCommitBeforeKey:keyEvent
++                             context:context
++                              client:sender
++                              within:kAsteriaFinishCommit];
++
 +  // Asteria: セキュア入力中は、アプリの文字を読まない。
 +  if (context.input_field_type() != mozc::commands::Context::ASTERIA_NO_LEARNING &&
 +      [composedString_ length] == 0 && CanSelectedRange(clientBundle_) &&
        CanSurroundingText(clientBundle_)) {
      [self fillSurroundingContext:&context client:sender];
    }
-@@ -947,7 +1231,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
+@@ -947,7 +1293,7 @@ bool CanSurroundingText(absl::string_view bundle_id) {
  #pragma mark ControllerCallback
  - (void)sendCommand:(const SessionCommand &)command {
    Output output;
@@ -6898,7 +7121,7 @@ index af627f8..1ef3e7b 100644
    }
  
 diff --git a/src/mac/mozc_imk_input_controller_test.mm b/src/mac/mozc_imk_input_controller_test.mm
-index d4f4780..63c7bdb 100644
+index d4f4780..e306fe8 100644
 --- a/src/mac/mozc_imk_input_controller_test.mm
 +++ b/src/mac/mozc_imk_input_controller_test.mm
 @@ -39,12 +39,14 @@
@@ -6916,7 +7139,7 @@ index d4f4780..63c7bdb 100644
  #include "client/client_mock.h"
  #include "protocol/candidate_window.pb.h"
  #include "renderer/renderer_interface.h"
-@@ -92,7 +94,16 @@
+@@ -92,7 +94,19 @@
    NSString *overriddenLayout_;
    NSAttributedString *attributedString_;
    absl::flat_hash_map<std::string, int> counters_;
@@ -6924,7 +7147,10 @@ index d4f4780..63c7bdb 100644
 +  NSTimeInterval readDelay_;
 +  NSDictionary * (^linesAt_)(int index, NSRect *lineRect);
 +  std::vector<int> askedIndexes_;
++  void (^onInsert_)(NSString *text);
  }
++/** Asteria: 確定した文字を受け取ったときにすること。 */
++@property(readwrite, copy) void (^onInsert)(NSString *text);
 +/** Asteria: 文字の位置ごとに違う行を答えるアプリ。なければ expectedCursor と expectedAttributes を返す。 */
 +@property(readwrite, copy) NSDictionary * (^linesAt)(int index, NSRect *lineRect);
 +@property(readonly) const std::vector<int> &askedIndexes;
@@ -6933,20 +7159,21 @@ index d4f4780..63c7bdb 100644
  @property(readwrite, weak) NSString *bundleIdentifier;
  @property(readwrite, assign) NSRect expectedCursor;
  @property(readwrite) NSDictionary *expectedAttributes;
-@@ -110,6 +121,12 @@
+@@ -110,6 +124,13 @@
  @synthesize selectedMode = selectedMode_;
  @synthesize insertedText = insertedText_;
  @synthesize overriddenLayout = overriddenLayout_;
 +@synthesize lastReadRange = lastReadRange_;
 +@synthesize readDelay = readDelay_;
 +@synthesize linesAt = linesAt_;
++@synthesize onInsert = onInsert_;
 +- (const std::vector<int> &)askedIndexes {
 +  return askedIndexes_;
 +}
  
  - (MockClient *)init {
    self = [super init];
-@@ -131,6 +148,10 @@
+@@ -131,6 +152,10 @@
  
  - (NSDictionary *)attributesForCharacterIndex:(int)index lineHeightRectangle:(NSRect *)rect {
    counters_["attributesForCharacterIndex:lineHeightRectangle:"]++;
@@ -6957,7 +7184,7 @@ index d4f4780..63c7bdb 100644
    *rect = expectedCursor;
    return expectedAttributes;
  }
-@@ -155,10 +176,14 @@
+@@ -155,10 +180,14 @@
  }
  
  - (NSInteger)length {
@@ -6972,7 +7199,7 @@ index d4f4780..63c7bdb 100644
    return [attributedString_ attributedSubstringFromRange:range];
  }
  
-@@ -166,7 +191,7 @@
+@@ -166,12 +195,15 @@
  - (void)setMarkedText:(id)string
         selectionRange:(NSRange)selectionRange
       replacementRange:(NSRange)replacementRange {
@@ -6981,33 +7208,46 @@ index d4f4780..63c7bdb 100644
  }
  
  - (void)insertText:(NSString *)result replacementRange:(NSRange)range {
-@@ -198,6 +223,9 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
+   counters_["insertText:replacementRange:"]++;
+   insertedText_ = result;
++  if (onInsert_) {
++    onInsert_(result);
++  }
+ }
+ 
+ - (void)overrideKeyboardWithKeyboardNamed:(NSString *)newLayout {
+@@ -198,6 +230,12 @@ MATCHER_P(Text, text, "") { return arg.text() == text; }
  
  constexpr NSTimeInterval kDoubleTapInterval = 0.5;
  int gOpenURLCount = 0;
 +// Asteria: テストでのセキュア入力の有無。この Mac の今の状態では変わらない。
 +Boolean gSecureInput = false;
 +Boolean AsteriaSecureInputForTest() { return gSecureInput; }
++// Asteria: 利用者がほかのアプリへ移る時刻。この Mac で今していることでは変わらない。
++absl::Time gAsteriaLeavesAt = absl::InfiniteFuture();
++uint64_t AsteriaWhereUserIsForTest() { return absl::Now() < gAsteriaLeavesAt ? 1 : 2; }
  BOOL openURL_test(id self, SEL selector, NSURL *url) {
    gOpenURLCount++;
    return true;
-@@ -245,6 +273,7 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -245,6 +283,8 @@ class MozcImkInputControllerTest : public testing::Test {
      Method method = class_getInstanceMethod([NSWorkspace class], @selector(openURL:));
      method_setImplementation(method, reinterpret_cast<IMP>(openURL_test));
      gOpenURLCount = 0;
 +    gSecureInput = false;
++    gAsteriaLeavesAt = absl::InfiniteFuture();
  
      SetUpController();
    }
-@@ -264,6 +293,7 @@ class MozcImkInputControllerTest : public testing::Test {
+@@ -264,6 +304,8 @@ class MozcImkInputControllerTest : public testing::Test {
      controller_ = [[MozcImkInputController alloc] initWithServer:nil
                                                          delegate:nil
                                                            client:mock_client_];
 +    controller_.asteriaIsSecureInput = &AsteriaSecureInputForTest;
++    controller_.asteriaWhereUserIs = &AsteriaWhereUserIsForTest;
      mock_server_.expectedController = controller_;
      auto mock_mozc_client = std::make_unique<mozc::client::ClientMock>();
      mock_mozc_client_ = mock_mozc_client.get();
-@@ -488,6 +518,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
+@@ -488,6 +530,119 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
    EXPECT_FALSE(rendererCommand.visible());
  }
  
@@ -7127,7 +7367,7 @@ index d4f4780..63c7bdb 100644
  TEST_F(MozcImkInputControllerTest, OpenLink) {
    EXPECT_EQ(gOpenURLCount, 0);
    [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
-@@ -798,7 +941,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -798,7 +953,7 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
  
    mock_client_.expectedRange = NSMakeRange(22, 1);
    [controller_ fillSurroundingContext:&context client:(id)mock_client_];
@@ -7136,7 +7376,7 @@ index d4f4780..63c7bdb 100644
    EXPECT_EQ([mock_client_ getCounter:"selectedRange"], 3);
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  
-@@ -816,5 +959,347 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
+@@ -816,5 +971,550 @@ TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {
    EXPECT_EQ([mock_client_ getCounter:"markedRange"], 0);
  }
  
@@ -7276,6 +7516,209 @@ index d4f4780..63c7bdb 100644
 +  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _))
 +      .WillOnce(DoAll(SetArgPointee<2>(AsteriaComposing("か", 0)), Return(true)));
 +  EXPECT_EQ(SendKeyEvent(kVK_Return, controller_, mock_client_), YES);
++}
++
++// Asteria: ここから、確定を待つ間にほかのアプリや欄へ移ったときの動き(docs/adr/0128)。
++namespace {
++
++// AI の答えが遅いサーバー。文は「きょう」「あす」の順に待っていて、答えが出るか、AI なしでと頼まれると、1 つずつ確定する。
++struct AsteriaSlowServer {
++  AsteriaSlowServer(client::ClientMock *client, MockClient *app) {
++    EXPECT_CALL(*client, TestSendKeyWithContext(_, _, _))
++        .WillRepeatedly([this](const commands::KeyEvent &, const commands::Context &,
++                               commands::Output *output) {
++          // 「先に確定を済ませて」と答えるのは、Enter を押した文が待っているときだけ。
++          *output = AsteriaComposing(Reading(), enter_pressed ? 5 : 0);
++          if (Reading().empty()) *output = Unused();
++          return answers;
++        });
++    EXPECT_CALL(*client, SendKeyWithContext(_, _, _))
++        .WillRepeatedly([this](const commands::KeyEvent &, const commands::Context &,
++                               commands::Output *output) {
++          events.push_back("キー");
++          *output = Unused();
++          return answers;
++        });
++    EXPECT_CALL(*client, SendCommandWithContext(_, _, _))
++        .WillRepeatedly([this](const commands::SessionCommand &command, const commands::Context &,
++                               commands::Output *output) {
++          const bool without_ai =
++              command.type() == commands::SessionCommand::ASTERIA_COMMIT_WITHOUT_AI;
++          if (without_ai) events.push_back("AI なしで");
++          if (!answers) return false;
++          if (command.type() == commands::SessionCommand::SUBMIT) {
++            events.push_back("終わり");
++            waiting.clear();
++            *output = Unused();
++          } else if (waiting.empty()) {
++            *output = Unused();
++          } else if (enter_pressed && (without_ai || absl::Now() >= ready_at)) {
++            const std::string text = waiting.front().second + (without_ai ? "" : "(AI)");
++            waiting.erase(waiting.begin());
++            *output = waiting.empty() ? commands::Output() : AsteriaComposing(Reading(), 5);
++            output->MergeFrom(AsteriaCommitted(text));
++          } else {
++            *output = AsteriaComposing(Reading(), 5);
++          }
++          return true;
++        });
++    app.onInsert = ^(NSString *text) {
++      events.push_back([text UTF8String]);
++    };
++  }
++
++  std::string Reading() const { return waiting.empty() ? "" : waiting.front().first; }
++  static commands::Output Unused() {
++    commands::Output output;
++    output.set_consumed(false);
++    return output;
++  }
++
++  std::vector<std::pair<std::string, std::string>> waiting = {{"きょう", "今日"}};
++  bool enter_pressed = true;
++  bool answers = true;
++  absl::Time ready_at = absl::InfiniteFuture();
++  // サーバーへの頼みと、アプリに入った文字を、起きた順に並べたもの。
++  std::vector<std::string> events;
++};
++
++using AsteriaEvents = std::vector<std::string>;
++
++// 止まっていた時間。試験が混んでいても、3 秒待ったのとは区別できる。
++template <typename Function>
++absl::Duration AsteriaTimeOf(Function function) {
++  const absl::Time began = absl::Now();
++  function();
++  return absl::Now() - began;
++}
++constexpr absl::Duration kAsteriaShort = absl::Milliseconds(1500);
++
++}  // namespace
++
++// Enter を押した後に別のアプリへ移ったら、AI を待たずに、元の欄にその場で確定する。
++TEST_F(MozcImkInputControllerTest, AsteriaLeavingCommitsWithoutWaiting) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  EXPECT_LT(AsteriaTimeOf([&] { [controller_ deactivateServer:mock_client_]; }), kAsteriaShort);
++  EXPECT_EQ(server.events, (AsteriaEvents{"AI なしで", "今日"}));
++  EXPECT_EQ([[controller_ composedString:nil] length], 0);
++  // アプリからの確定の知らせが続いても、後から届いた答えでも、二重にならない。
++  [controller_ commitComposition:mock_client_];
++  server.ready_at = absl::InfinitePast();
++  AsteriaRunFor(0.1);
++  EXPECT_EQ(server.events, (AsteriaEvents{"AI なしで", "今日"}));
++}
++
++// 答えがもう出ていれば、離れるときもそれを使う。
++TEST_F(MozcImkInputControllerTest, AsteriaLeavingUsesTheAnswerIfReady) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  server.ready_at = absl::InfinitePast();
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  [controller_ deactivateServer:mock_client_];
++  EXPECT_EQ(server.events, (AsteriaEvents{"今日(AI)"}));
++}
++
++// Enter をまだ押していなければ、離れても確定しない。打ちかけの文字は、戻ったときに続きを打てる。
++TEST_F(MozcImkInputControllerTest, AsteriaLeavingKeepsWhatIsNotCommitted) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  server.enter_pressed = false;
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  [controller_ deactivateServer:mock_client_];
++  AsteriaRunFor(0.1);
++  EXPECT_EQ(server.events, AsteriaEvents{});
++  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"きょう"]);
++
++  // アプリに終わらせるよう言われたら、見えているとおりに確定する(docs/adr/0067)。
++  [controller_ processOutput:&waiting client:mock_client_];
++  [controller_ commitComposition:mock_client_];
++  EXPECT_EQ(server.events, (AsteriaEvents{"きょう", "終わり"}));
++}
++
++// 同じアプリの別の欄へ移ったとき(commitComposition)も、Enter を押した文は、読みではなく変換した文字で確定する。
++TEST_F(MozcImkInputControllerTest, AsteriaCommitRequestKeepsTheConversion) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  EXPECT_LT(AsteriaTimeOf([&] { [controller_ commitComposition:mock_client_]; }), kAsteriaShort);
++  EXPECT_EQ(server.events, (AsteriaEvents{"AI なしで", "今日"}));
++  EXPECT_EQ([[controller_ composedString:nil] length], 0);
++}
++
++// サーバーが答えなければ、離れるときは何も変えない。終わらせるよう言われたら、見えている読みを残す。文字は消えない。
++TEST_F(MozcImkInputControllerTest, AsteriaLeavingWithoutServerKeepsTheText) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  server.answers = false;
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  [controller_ deactivateServer:mock_client_];
++  EXPECT_EQ(server.events, AsteriaEvents{});
++  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"きょう"]);
++  [controller_ processOutput:&waiting client:mock_client_];
++  [controller_ commitComposition:mock_client_];
++  EXPECT_EQ(server.events, (AsteriaEvents{"きょう"}));
++}
++
++// 確定を待って止まっている間に利用者が別のアプリへ移ったら、待つのをやめる(移った先のキーを、3 秒止めない)。
++TEST_F(MozcImkInputControllerTest, AsteriaStopsWaitingWhenTheUserLeaves) {
++  for (const int key : {int{kVK_Return}, int{kVK_JIS_Eisu}}) {
++    SCOPED_TRACE(key);
++    controller_.mode = commands::HIRAGANA;
++    AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++    const commands::Output waiting = AsteriaComposing("きょう", 20);
++    [controller_ processOutput:&waiting client:mock_client_];
++    gAsteriaLeavesAt = absl::Now() + absl::Milliseconds(200);
++    EXPECT_LT(AsteriaTimeOf([&] {
++      if (key == kVK_Return) {
++        SendKeyEvent(key, controller_, mock_client_);
++      } else {
++        [controller_ switchMode:commands::DIRECT client:mock_client_];
++      }
++    }),
++              kAsteriaShort);
++    // 文字が先、キーが後。
++    EXPECT_EQ(server.events, (AsteriaEvents{"AI なしで", "今日", "キー"}));
++    Mock::VerifyAndClearExpectations(mock_mozc_client_);
++  }
++}
++
++// 移っていなければ、今までどおり AI の答えを待つ。
++TEST_F(MozcImkInputControllerTest, AsteriaKeepsWaitingWhileTheUserStays) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  server.ready_at = absl::Now() + absl::Milliseconds(700);
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  SendKeyEvent(kVK_Return, controller_, mock_client_);
++  EXPECT_EQ(server.events, (AsteriaEvents{"今日(AI)", "キー"}));
++}
++
++// 確定した文字をアプリに渡している間に、離れた知らせが割り込むことがある(IMK は返事を待つ間も知らせを届ける)。
++// 待っている文が 2 つあっても、順番どおりに 1 回ずつ入り、確定した後の読みがアプリに残らない。
++TEST_F(MozcImkInputControllerTest, AsteriaLeavingWhileCommittingDoesNotCommitTwice) {
++  controller_.mode = commands::HIRAGANA;
++  AsteriaSlowServer server(mock_mozc_client_, mock_client_);
++  server.waiting.push_back({"あす", "明日"});
++  __block AsteriaSlowServer *events = &server;
++  mock_client_.onInsert = ^(NSString *text) {
++    events->events.push_back([text UTF8String]);
++    gAsteriaLeavesAt = absl::InfinitePast();
++    [controller_ deactivateServer:mock_client_];
++  };
++  const commands::Output waiting = AsteriaComposing("きょう", 20);
++  [controller_ processOutput:&waiting client:mock_client_];
++  gAsteriaLeavesAt = absl::Now() + absl::Milliseconds(50);
++  SendKeyEvent(kVK_Return, controller_, mock_client_);
++  EXPECT_EQ(server.events,
++            (AsteriaEvents{"AI なしで", "今日", "AI なしで", "明日", "キー"}));
++  EXPECT_EQ([[controller_ composedString:nil] length], 0);
 +}
 +
 +// Asteria: ここから、セキュア入力(REQ-10-8)。
@@ -10607,10 +11050,21 @@ index 5991803..d205b4a 100644
 -#endif  // _WIN32
 +#endif  // _WIN32 || __APPLE__
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
-index f702dd6..62c739e 100644
+index f702dd6..07f0231 100644
 --- a/src/rewriter/lm_rewriter.cc
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -2214,7 +2214,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
+@@ -2159,6 +2159,10 @@ LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
+   // llama.cpp の DLL とモデルのフォルダ(評価用に差し替えられる)。
+   runtime_dir_ = model_dir_;
+   if (const char* v = Env("KOTORI_RUNTIME_DIR")) runtime_dir_ = v;
++#ifdef __APPLE__
++  // Asteria: 大きくて更新では変わらないので、アプリの外に置く(docs/adr/0128)。英単語の表は、ここからアプリの中へのリンク。
++  model_dir_ = "/Library/Application Support/Asteria/Models";
++#endif  // __APPLE__
+   if (const char* v = Env("KOTORI_MODEL_DIR")) model_dir_ = v;
+   if (const char* v = Env("KOTORI_LM_BUDGET")) budget_ms_ = std::atoi(v);
+   if (const char* v = Env("KOTORI_LM_PRECONVERT")) preconvert_ = *v != '0';
+@@ -2214,7 +2218,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
      line("state", "sleep");
    } else if (!runtime) {
      line("state", "error");
@@ -10619,7 +11073,7 @@ index f702dd6..62c739e 100644
    } else if (const bool engine = EngineServes(); scorer_ == nullptr && !engine) {
      line("state", "error");
      line("message", UnreadableFiles());
-@@ -2396,7 +2396,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
+@@ -2396,7 +2400,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
    const std::string server = SystemUtil::GetServerDirectory();
    const std::string runtime = runtime_dir_.empty() ? model_dir_ : runtime_dir_;
    const std::string mitsume = FileUtil::JoinPath(model_dir_, "mitsume");

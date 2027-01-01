@@ -21,6 +21,12 @@ Mozc には Mac の入力部(InputMethodKit)、候補の窓、pkg を作る手�
   Mac には前の版がないので要らない。
 - **mitsume(GPU のない PC の変換)は入れない。** Apple シリコンの Mac には必ず GPU がある。ただし、英単語の出やすさの表(`english.dat`)だけは同梱する。
   日本語に混ぜて打った英単語を見分けるために、GPU のある PC でもエンジンが使う([ADR 0102](0102-english-words-as-readings.md))。
+- **確定を待つ間に利用者が移ったら、AI を待たずに確定する。** Mac の入力部は全部のアプリで 1 つなので、待つ間は、移った先のアプリのキーも最長 3 秒止まる(Windows 版で止まるのは、そのアプリだけ)。
+  前面のアプリかマウスのボタンが変わったら待つのをやめ、AI なしの変換で確定する。入力欄を離れるとき(`deactivateServer`・`commitComposition`)は、もう Enter を押した文だけを、離れる欄に確定する。
+  ADR 0067 の「即時確定の要求では、表示中の読みを返す」とは、Enter を押した後だけ違う。Space と Enter を押した人は変換を選んでいるので、ひらがなで入ると直す手間が増える。Enter を押す前は 0067 のまま。
+- **AI のモデルは、アプリとは別の部品にして、アプリの外(`/Library/Application Support/Asteria/Models`)に置く。** pkg の 9 割以上はモデルで、更新ではほとんど変わらない。
+  アプリだけの更新用の pkg(`Asteria-update.pkg`)は、入っているモデルがその版のものと同じとき(SHA-256)だけ入る。違えば、何も変えずに止める。
+  アプリの中に置くと、モデルもアプリの署名の対象になり、分けられない。
 - **見た目は、Windows 版に合わせず、macOS の標準に合わせる。** 基準は Apple の Human Interface Guidelines。色は意味の名前の色だけを使い、明暗・アクセントカラー・
   「透明度を下げる」「コントラストを上げる」に従う。候補の窓は、macOS 26 以降は Liquid Glass(NSGlassEffectView)、
   前の版はメニューと同じ半透明の素材(NSVisualEffectView)にし、選択はアクセントカラーにする。ロゴと枠は置かない。入力メニューの印は、並んで出る macOS のものと同じ大きさ(22 x 16)にする。

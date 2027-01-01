@@ -169,6 +169,7 @@ Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を
 2. `mozc/tools/mac/setup_mozc_tree.sh` で、作業ツリー(既定は `~/mz`)・Qt・辞書・AI のモデル・dylib をそろえる。途中で止まったら、そのまま実行し直す。
    作業ツリーがあるとパッチは当て直さないので、`main` の 0001〜0003 が変わったら、別の場所に作り直す(`setup_mozc_tree.sh ~/mz-new`)。
 3. `cd ~/mz/src && bazelisk build --config release_build --define=asteria_name_lexicon=true package` で `bazel-bin/mac/Asteria.pkg` ができる。署名は付かない。
+   AI のモデルを除いた更新用は、`//mac:update_package` で `bazel-bin/mac/Asteria-update.pkg` ができる。
    **ヘッダー(`.h`)か `version.bzl` を変えたら、先に `bazelisk clean` する。** Bazel 9.0.2 と Xcode 27.3 では、読んだヘッダーの記録が
    空になり、ヘッダーだけの変更では作り直されない(版を変えても、中のプログラムが古い版のままだった。2027-01-01)。`--disk_cache` を付ければ、
    消した後でも 2〜3 分で作れる。
