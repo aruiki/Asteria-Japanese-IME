@@ -272,6 +272,11 @@ fn edits(dict: &Dictionary, reading: &str, text: &str) -> Vec<(Range<usize>, Str
             at += 1;
             continue;
         }
+        // 「8万5千円」の「千」は、算用数字で始まった数の続き。別の数として直すと値が変わる(8万51000円)ので、そのままにする。
+        if at > 0 && matches!(chars[at - 1], '0'..='9' | '０'..='９') {
+            at += number_len(&chars[at..]);
+            continue;
+        }
         let start = at;
         let mut chain: Vec<Counted> = Vec::new();
         while let Some(next) = counted(dict, &reading, &chars, &words, at) {
@@ -392,6 +397,7 @@ mod tests {
             ("コウコウサンネンセイ", "高校三年生", 1, 3000),
             ("コウコウ", "高校", 1, 3000),
             ("セン", "千", 1, 3000),
+            ("ビャク", "百", 1, 3000),
             ("マン", "万", 1, 3000),
             ("バン", "番", n, 3000),
             ("バンガイ", "番街", 1, 3000),
@@ -418,6 +424,27 @@ mod tests {
             ("サンシャ", "三者", 1, 3000),
             ("ウエ", "上", 1, 3000),
         ])
+    }
+
+    /// 算用数字と漢数字の混ざった数(8万5千円)は、続きだけを直すと値が変わる(8万51000円)。
+    #[test]
+    fn the_rest_of_a_number_in_digits_stays() {
+        for (reading, text) in [
+            ("ハチマンゴセンエン", "8万5千円"),
+            ("ハチマンゴセンエン", "８万５千円"),
+            ("ハチマンゴセンエン", "八万5千円"),
+            ("ハチマンゴセンエン", "8万五千円"),
+            ("ゴセンエン", "5千円"),
+            ("ニセンマンエン", "2千万円"),
+            ("サンビャクエン", "3百円"),
+        ] {
+            assert_eq!(one(reading, text, ""), text);
+        }
+        // 同じ文のほかの数は、今までどおり直す。
+        assert_eq!(
+            one("ゴセンエントニマンエン", "5千円と二万円", ""),
+            "5千円と2万円"
+        );
     }
 
     fn one(reading: &str, text: &str, left: &str) -> String {
