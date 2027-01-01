@@ -17,6 +17,7 @@
   前は確定の返事が 8 秒遅れ、今は遅れない。PR 484 の後に取り込む別の変更。
 - **小文字で打った英単語が全部大文字になるのを直した**([488 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/488)、[記録](verification/english-word-case-20270101.md))。「このMENUは」→「このmenuは」。
   ふつうの英単語 243 文で、GPU ありは 102 → 212、GPU なしは 106 → 217。悪くなった文はない。
+- **AI のファイルを読み込めないとき、ホームにファイルの名前と直し方を出すようにした**([489 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/489)、[記録](verification/home-ai-status-20270101.md))。読み終えるまでは「準備しています」と出す。
 - **ほかの案は、[486 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/486)〜[491 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/491)に登録した**(GPU のない PC の精度、
   書き終えた文の校正、英単語の大文字、ホームの説明、速く打ったときの Enter、MultiType の弱い所)。
 - **次は、GPU のない PC の精度を上げる**(利用者の方針、12/31)。打ち間違いのある文が 70.8% で、公開ベンチの TEKITO は 75.7%。「明日の三時」が「朝の3時」になる、も直す。

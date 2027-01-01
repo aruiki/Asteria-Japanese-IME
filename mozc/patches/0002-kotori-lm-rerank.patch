@@ -32651,10 +32651,10 @@ index 115c7c46b..289f7b205 100644
  }
 diff --git a/src/gui/config_dialog/kotori_dashboard_test.cc b/src/gui/config_dialog/kotori_dashboard_test.cc
 new file mode 100644
-index 000000000..814eb1e30
+index 000000000..3e5eeacf3
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_dashboard_test.cc
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,456 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include <QApplication>
 +#include <QDir>
@@ -33081,6 +33081,19 @@ index 000000000..814eb1e30
 +  EXPECT_EQ(FormatKotoriAiStatus(status),
 +            "AI の状態: 動いています(変換用の AI と日本語 LLM、判定役 "
 +            "llama-3.1-swallow-8b-v0.5-q4_k_m.gguf、GPU: NVIDIA GeForce RTX 3060)。");
++}
++
++// Asteria: AI が動いていないときは、読み込めないファイルと直し方を出す(#489)。
++TEST(KotoriAiStatusTextTest, TellsWhichFileCannotBeRead) {
++  KotoriStatus status;
++  status["state"] = "error";
++  status["message"] = "genmai-310M-q8_0.gguf など 2 個のファイル";
++  EXPECT_EQ(FormatKotoriAiStatus(status),
++            "AI の状態: 動いていません。genmai-310M-q8_0.gguf など 2 個のファイルを読み込めません。"
++            "Asteria を入れ直すと直ります。");
++  status["message"] = "";
++  EXPECT_EQ(FormatKotoriAiStatus(status),
++            "AI の状態: 動いていません。AI のファイルを読み込めません。Asteria を入れ直すと直ります。");
 +}
 +
 +// Asteria: 品質設定に必要なモデルが欠落し縮小動作している場合は警告文を返す。
@@ -34676,10 +34689,10 @@ index 000000000..8db583dea
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..5e097f486
+index 000000000..eba5a099e
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,443 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -34847,8 +34860,9 @@ index 000000000..5e097f486
 +    return "AI の状態: 休んでいます(GPU のメモリを空けています。"
 +           "次に入力すると読み込みます)。";
 +  } else if (state == "error") {
-+    return "AI の状態: 動いていません(" + kv["message"] +
-+           " を読み込めません)。AI なしの変換で入力を続けます。入れ直すと直ることがあります。";
++    const std::string &file = kv["message"];
++    return "AI の状態: 動いていません。" + (file.empty() ? "AI のファイル" : file) +
++           "を読み込めません。Asteria を入れ直すと直ります。";
 +  } else if (state == "off") {
 +    return "AI の状態: AI 変換は切れています。";
 +  }
@@ -36576,7 +36590,7 @@ index 000000000..dc1aeb3b0
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..b12e83e89
+index 000000000..3d211dc0b
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1539 @@
@@ -37938,7 +37952,7 @@ index 000000000..b12e83e89
 +    homeEls.dot.className = `dot ${kind}${s && s.state === 'loading' ? ' busy' : ''}`;
 +    // 動いていない・縮小動作中のときは理由を、ふだんは動いている場所を出す。
 +    const trouble = s && (s.state === 'error' || s.state === 'degraded');
-+    homeEls.ai.textContent = !s ? '' : trouble ? s.ai : s.state === 'off' ? '' : `${s.device === 'CPU' ? 'CPU' : gpuName()} で動きます`;
++    homeEls.ai.textContent = !s ? '' : trouble ? s.ai.replace(/^AI の状態: (動いていません。)?/, '') : s.state === 'off' ? '' : `${s.device === 'CPU' ? 'CPU' : gpuName()} で動きます`;
 +    homeEls.ai.hidden = !homeEls.ai.textContent;
 +    homeEls.memory.textContent = s && s.memoryGb ? `メモリ ${s.memoryGb.toFixed(1)} GB` : '';
 +    const usage = (s && s.usage) || [];
@@ -41700,7 +41714,7 @@ index 0d2eb3455..ce3cdfd4f 100644
    // For example, "私の" is created from composition "わたしのなまえ".
    bool create_partial_candidates = false;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 4bbcddeca..6afb01178 100644
+index 4bbcddeca..6b82573a9 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -30,6 +30,7 @@
@@ -41879,7 +41893,7 @@ index 4bbcddeca..6afb01178 100644
          ":merger_rewriter",
          ":number_rewriter",
          ":remove_redundant_candidate_rewriter",
-@@ -1743,3 +1812,456 @@ mozc_cc_test(
+@@ -1743,3 +1812,458 @@ mozc_cc_test(
          "//testing:gunit_main",
      ],
  )
@@ -42011,6 +42025,8 @@ index 4bbcddeca..6afb01178 100644
 +    size = "small",
 +    srcs = ["lm_rewriter_test.cc"],
 +    deps = [
++        "//base:file_util",
++        "//base:system_util",
 +        ":lm_rewriter",
 +        ":variants_rewriter",
 +        "//config:config_handler",
@@ -53833,10 +53849,10 @@ index 000000000..c31037864
 +}
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
 new file mode 100644
-index 000000000..8de9867fc
+index 000000000..97af4bfa1
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -0,0 +1,7248 @@
+@@ -0,0 +1,7296 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -56024,7 +56040,14 @@ index 000000000..8de9867fc
 +    line("message", "llama.dll");
 +  } else if (const bool engine = EngineServes(); scorer_ == nullptr && !engine) {
 +    line("state", "error");
-+    line("message", base(loaded_path_));
++    line("message", UnreadableFiles());
++  } else if (scorer_ == nullptr && EngineLoading()) {
++    // Asteria: 読み込めないと後で分かることもあるので、読み終えるまで「使えます」と書かない。
++    line("state", "loading");
++  } else if (scorer_ == nullptr && !HasGpu() && !MissingFiles().empty()) {
++    // Asteria: mitsume が欠けても、エンジンは辞書だけで答えを返す。AI は動いていない。
++    line("state", "error");
++    line("message", UnreadableFiles());
 +  } else {
 +    // Asteria: エンジンが GPU で受け持つときは、エンジンが LLM を持つ(C++ の LLM は読まない)。
 +    const bool engine_llm = engine && !gpu.empty() && EngineGpu() > 0;
@@ -56042,7 +56065,10 @@ index 000000000..8de9867fc
 +  // Asteria: High・Unreal の判定役(カード 90)。報告の「AI の状態」で、判定役が動いているかを見分ける。
 +  if (judge_ != nullptr) line("judge", base(judge_path_));
 +  // Asteria: 品質設定に対してモデルファイルが不足し縮退動作している場合、欠落ファイル名を記録する。
-+  if (!missing_models_.empty()) line("missing", absl::StrJoin(missing_models_, ","));
++  // エンジンが受け持つ間は、エンジンが使うファイルを見る。
++  const std::vector<std::string> missing =
++      scorer_ == nullptr && config.kotori_lm_enabled() ? MissingFiles() : missing_models_;
++  if (!missing.empty()) line("missing", absl::StrJoin(missing, ","));
 +  // Kotori: 状態と計算量のみ。入力文・読み・文脈は記録しない。
 +  line("stats", ZenzScorer::Stats());
 +  // Asteria: Space で GPU が間に合わず mitsume の答えを出した回数(BridgeEngine)。
@@ -56179,6 +56205,42 @@ index 000000000..8de9867fc
 +  if (!EngineFits()) return false;
 +  const AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
 +  return engine != nullptr && engine->state() != AsteriaEngineClient::State::kFailed;
++}
++
++bool LmRewriter::EngineLoading() const {
++  if (!EngineFits()) return false;
++  const AsteriaEngineClient* engine = AsteriaEngineClient::Get(model_dir_, runtime_dir_, EngineGpu());
++  return engine != nullptr && engine->state() == AsteriaEngineClient::State::kLoading;
++}
++
++std::vector<std::string> LmRewriter::MissingFiles() const {
++  const std::string server = SystemUtil::GetServerDirectory();
++  const std::string runtime = runtime_dir_.empty() ? model_dir_ : runtime_dir_;
++  const std::string mitsume = FileUtil::JoinPath(model_dir_, "mitsume");
++  std::vector<std::string> files = {FileUtil::JoinPath(server, "asteria_engine.dll"),
++                                    FileUtil::JoinPath(server, "asteria_system.dict")};
++  if (HasGpu()) {
++    files.push_back(FileUtil::JoinPath(model_dir_, kMainModelName));
++    files.push_back(FileUtil::JoinPath(model_dir_, kLlmModelName));
++  } else {
++    files.push_back(FileUtil::JoinPath(runtime, "mitsume_ggml.dll"));
++    for (const char* name : {"model.safetensors", "lexicon.dict", "vocab.json", "config.json"}) {
++      files.push_back(FileUtil::JoinPath(mitsume, name));
++    }
++  }
++  std::vector<std::string> missing;
++  for (const std::string& path : files) {
++    if (!FileUtil::FileExists(path).ok()) missing.push_back(FileUtil::Basename(path));
++  }
++  return missing;
++}
++
++std::string LmRewriter::UnreadableFiles() const {
++  const std::vector<std::string> missing = MissingFiles();
++  // すべてあれば、壊れているファイル。どれかは分かることも、分からないこともある。
++  if (missing.empty()) return FileUtil::Basename(loaded_path_);
++  if (missing.size() == 1) return missing[0];
++  return absl::StrCat(missing[0], " など ", missing.size(), " 個のファイル");
 +}
 +
 +bool LmRewriter::EngineReadsKeys(const ConversionRequest& request,
@@ -60041,10 +60103,11 @@ index 000000000..8de9867fc
 +    // Kotori: 状態ファイルの書き込みは非同期ワーカーだけで毎秒最大1回。
 +    if (last_config && SteadyNowUs() - last_status_us >= 1000000 && mutex_.TryLock()) {
 +      const std::string text = StatusText(*last_config, sleeping_.load() ? "sleep" : "ready");
++      // Asteria: エンジンは自分のスレッドで読む。読み終えるまで 1 秒ごとに見て、結果をすぐ設定画面に出す。
++      status_pending = EngineLoading();
 +      mutex_.Unlock();
 +      WriteStatusFile(text);
 +      last_status_us = SteadyNowUs();
-+      status_pending = false;
 +    }
 +    Job job;
 +    {
@@ -60060,10 +60123,10 @@ index 000000000..8de9867fc
 +        UnloadIfIdle(*config::ConfigHandler::GetSharedConfig());
 +        if (mutex_.TryLock()) {
 +          const std::string text = StatusText(*last_config, sleeping_.load() ? "sleep" : "ready");
++          status_pending = EngineLoading();
 +          mutex_.Unlock();
 +          WriteStatusFile(text);
 +          last_status_us = SteadyNowUs();
-+          status_pending = false;
 +        }
 +        lock.lock();
 +      }
@@ -60174,6 +60237,7 @@ index 000000000..8de9867fc
 +          });
 +        }
 +        loading_ = false;
++        status_pending = true;
 +        continue;
 +      }
 +      job = std::move(*job_);
@@ -61087,10 +61151,10 @@ index 000000000..8de9867fc
 +}  // namespace mozc
 diff --git a/src/rewriter/lm_rewriter.h b/src/rewriter/lm_rewriter.h
 new file mode 100644
-index 000000000..77d868abb
+index 000000000..d7ba7a594
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter.h
-@@ -0,0 +1,899 @@
+@@ -0,0 +1,905 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Kotori: AI による変換(docs/adr/0013、0015、0016)。
@@ -61606,6 +61670,12 @@ index 000000000..77d868abb
 +  bool EngineFits() const;
 +  // Asteria: mitsume(GPU のない PC の変換。docs/adr/0096)が同梱されているか。
 +  bool MitsumeBundled() const;
++  // Asteria: エンジンがまだ読み込み中か(変換は受け付けるが、AI の答えはまだ出ない)。
++  bool EngineLoading() const;
++  // Asteria: いまの機器の AI に要るのに、見つからないファイルの名前。
++  std::vector<std::string> MissingFiles() const;
++  // Asteria: AI が動いていないとき、設定画面に出すファイルの名前。見つからないものがあれば、その 1 つ目と数。
++  std::string UnreadableFiles() const;
 +  // Asteria: エンジンが変換を受け持っている(C++ の LLM と先回りの生成を使わない)。
 +  bool EngineServes() const;
 +  // Asteria: Mozc の打ち間違いの補正(「こんあ」→「こんな」)が 1 位の文を、そのまま残すか。エンジンが打ったキーから直して
@@ -61992,10 +62062,10 @@ index 000000000..77d868abb
 +#endif  // MOZC_REWRITER_LM_REWRITER_H_
 diff --git a/src/rewriter/lm_rewriter_test.cc b/src/rewriter/lm_rewriter_test.cc
 new file mode 100644
-index 000000000..7eb0b4e4c
+index 000000000..1eb9d3768
 --- /dev/null
 +++ b/src/rewriter/lm_rewriter_test.cc
-@@ -0,0 +1,1889 @@
+@@ -0,0 +1,1919 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "rewriter/lm_rewriter.h"
@@ -62014,6 +62084,8 @@ index 000000000..7eb0b4e4c
 +#endif
 +
 +#include "absl/strings/string_view.h"
++#include "base/file_util.h"
++#include "base/system_util.h"
 +#include "config/config_handler.h"
 +#include "converter/segments.h"
 +#include "data_manager/testing/mock_data_manager.h"
@@ -62023,6 +62095,7 @@ index 000000000..7eb0b4e4c
 +#include "protocol/config.pb.h"
 +#include "request/conversion_request.h"
 +#include "rewriter/variants_rewriter.h"
++#include "testing/gmock.h"
 +#include "testing/gunit.h"
 +#include "testing/mozctest.h"
 +
@@ -62782,6 +62855,14 @@ index 000000000..7eb0b4e4c
 +  bool Save(const Best& best, bool cancelled = false) const {
 +    return rewriter_->StoreMemo("test-key", best, true,
 +                                [cancelled] { return cancelled; });
++  }
++  // 設定画面に出す、見つからないファイル(DLL と辞書は、試験を動かす PC によるので除く)。
++  std::vector<std::string> MissingModels(const std::string& dir, bool gpu) const {
++    rewriter_->model_dir_ = rewriter_->runtime_dir_ = dir;
++    rewriter_->gpu_available_ = gpu;
++    std::vector<std::string> files = rewriter_->MissingFiles();
++    std::erase_if(files, [](const std::string& name) { return name.starts_with("asteria_"); });
++    return files;
 +  }
 +  bool Recall(const ConversionRequest& request) const {
 +    const auto memo = rewriter_->FindMemo("test-key", request);
@@ -63816,6 +63897,25 @@ index 000000000..7eb0b4e4c
 +  EXPECT_FALSE(CachedOnlyConversion(request, &material));
 +  EXPECT_EQ(material.kotori_ai_status(), Segments::KotoriAiStatus::kUnavailable);
 +  EXPECT_EQ(material.conversion_segment(0).candidate(0).value, "失礼医");
++}
++
++// Asteria: AI のファイルが足りないとき、設定画面に出す名前を、いまの機器で使うものから選ぶ(#489)。
++TEST_F(LmRewriterGenerationTest, NamesTheModelFilesThatAreMissing) {
++  const std::string dir = FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "models");
++  ASSERT_OK(FileUtil::CreateDirectory(dir));
++  EXPECT_EQ(MissingModels(dir, true),
++            (std::vector<std::string>{"genmai-310M-q8_0.gguf", "tinyswallow-1.5b-q5_k_m.gguf"}));
++  ASSERT_OK(FileUtil::SetContents(FileUtil::JoinPath(dir, "genmai-310M-q8_0.gguf"), "x"));
++  EXPECT_EQ(MissingModels(dir, true), std::vector<std::string>{"tinyswallow-1.5b-q5_k_m.gguf"});
++  // GPU のない PC が使うのは mitsume だけ。
++  EXPECT_EQ(MissingModels(dir, false).size(), 5);
++  ASSERT_OK(FileUtil::SetContents(FileUtil::JoinPath(dir, "mitsume_ggml.dll"), "x"));
++  const std::string mitsume = FileUtil::JoinPath(dir, "mitsume");
++  ASSERT_OK(FileUtil::CreateDirectory(mitsume));
++  for (const char* name : {"lexicon.dict", "vocab.json", "config.json"}) {
++    ASSERT_OK(FileUtil::SetContents(FileUtil::JoinPath(mitsume, name), "x"));
++  }
++  EXPECT_EQ(MissingModels(dir, false), std::vector<std::string>{"model.safetensors"});
 +}
 +
 +// Asteria: UTF-8 境界を壊さずに末尾を切り出す。
