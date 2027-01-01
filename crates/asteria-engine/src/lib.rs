@@ -20,6 +20,7 @@ mod knobs;
 pub mod mitsume;
 mod mixed;
 pub mod numerals;
+mod phrases;
 mod proofread;
 mod rank;
 mod repeat;
