@@ -48,32 +48,34 @@
 
 | 問題 | Asteria | ほかの最高 | Microsoft | Google |
 | --- | ---: | ---: | ---: | ---: |
-| ふつうの文（801問） | **98.8%** | 97.6% | 92.1% | 90.1% |
-| 名前・専門用語・数字の多い文（298問） | **98.0%** | 94.3% | 87.9% | 74.5% |
+| ふつうの文（801問） | **98.8%** | 98.8% | 92.1% | 90.1% |
+| 名前・専門用語・数字の多い文（298問） | **98.0%** | 97.7% | 87.9% | 74.5% |
 | 前の文で決まる文（200問） | **89.0%** | 81.0% | 47.0% | 48.5% |
 | 打ち間違いのある文（503問） | **90.5%** | 75.7% | 15.1% | 14.5% |
 | 日本語の問題すべて（2298問） | **95.2%** | 83.8% | 67.1% | 64.1% |
 
-### 11 の IME で比べると、右上にいるのが Asteria です。
+### 12 の IME で比べました。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/scatter-dark.png">
-    <img src="docs/images/readme/scatter-light.png" alt="11 の IME の正解率の散布図。横はふつうの文、縦は名前・専門用語・数字の多い文。Asteria は 98.8% と 98.0% で右上、Meltype・TEKITO・shunti IME がその近く、Microsoft IME・Copilot Keyboard・Beki IME が中ほど、Google日本語入力・Sweet IME がその下、Mozkey と Mozc が左下にある" width="100%">
+    <img src="docs/images/readme/scatter-light.png" alt="12 の IME の正解率の散布図。横はふつうの文、縦は名前・専門用語・数字の多い文。Asteria は 98.8% と 98.0%、Addy IME は 98.8% と 97.7% で、ほとんど同じ右上の場所。Meltype・TEKITO・shunti IME がその近く、Microsoft IME・Copilot Keyboard・Beki IME が中ほど、Google日本語入力・Sweet IME がその下、Mozkey と Mozc が左下にある" width="100%">
   </picture>
 </p>
 
-<sub>公開の問題集「<a href="https://github.com/Capitata-dev/ime-benchmark-system">IME Benchmark system</a>」での結果です。Asteria 5.18.1 は、開発者が GPU（RTX 3060）のある PC で測りました。GPU のない PC では、この問題集で測っていません。ほかの IME の数字は、問題集の公開結果（Capitata、CC BY 4.0）から。散布図の目盛りは 0% から始まっていません。</sub>
+<sub>公開の問題集「<a href="https://github.com/Capitata-dev/ime-benchmark-system">IME Benchmark system</a>」での結果です。Asteria 5.18.1 は、開発者が GPU（RTX 3060）のある PC で測りました。GPU のない PC（5.20.0）では、すべての問題で 89.9% でした。Addy IME 1.4.0 は、<a href="https://github.com/sodane001/addy-ime">作者が測って公表した結果</a>で、上の 2 つの問題だけがあります。ほかの IME の数字は、問題集の公開結果（Capitata、CC BY 4.0）から。散布図の目盛りは 0% から始まっていません。</sub>
 
 <details>
 <summary>測った条件と、ほかの IME の版</summary>
 <br>
 
 - Asteria は 2026年12月29日に、はじめの設定のまま、学習をオフにして測りました。正誤の判定を待っている出力は、不正解として数えています。
+- GPU のない PC の数字は、5.20.0 を 2026年12月30日に測ったものです。配布元の判定表にない出力は開発者が判定しました。それを不正解として数えると 88.7% です。
 - ほかの IME は 2026年12月12日〜22日に測られた版です。その後に新しい版が出ているものもあります。
   TEKITO 1.2.0、shunti IME 0.8.5、Meltype 1.8.0、Sweet IME 2.2.0、Microsoft IME 10.0.26100.9818、Copilot Keyboard 1.0.0.11040、Beki IME 0.81.0.1384、Google日本語入力 3.35.6350.0、Mozkey 1.4.0、Mozc 3.34.6345.100。
-- 「ほかの最高」は、ほかの 10 の IME でいちばん高い数字です。上から Meltype、TEKITO、Meltype、TEKITO、TEKITO です。TEKITO は、英語混じり用のモードでは 2298問で 84.6% でした。
-- 英単語が混じる文は、表に含みません。打ち方によって 1位か 2位です。
+- 「ほかの最高」は、ほかの 11 の IME でいちばん高い数字です。上から Addy IME、Addy IME、Meltype、TEKITO、TEKITO です。TEKITO は、英語混じり用のモードでは 2298問で 84.6% でした。
+- Addy IME 1.4.0 は、GPU を使わない IME です。2027年1月1日に作者が、キーを打つのと同じ並びを自動で送る方法で測り、上の 2 つの問題を合わせた 1,099問で 98.45% と公表しています。同じ 1,099問で、Asteria 5.18.1（GPU）は 98.54% でした。
+- 英単語が混じる文は、表に含みません。打ち方によって、いちばん高い IME が変わります。
 - 2298問のうち 200問（AJIMEE-Bench）は、以前から Asteria の調整に使っています。除いても 95.3% です。
 
 [測り方と全結果](docs/verification/ime-benchmark-system-20261229.md)

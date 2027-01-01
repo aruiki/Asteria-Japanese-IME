@@ -59,5 +59,5 @@ Asteria v5.22.0 の変換の精度を、ほかの人が作って公開してい�
 
 ## まだ測っていないもの
 
-- IME Benchmark system(v5.18.1 は 95.2% で、11 の IME の中の 1 位。[記録](ime-benchmark-system-20261229.md))を、v5.22.0 で測り直す。
+- IME Benchmark system(v5.18.1 は 95.2%。[記録](ime-benchmark-system-20261229.md))を、v5.22.0 で測り直す。
 - Microsoft Research IME Corpus(新聞の文 6,000)。
