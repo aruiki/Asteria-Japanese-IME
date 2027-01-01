@@ -448,8 +448,11 @@ impl Scorer for LateLlm {
     }
 }
 
-/// 打たない間に採点器を外すエンジン。`load` が採点器を作る(引数は、作った数を数える所)。
-fn unloading_engine<F>(alive: &Arc<AtomicUsize>, mut load: F) -> EngineHandle
+/// 外れるのを待つ試験で使う、外すまでの時間。
+const SHORT_IDLE: Duration = Duration::from_millis(80);
+
+/// `idle` の間打たなければ採点器を外すエンジン。`load` が採点器を作る(引数は、作った数を数える所)。
+fn unloading_engine<F>(alive: &Arc<AtomicUsize>, idle: Duration, mut load: F) -> EngineHandle
 where
     F: FnMut(Arc<AtomicUsize>) -> anyhow::Result<Box<dyn Scorer>> + Send + 'static,
 {
@@ -462,7 +465,7 @@ where
                 alive.fetch_add(1, Ordering::SeqCst);
                 Ok((scorer, ScoreWeights::default()))
             }),
-            idle_unload: Some(Duration::from_millis(80)),
+            idle_unload: Some(idle),
             retry_cooldown: Duration::from_millis(50),
             prewarm_files: Vec::new(),
         };
@@ -479,7 +482,7 @@ fn find(handle: &EngineHandle) -> Result<Vec<Trial>, ChooseError> {
 #[test]
 fn proofreading_reloads_the_ai_that_was_unloaded_while_idle() {
     let alive = Arc::new(AtomicUsize::new(0));
-    let handle = unloading_engine(&alive, |alive| {
+    let handle = unloading_engine(&alive, SHORT_IDLE, |alive| {
         Ok(Box::new(LateLlm {
             ready_at: Instant::now() + Duration::from_millis(60),
             alive,
@@ -502,8 +505,10 @@ fn proofreading_reloads_the_ai_that_was_unloaded_while_idle() {
 
 #[test]
 fn proofreading_keeps_the_ai_loaded_while_it_works() {
+    // 混んだ CI の実行機では、20 ms 眠るつもりが 80 ms を超えて止まり、外れてしまった(macOS の実行機、2027-01-01)。
+    let idle = Duration::from_millis(900);
     let alive = Arc::new(AtomicUsize::new(0));
-    let handle = unloading_engine(&alive, |alive| {
+    let handle = unloading_engine(&alive, idle, |alive| {
         Ok(Box::new(LateLlm {
             ready_at: Instant::now(),
             alive,
@@ -512,7 +517,7 @@ fn proofreading_keeps_the_ai_loaded_while_it_works() {
     // 外すまでの時間より短い間を空けて、長く調べ続ける。
     for _ in 0..8 {
         assert!(find(&handle).is_ok());
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(150));
         assert_eq!(alive.load(Ordering::SeqCst), 1);
     }
 }
@@ -522,7 +527,7 @@ fn proofreading_tries_again_later_when_the_ai_cannot_be_loaded() {
     let alive = Arc::new(AtomicUsize::new(0));
     let loads = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&loads);
-    let handle = unloading_engine(&alive, move |alive| {
+    let handle = unloading_engine(&alive, SHORT_IDLE, move |alive| {
         if counted.fetch_add(1, Ordering::SeqCst) == 0 {
             anyhow::bail!("ゲームが GPU のメモリを使い切っている");
         }
