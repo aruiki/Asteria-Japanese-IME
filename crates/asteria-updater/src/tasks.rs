@@ -14,7 +14,7 @@ pub fn check_xml(exe: &str) -> String {
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>Asteria</Author>
-    <Description>Asteria日本語入力のサインインした後に、新しい版があるかを確かめて、あれば知らせます。設定の「新しい版が出たら知らせる」で止められます。</Description>
+    <Description>Asteria日本語入力のサインインした後に、新しい版があるかを確かめて、あれば知らせます。設定の「アップデート通知」で止められます。</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

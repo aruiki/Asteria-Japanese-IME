@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **設定に「変換ウィンドウ」のページを足し、候補番号を出すようにした**(#547、[ADR 0143](adr/0143-candidate-window-look.md)、[記録](verification/candidate-window-look-20270102.md))。
+  設定の言葉も、名詞とカタカナ語でそろえた。新しい項目を足すときは、この調子に合わせ、例は `settings.js` の `HELP`(「？」)に書く。名前を変えるときは `was` に前の名前を残す。v5.23.0 で出す。
 - **MultiType を、かな入力でも使えるようにした**(#504、[ADR 0141](adr/0141-multitype-with-kana-input.md)、[記録](verification/multitype-kana-20270102.md))。
   見分けは `crates/asteria-switchless/src/kana.rs`。かな入力で打った英単語は変換の AI が読まないので、英語の所を英字のまま残して変換する。v5.23.0 で出す。
 - **候補・札・更新のお知らせ・インストーラーの窓を、設定画面と同じ見た目と短い言葉にそろえた**([ADR 0140](adr/0140-apple-like-windows.md)、

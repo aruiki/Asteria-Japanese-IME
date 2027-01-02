@@ -26205,7 +26205,7 @@ index 70719c951..984125680 100644
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..d87b7c291 100644
+index fd03a6c0c..45c133495 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -42,10 +42,20 @@
@@ -26252,7 +26252,26 @@ index fd03a6c0c..d87b7c291 100644
  #include "transliteration/transliteration.h"
  
  namespace mozc {
-@@ -100,6 +119,28 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
+@@ -71,6 +90,18 @@ namespace {
+ using ::mozc::commands::Request;
+ using ::mozc::config::Config;
+ 
++// Asteria: 一度に出す候補の数。文字や行間を大きくしても窓が画面に収まるように、一覧の高さが 360
++// (拡大率を掛ける前の画素)を超えない数にする(docs/adr/0143)。初めの見た目では、もとの数のまま。
++size_t AsteriaPageSize(const commands::Request& request,
++                       const config::Config& config) {
++  const double row = config.asteria_candidate_font_size() * 1.25 +
++                     config.asteria_candidate_line_gap() * 2.0;
++  const size_t fits = static_cast<size_t>(360 / std::max(row, 1.0));
++  const size_t requested = request.candidate_page_size();
++  return fits >= 9 ? requested
++                   : std::min(requested, std::max<size_t>(fits, 3));
++}
++
+ absl::string_view GetCandidateShortcuts(
+     config::Config::SelectionShortcut selection_shortcut) {
+   // Keyboard shortcut for candidates.
+@@ -100,6 +131,28 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
    // If committed_text is a bracket pair, set the cursor in the middle.
    return Util::IsBracketPairText(committed_text) ? -1 : 0;
  }
@@ -26281,9 +26300,11 @@ index fd03a6c0c..d87b7c291 100644
  }  // namespace
  
  EngineConverter::EngineConverter(
-@@ -130,6 +171,44 @@ EngineConverter::EngineConverter(
+@@ -128,8 +181,45 @@ EngineConverter::EngineConverter(
+   DCHECK(config);
+   conversion_preferences_.use_history = true;
    conversion_preferences_.request_suggestion = true;
-   candidate_list_.set_page_size(request_->candidate_page_size());
+-  candidate_list_.set_page_size(request_->candidate_page_size());
    SetConfig(std::move(config));
 +  kotori_request_signature_ = request_->SerializeAsString();
 +}
@@ -26326,7 +26347,7 @@ index fd03a6c0c..d87b7c291 100644
  }
  
  bool EngineConverter::CheckState(
-@@ -145,9 +224,33 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
+@@ -145,9 +235,33 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
    return conversion_preferences_;
  }
  
@@ -26360,7 +26381,7 @@ index fd03a6c0c..d87b7c291 100644
    DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
  
    DCHECK(request_);
-@@ -157,6 +260,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -157,6 +271,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    SetRequestType(ConversionRequest::CONVERSION, options);
    const ConversionRequest conversion_request =
        ConversionRequestBuilder()
@@ -26368,7 +26389,7 @@ index fd03a6c0c..d87b7c291 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -164,14 +268,44 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -164,14 +279,44 @@ bool EngineConverter::Convert(const composer::Composer& composer,
            .SetOptions(std::move(options))
            .Build();
  
@@ -26414,7 +26435,7 @@ index fd03a6c0c..d87b7c291 100644
    // If TalkBack is enabled, the candidate list should be always visible to
    // propagate the candidate words to TalkBack. Otherwise, the candidate list
    // is not visible on the first conversion.
-@@ -181,10 +315,101 @@ bool EngineConverter::Convert(const composer::Composer& composer,
+@@ -181,10 +326,101 @@ bool EngineConverter::Convert(const composer::Composer& composer,
    return true;
  }
  
@@ -26516,7 +26537,7 @@ index fd03a6c0c..d87b7c291 100644
    Segments reverse_segments;
    // TODO(team): Replace with StartReverseConversionForRequest()
    // once it is implemented.
-@@ -201,10 +426,417 @@ bool EngineConverter::GetReadingText(absl::string_view source_text,
+@@ -201,10 +437,417 @@ bool EngineConverter::GetReadingText(absl::string_view source_text,
        return false;
      }
      reading->append(segment.candidate(0).value);
@@ -26705,7 +26726,7 @@ index fd03a6c0c..d87b7c291 100644
 +  size_t bytes = 0;
 +  for (size_t i = 0; i < segment; ++i) {
 +    bytes += segments_.conversion_segment(i).key().size();
-   }
++  }
 +  return bytes;
 +}
 +
@@ -26770,7 +26791,7 @@ index fd03a6c0c..d87b7c291 100644
 +       {piece.substr(0, begin - at), piece.substr(begin - at, end - begin),
 +        piece.substr(end - at)}) {
 +    if (!part.empty()) parts.push_back(std::move(part));
-+  }
+   }
 +  const size_t added = parts.size() - 1;
 +  AsteriaPutPiece(std::move(parts[0]),
 +                  segments_.mutable_conversion_segment(index));
@@ -26934,7 +26955,7 @@ index fd03a6c0c..d87b7c291 100644
  namespace {
  Attributes GetT13nAttributes(const transliteration::TransliterationType type) {
    Attributes attributes = NO_ATTRIBUTES;
-@@ -367,6 +999,7 @@ bool EngineConverter::ConvertToTransliteration(
+@@ -367,6 +1010,7 @@ bool EngineConverter::ConvertToTransliteration(
      candidate_list_.MoveToAttributes(query_attr);
    } else {
      DCHECK(CheckState(CONVERSION));
@@ -26942,7 +26963,7 @@ index fd03a6c0c..d87b7c291 100644
      Attributes current_attr =
          candidate_list_.GetDeepestFocusedCandidate().attributes();
      const Attributes common_attr = current_attr & query_attr;
-@@ -465,6 +1098,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+@@ -465,6 +1109,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
  
      attributes = (FULL_WIDTH | KATAKANA);
    } else {
@@ -26950,7 +26971,7 @@ index fd03a6c0c..d87b7c291 100644
      const Attributes current_attributes =
          candidate_list_.GetDeepestFocusedCandidate().attributes();
      // "漢字" -> "かんじ" -> "カンジ" -> "ｶﾝｼﾞ" -> "かんじ" -> ...
-@@ -490,11 +1124,17 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+@@ -490,11 +1135,17 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
  bool EngineConverter::Suggest(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -26968,7 +26989,7 @@ index fd03a6c0c..d87b7c291 100644
  
    // If we are on a password field, suppress suggestion.
    if (!preferences.request_suggestion ||
-@@ -502,6 +1142,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -502,6 +1153,20 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
      return false;
    }
  
@@ -26989,7 +27010,7 @@ index fd03a6c0c..d87b7c291 100644
    // Initialize the conversion request and segments for suggestion.
    ConversionRequest::Options options;
    options.enable_user_history_for_conversion = preferences.use_history;
-@@ -541,10 +1195,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -541,10 +1206,11 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    DCHECK(config_);
    const ConversionRequest conversion_request =
        ConversionRequestBuilder()
@@ -27002,7 +27023,7 @@ index fd03a6c0c..d87b7c291 100644
            .SetOptions(std::move(options))
            .Build();
  
-@@ -598,12 +1253,336 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
+@@ -598,12 +1264,336 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
    // TODO(komatsu): the next line can be deleted.
    segment_index_ = 0;
    state_ = SUGGESTION;
@@ -27340,7 +27361,7 @@ index fd03a6c0c..d87b7c291 100644
  bool EngineConverter::IsEmptySegment(const Segment& segment) const {
    return ((segment.candidates_size() == 0) &&
            (segment.meta_candidates_size() == 0));
-@@ -612,10 +1591,98 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
+@@ -612,10 +1602,98 @@ bool EngineConverter::IsEmptySegment(const Segment& segment) const {
  bool EngineConverter::Predict(const composer::Composer& composer,
                                const commands::Context& context,
                                const ConversionPreferences& preferences) {
@@ -27439,7 +27460,7 @@ index fd03a6c0c..d87b7c291 100644
  
    // Initialize the segments and conversion_request for prediction
    ConversionRequest::Options options;
-@@ -624,8 +1691,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -624,8 +1702,11 @@ bool EngineConverter::Predict(const composer::Composer& composer,
    DCHECK(config_);
    SetRequestType(ConversionRequest::PREDICTION, options);
    options.use_actual_converter_for_realtime_conversion = true;
@@ -27451,7 +27472,7 @@ index fd03a6c0c..d87b7c291 100644
            .SetComposer(composer)
            .SetRequestView(*request_)
            .SetContextView(context)
-@@ -641,11 +1711,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -641,11 +1722,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
         candidate_list_.size() > 0 && candidate_list_.focused() &&
         candidate_list_.focused_index() == candidate_list_.last_index());
  
@@ -27466,7 +27487,7 @@ index fd03a6c0c..d87b7c291 100644
      if (!result && predict_first) {
        // Returns false if we failed at the first prediction.
        // If predict_expand is true, it means we have prevous_suggestions_.
-@@ -655,24 +1726,80 @@ bool EngineConverter::Predict(const composer::Composer& composer,
+@@ -655,24 +1737,80 @@ bool EngineConverter::Predict(const composer::Composer& composer,
      }
    } else {
      converter_->PrependCandidates(conversion_request, previous_suggestions_,
@@ -27550,7 +27571,7 @@ index fd03a6c0c..d87b7c291 100644
        candidate_list_.focused_index() != candidate_list_.last_index()) {
      return;
    }
-@@ -690,21 +1817,52 @@ void EngineConverter::MaybeExpandPrediction(
+@@ -690,21 +1828,52 @@ void EngineConverter::MaybeExpandPrediction(
    UpdateSelectedCandidateIndex();
  }
  
@@ -27603,7 +27624,7 @@ index fd03a6c0c..d87b7c291 100644
  
    if (CheckState(COMPOSITION)) {
      return;
-@@ -717,6 +1875,7 @@ void EngineConverter::Reset() {
+@@ -717,6 +1886,7 @@ void EngineConverter::Reset() {
  
  void EngineConverter::Commit(const composer::Composer& composer,
                               const commands::Context& context) {
@@ -27611,13 +27632,11 @@ index fd03a6c0c..d87b7c291 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
-@@ -725,9 +1884,16 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -725,7 +1895,14 @@ void EngineConverter::Commit(const composer::Composer& composer,
      ResetState();
      return;
    }
 -
--  for (size_t i = 0; i < segments_.conversion_segments_size();
--       i += GetSegmentSpan(i)) {
 +  if (asteria_proofreading_) {
 +    // 読みを知らない、書き終えた文なので、言葉も前の文も覚えない。
 +    converter_->ResetConversion(&segments_);
@@ -27626,12 +27645,10 @@ index fd03a6c0c..d87b7c291 100644
 +  }
 +  AsteriaNoteCommitted(composer, segments_.conversion_segments_size());
 +
-+  for (size_t i = 0; i < segments_.conversion_segments_size();
-+       i += GetSegmentSpan(i)) {
+   for (size_t i = 0; i < segments_.conversion_segments_size();
+        i += GetSegmentSpan(i)) {
      const int cand_idx = GetCandidateIndexForConverter(i);
-     if (!converter_->CommitSegmentValue(&segments_, i, cand_idx)) {
-       LOG(WARNING) << "Failed to commit segment " << i;
-@@ -748,6 +1914,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
+@@ -748,6 +1925,7 @@ void EngineConverter::Commit(const composer::Composer& composer,
  
  void EngineConverter::CommitContext(const composer::Composer& composer,
                                      const commands::Context& context) {
@@ -27639,7 +27656,7 @@ index fd03a6c0c..d87b7c291 100644
    const ConversionRequest conversion_request = ConversionRequestBuilder()
                                                     .SetComposer(composer)
                                                     .SetRequestView(*request_)
-@@ -760,6 +1927,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
+@@ -760,6 +1938,7 @@ void EngineConverter::CommitContext(const composer::Composer& composer,
  bool EngineConverter::CommitSuggestionInternal(
      const composer::Composer& composer, const commands::Context& context,
      size_t* consumed_key_size) {
@@ -27647,7 +27664,7 @@ index fd03a6c0c..d87b7c291 100644
    DCHECK(consumed_key_size);
    DCHECK(CheckState(SUGGESTION));
    ResetResult();
-@@ -860,6 +2028,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -860,6 +2039,7 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                                               const commands::Context& context,
                                               size_t segments_to_commit,
                                               size_t* consumed_key_size) {
@@ -27655,7 +27672,7 @@ index fd03a6c0c..d87b7c291 100644
    DCHECK(CheckState(PREDICTION | CONVERSION));
    DCHECK(segments_.conversion_segments_size() >= segments_to_commit);
    ResetResult();
-@@ -880,6 +2049,10 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -880,6 +2060,10 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      return;
    }
  
@@ -27666,7 +27683,7 @@ index fd03a6c0c..d87b7c291 100644
    // Store the first conversion segment to the result.
    if (!UpdateResult(0, segments_to_commit, nullptr)) {
      // If the selected candidate of the first segment has the command
-@@ -888,6 +2061,8 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -888,6 +2072,8 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
      ResetState();
      return;
    }
@@ -27675,7 +27692,7 @@ index fd03a6c0c..d87b7c291 100644
  
    std::vector<size_t> candidate_ids;
    for (size_t i = 0; i < segments_to_commit; ++i) {
-@@ -915,18 +2090,40 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -915,18 +2101,40 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                         ? segment_index_ - segments_to_commit
                         : 0;
    UpdateCandidateList();
@@ -27719,7 +27736,7 @@ index fd03a6c0c..d87b7c291 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +2153,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +2164,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -27727,7 +27744,7 @@ index fd03a6c0c..d87b7c291 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -971,6 +2169,12 @@ void EngineConverter::CommitHead(size_t count,
+@@ -971,6 +2180,12 @@ void EngineConverter::CommitHead(size_t count,
  void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
  
  bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
@@ -27740,7 +27757,7 @@ index fd03a6c0c..d87b7c291 100644
    if (id == std::nullopt) {
      if (!candidate_list_.focused()) {
        return false;
-@@ -998,6 +2202,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
+@@ -998,6 +2213,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
      return;  // Do nothing.
    }
    ResetResult();
@@ -27748,7 +27765,7 @@ index fd03a6c0c..d87b7c291 100644
  
    if (segment_index_ == index) {
      return;
-@@ -1054,6 +2259,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1054,6 +2270,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;  // Do nothing.
    }
    ResetResult();
@@ -27756,7 +27773,7 @@ index fd03a6c0c..d87b7c291 100644
  
    DCHECK(request_);
    DCHECK(config_);
-@@ -1095,6 +2301,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +2312,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -27765,7 +27782,7 @@ index fd03a6c0c..d87b7c291 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +2320,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +2331,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -27895,7 +27912,7 @@ index fd03a6c0c..d87b7c291 100644
    SegmentFocus();
  }
  
-@@ -1127,7 +2450,19 @@ void EngineConverter::CandidateNextPage() {
+@@ -1127,7 +2461,19 @@ void EngineConverter::CandidateNextPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27915,7 +27932,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1137,7 +2472,19 @@ void EngineConverter::CandidatePrev() {
+@@ -1137,7 +2483,19 @@ void EngineConverter::CandidatePrev() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27935,7 +27952,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1147,7 +2494,19 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1147,7 +2505,19 @@ void EngineConverter::CandidatePrevPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27955,7 +27972,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1167,6 +2526,13 @@ void EngineConverter::CandidateMoveToId(const int id,
+@@ -1167,6 +2537,13 @@ void EngineConverter::CandidateMoveToId(const int id,
    }
    DCHECK(CheckState(PREDICTION | CONVERSION));
  
@@ -27969,7 +27986,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_.MoveToId(id);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1177,6 +2543,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
+@@ -1177,6 +2554,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27982,7 +27999,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_.MoveToPageIndex(index);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1206,6 +2578,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1206,6 +2589,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
      return false;
    }
  
@@ -27996,7 +28013,7 @@ index fd03a6c0c..d87b7c291 100644
    if (!candidate_list_.MoveToPageIndex(index)) {
      MOZC_VLOG(1) << "shortcut is out of the range.";
      return false;
-@@ -1218,10 +2597,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1218,10 +2608,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
  
  void EngineConverter::SetCandidateListVisible(bool visible) {
    candidate_list_visible_ = visible;
@@ -28009,7 +28026,7 @@ index fd03a6c0c..d87b7c291 100644
    FillOutput(composer, output);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    ResetResult();
-@@ -1258,7 +2639,275 @@ void MaybeFillConfig(converter::Candidate::Command command,
+@@ -1258,7 +2650,275 @@ void MaybeFillConfig(converter::Candidate::Command command,
  
  void EngineConverter::FillPreedit(const composer::Composer& composer,
                                    commands::Preedit* preedit) const {
@@ -28286,7 +28303,7 @@ index fd03a6c0c..d87b7c291 100644
  }
  
  void EngineConverter::FillOutput(const composer::Composer& composer,
-@@ -1272,7 +2921,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +2932,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -28295,7 +28312,7 @@ index fd03a6c0c..d87b7c291 100644
      }
    }
  
-@@ -1287,18 +2936,38 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,18 +2947,38 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -28336,7 +28353,7 @@ index fd03a6c0c..d87b7c291 100644
    // All candidate words
    if (CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      FillAllCandidateWords(output->mutable_all_candidate_words());
-@@ -1315,10 +2984,113 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +2995,113 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -28450,7 +28467,7 @@ index fd03a6c0c..d87b7c291 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,9 +3105,31 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +3116,31 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
@@ -28482,7 +28499,7 @@ index fd03a6c0c..d87b7c291 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1542,6 +3336,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
+@@ -1542,6 +3347,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
  }
  }  // namespace
  
@@ -28501,7 +28518,7 @@ index fd03a6c0c..d87b7c291 100644
  void EngineConverter::AppendCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
  
-@@ -1562,15 +3368,65 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,15 +3379,65 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -28571,7 +28588,7 @@ index fd03a6c0c..d87b7c291 100644
        candidate_list_visible_ = true;
      }
    }
-@@ -1621,6 +3477,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +3488,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -28587,7 +28604,7 @@ index fd03a6c0c..d87b7c291 100644
    AppendCandidateList();
  }
  
-@@ -1630,6 +3495,16 @@ int EngineConverter::GetCandidateIndexForConverter(
+@@ -1630,6 +3506,16 @@ int EngineConverter::GetCandidateIndexForConverter(
    // If segment_index does not point to the focused segment, the value
    // should be always zero.
    if (segment_index != segment_index_) {
@@ -28604,7 +28621,7 @@ index fd03a6c0c..d87b7c291 100644
      return 0;
    }
    return candidate_list_.focused_id();
-@@ -1675,8 +3550,22 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
+@@ -1675,8 +3561,22 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
  
  void EngineConverter::FillConversion(commands::Preedit* preedit) const {
    DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -28628,7 +28645,7 @@ index fd03a6c0c..d87b7c291 100644
  }
  
  void EngineConverter::FillResult(commands::Result* result) const {
-@@ -1708,10 +3597,51 @@ void EngineConverter::FillCandidateWindow(
+@@ -1708,10 +3608,51 @@ void EngineConverter::FillCandidateWindow(
      return;
    }
  
@@ -28683,7 +28700,7 @@ index fd03a6c0c..d87b7c291 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1800,6 +3730,16 @@ void EngineConverter::FillAllCandidateWords(
+@@ -1800,6 +3741,16 @@ void EngineConverter::FillAllCandidateWords(
                   << ", segments_size: " << segments_.conversion_segments_size();
      return;
    }
@@ -28700,7 +28717,7 @@ index fd03a6c0c..d87b7c291 100644
    const Segment& segment = segments_.conversion_segment(segment_index_);
    output::FillAllCandidateWords(segment, candidate_list_, category, candidates);
  }
-@@ -1820,15 +3760,536 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,22 +3771,545 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -29226,7 +29243,8 @@ index fd03a6c0c..d87b7c291 100644
 +  if (signature != kotori_request_signature_) KotoriInvalidateInput();
 +  kotori_request_signature_ = signature;
    request_ = std::move(request);
-   candidate_list_.set_page_size(request_->candidate_page_size());
+-  candidate_list_.set_page_size(request_->candidate_page_size());
++  candidate_list_.set_page_size(AsteriaPageSize(*request_, *config_));
  }
  
  void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
@@ -29237,7 +29255,8 @@ index fd03a6c0c..d87b7c291 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +4297,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+   use_cascading_window_ = config_->use_cascading_window();
++  candidate_list_.set_page_size(AsteriaPageSize(*request_, *config_));
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -29768,7 +29787,7 @@ index f8e3b43ec..2b1c2b6f3 100644
        config::Config::SelectionShortcut selection_shortcut) = 0;
  
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 808058c64..a8fa3a8db 100644
+index 808058c64..f9e14bf9c 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
 @@ -43,12 +43,19 @@
@@ -29894,7 +29913,35 @@ index 808058c64..a8fa3a8db 100644
  TEST_F(EngineConverterTest, AppendCandidateListForRequestTypes) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -3970,6 +4038,1009 @@ TEST_F(EngineConverterTest, PredictWithContext) {
+@@ -3810,6 +3878,27 @@ TEST_F(EngineConverterTest, CandidatePageSize) {
+   EXPECT_EQ(GetCandidateList(converter).page_size(), kPageSize);
+ }
+ 
++// Asteria: 文字や行間を大きくしたら、窓が画面に収まるように、一度に出す候補を減らす(docs/adr/0143)。
++TEST_F(EngineConverterTest, AsteriaPageSizeFollowsTheWindowLook) {
++  const auto page_size = [&](uint32_t font_size, uint32_t line_gap) {
++    auto config = std::make_shared<config::Config>(*config_);
++    config->set_asteria_candidate_font_size(font_size);
++    config->set_asteria_candidate_line_gap(line_gap);
++    EngineConverter converter(std::make_shared<MockConverter>(), request_,
++                              config_);
++    converter.SetConfig(config);
++    return GetCandidateList(converter).page_size();
++  };
++  EXPECT_EQ(page_size(14, 2), 9);
++  EXPECT_EQ(page_size(10, 0), 9);
++  EXPECT_EQ(page_size(24, 2), 9);
++  EXPECT_EQ(page_size(30, 4), 7);
++  EXPECT_EQ(page_size(40, 20), 4);
++  request_->set_candidate_page_size(12);
++  EXPECT_EQ(page_size(14, 2), 12);
++  EXPECT_EQ(page_size(40, 20), 4);
++}
++
+ // Test output.result.tokens is filled on commit.
+ TEST_F(EngineConverterTest, ResultTokens) {
+   auto mock_converter = std::make_shared<MockConverter>();
+@@ -3970,6 +4059,1009 @@ TEST_F(EngineConverterTest, PredictWithContext) {
    EXPECT_TRUE(converter.Predict(*composer_, context));
  }
  
@@ -30904,7 +30951,7 @@ index 808058c64..a8fa3a8db 100644
  TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
    auto mock_converter = std::make_shared<MockConverter>();
    EngineConverter converter(mock_converter, request_, config_);
-@@ -4822,5 +5893,1634 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
+@@ -4822,5 +5914,1634 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
    EXPECT_EQ(consumed_key_size, Util::CharsLen("きょうは"));
  }
  
@@ -34996,10 +35043,10 @@ index 000000000..3e5eeacf3
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..98c154bb7
+index 000000000..feb28f2cb
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -0,0 +1,808 @@
+@@ -0,0 +1,813 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの間で、設定と状態を JSON でやり取りする(docs/adr/0084)。
 +
@@ -35106,6 +35153,10 @@ index 000000000..98c154bb7
 +    {"asteria_release_idle_gpu", 0, 0},
 +    {"asteria_candidate_theme", 0, 2},
 +    {"asteria_settings_theme", 0, 2},
++    {"asteria_candidate_numbers", 0, 0},
++    {"asteria_candidate_font_size", 10, 40},
++    {"asteria_candidate_line_gap", 0, 20},
++    {"asteria_candidate_highlight", 0, 6},
 +    {"asteria_space_skips_reading_top", 0, 0},
 +    {"asteria_doubtful_words_first", 0, 0},
 +    {"asteria_switchless", 0, 0},
@@ -35475,6 +35526,7 @@ index 000000000..98c154bb7
 +      {"romanTableCustomized", !base_.custom_roman_table().empty()},
 +      {"keymapKeys", KeymapKeys()},
 +      {"highContrast", KotoriHighContrast()},
++      {"accent", QString::fromStdString(AsteriaWindowsAccentColor())},
 +  };
 +}
 +
@@ -35513,7 +35565,7 @@ index 000000000..98c154bb7
 +  if (config.session_keymap() == config::Config::CUSTOM &&
 +      config.custom_keymap_table().empty()) {
 +    return Fail(QString::fromUtf8(
-+        "キーの割り当てが未作成。先に「カスタマイズ」で作成"));
++        "キー設定が未作成。先に「キーの個別カスタマイズ」で作成"));
 +  }
 +  // 次に開いたアプリから効く項目は、そのことを知らせる。
 +  QJsonArray notices;
@@ -35656,7 +35708,7 @@ index 000000000..98c154bb7
 +    return Fail(QString::fromUtf8("知らない消し方です: ") + what);
 +  }
 +  if (!done) {
-+    return Fail(QString::fromUtf8("消去に失敗。変換エンジンが停止中"));
++    return Fail(QString::fromUtf8("削除に失敗。変換エンジンが停止中"));
 +  }
 +  return Ok();
 +}
@@ -35760,7 +35812,7 @@ index 000000000..98c154bb7
 +  const QString path = QString::fromStdString(kotori::ExtraModelPath(*m));
 +  QFile::remove(path + ".part");  // 前の版で受け取りの途中だったもの
 +  if (QFile::exists(path) && !QFile::remove(path)) {
-+    return Fail(QString::fromUtf8("消去に失敗。変換エンジンが使用中の可能性"));
++    return Fail(QString::fromUtf8("削除に失敗。変換エンジンが使用中の可能性"));
 +  }
 +  // 消したモデルの段階を選んでいたら、Standard に戻す。
 +  if (base_.kotori_lm_quality() == m->tier) {
@@ -35913,10 +35965,10 @@ index 000000000..ef38805a0
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..279cf0d87
+index 000000000..f46101866
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,785 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -35929,7 +35981,9 @@ index 000000000..279cf0d87
 +#include <QJsonObject>
 +#include <QSettings>
 +#include <QTemporaryDir>
++#include <initializer_list>
 +#include <string>
++#include <utility>
 +#include <vector>
 +
 +#include "base/file_util.h"
@@ -36096,6 +36150,41 @@ index 000000000..279cf0d87
 +                  .value("ok")
 +                  .toBool());
 +  EXPECT_EQ(stored.asteria_candidate_theme(), 1);
++}
++
++TEST_F(KotoriSettingsBridgeTest, CandidateWindowLookIsSavedWithinItsRange) {
++  // issue #547。初めの値は、番号を出す・14・2・虹色。
++  KotoriSettingsBridge bridge(&client_, &host_, reminder_);
++  QJsonObject config = Load(bridge).value("config").toObject();
++  EXPECT_TRUE(config.value("asteria_candidate_numbers").toBool());
++  EXPECT_EQ(config.value("asteria_candidate_font_size").toInt(-1), 14);
++  EXPECT_EQ(config.value("asteria_candidate_line_gap").toInt(-1), 2);
++  EXPECT_EQ(config.value("asteria_candidate_highlight").toInt(-1), 0);
++  EXPECT_CALL(client_, SetConfig(_)).Times(0);
++  for (const auto &[name, value] : std::initializer_list<std::pair<const char *, int>>{
++           {"asteria_candidate_font_size", 9}, {"asteria_candidate_font_size", 41},
++           {"asteria_candidate_line_gap", 21}, {"asteria_candidate_highlight", 7}}) {
++    QJsonObject wrong = config;
++    wrong[name] = value;
++    EXPECT_FALSE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", wrong}})
++                     .value("ok")
++                     .toBool())
++        << name << value;
++  }
++  ::testing::Mock::VerifyAndClearExpectations(&client_);
++  config["asteria_candidate_numbers"] = false;
++  config["asteria_candidate_font_size"] = 40;
++  config["asteria_candidate_line_gap"] = 20;
++  config["asteria_candidate_highlight"] = 6;
++  config::Config stored;
++  EXPECT_CALL(client_, SetConfig(_)).WillOnce(DoAll(SaveArg<0>(&stored), Return(true)));
++  EXPECT_TRUE(bridge.Handle(QJsonObject{{"op", "save"}, {"config", config}})
++                  .value("ok")
++                  .toBool());
++  EXPECT_FALSE(stored.asteria_candidate_numbers());
++  EXPECT_EQ(stored.asteria_candidate_font_size(), 40);
++  EXPECT_EQ(stored.asteria_candidate_line_gap(), 20);
++  EXPECT_EQ(stored.asteria_candidate_highlight(), 6);
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, SettingsThemeIsSavedAndLimitedToThreeChoices) {
@@ -36667,10 +36756,10 @@ index 000000000..279cf0d87
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
 new file mode 100644
-index 000000000..113c8ddd3
+index 000000000..f3274fce7
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,479 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -36685,6 +36774,7 @@ index 000000000..113c8ddd3
 +#include <QStringList>
 +#include <algorithm>
 +#include <array>
++#include <cstdio>
 +#include <map>
 +#include <string>
 +
@@ -36708,8 +36798,23 @@ index 000000000..113c8ddd3
 +  return ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
 +         (hc.dwFlags & HCF_HIGHCONTRASTON);
 +}
++
++std::string AsteriaWindowsAccentColor() {
++  DWORD value = 0;  // 0xAABBGGRR
++  DWORD size = sizeof(value);
++  if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
++                     L"AccentColor", RRF_RT_REG_DWORD, nullptr, &value,
++                     &size) != ERROR_SUCCESS) {
++    return "";
++  }
++  char text[8];
++  std::snprintf(text, sizeof(text), "#%02x%02x%02x", GetRValue(value),
++                GetGValue(value), GetBValue(value));
++  return text;
++}
 +#else
 +bool KotoriHighContrast() { return false; }
++std::string AsteriaWindowsAccentColor() { return ""; }
 +#endif  // _WIN32
 +
 +double KotoriGpuVramGb() {
@@ -37136,10 +37241,10 @@ index 000000000..113c8ddd3
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_settings_data.h b/src/gui/config_dialog/kotori_settings_data.h
 new file mode 100644
-index 000000000..c02bbad42
+index 000000000..a7bcbfff6
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_data.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,118 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 設定画面(Qt の画面と HTML の画面)が共有する、AI の状態・GPU・使い方の数字(docs/adr/0084)。
 +
@@ -37173,6 +37278,9 @@ index 000000000..c02bbad42
 +// Windows のハイコントラストが有効か。有効なら Asteria の配色を当てず、Windows の配色に従う
 +// (docs/adr/0028、改善案 14)。
 +bool KotoriHighContrast();
++
++// Windows のアクセントカラー(「#0078d4」の形)。読めなければ空。変換ウィンドウの見本に使う(docs/adr/0143)。
++std::string AsteriaWindowsAccentColor();
 +
 +// この PC の GPU の名前と VRAM を 1 行で(設定画面に出す)。
 +std::string KotoriGpuSummary();
@@ -38027,7 +38135,7 @@ index 000000000..df333ac86
 +</RCC>
 diff --git a/src/gui/config_dialog/web/index.html b/src/gui/config_dialog/web/index.html
 new file mode 100644
-index 000000000..a380afe06
+index 000000000..15f4a64b4
 --- /dev/null
 +++ b/src/gui/config_dialog/web/index.html
 @@ -0,0 +1,64 @@
@@ -38043,7 +38151,7 @@ index 000000000..a380afe06
 +<body>
 +  <div class="loading" id="loading" role="status">
 +    <div class="spinner" aria-hidden="true"></div>
-+    <div>設定を読み込んでいます…</div>
++    <div>設定を読み込み中…</div>
 +  </div>
 +
 +  <div class="app" id="app" hidden>
@@ -38080,13 +38188,13 @@ index 000000000..a380afe06
 +    <p class="dialog-text" id="keypick-text" role="status"></p>
 +    <div class="keypick-common" id="keypick-common"></div>
 +    <div class="dialog-actions">
-+      <button class="btn" id="keypick-cancel" type="button">やめる</button>
++      <button class="btn" id="keypick-cancel" type="button">キャンセル</button>
 +    </div>
 +  </dialog>
 +
 +  <dialog id="diagnostics" class="wide" aria-labelledby="diag-title">
 +    <h2 class="dialog-title" id="diag-title">診断情報</h2>
-+    <p class="dialog-text">不具合の報告に添えてください。入力した文字は含みません。自動では送りません。</p>
++    <p class="dialog-text">不具合の報告に添えてください。入力した文字は含みません。自動では送信しません。</p>
 +    <textarea class="diag" id="diag-text" readonly aria-label="診断情報の中身"></textarea>
 +    <div class="dialog-actions">
 +      <button class="btn" id="diag-close">閉じる</button>
@@ -38097,10 +38205,10 @@ index 000000000..a380afe06
 +</html>
 diff --git a/src/gui/config_dialog/web/settings.css b/src/gui/config_dialog/web/settings.css
 new file mode 100644
-index 000000000..303d62b81
+index 000000000..c9ede3944
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.css
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,717 @@
 +/* Asteria の設定画面(docs/adr/0084、0116)。
 +   1 枚の面に、左の一覧と、まとまりごとの行を置く。虹色は、いま見ているページ・オンのスイッチ・思考時間・いちばん押してほしい
 +   ボタン・「Asteria」の三日月にだけ使い、ほかの印は 1 色(--accent)にする。動きは、触ったところが応えるときだけに使う。明るい・暗いは Windows か「配色」の設定に従い、
@@ -38226,7 +38334,7 @@ index 000000000..303d62b81
 +  inset: 0 0 auto;
 +  height: 32px;
 +  border-radius: var(--radius-s);
-+  background: linear-gradient(170deg, var(--rainbow)) 0 calc(var(--at, 0) * var(--row) * -1) / 100% calc(var(--row) * 5);
++  background: linear-gradient(170deg, var(--rainbow)) 0 calc(var(--at, 0) * var(--row) * -1) / 100% calc(var(--row) * 6);
 +  transform: translateY(calc(var(--at, 0) * var(--row)));
 +  transition: transform .42s var(--spring), background-position .42s var(--ease), opacity .15s;
 +}
@@ -38754,12 +38862,76 @@ index 000000000..303d62b81
 +  .dot { forced-color-adjust: none; border: 1px solid CanvasText; }
 +  .update-changes li::before { forced-color-adjust: none; background: CanvasText; }
 +}
++
++/* ---------- 変換窓 ---------- */
++.page:has(.split) { max-width: 860px; }
++.split { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 24px; align-items: start; margin-top: 20px; }
++.split-main > .group:first-child { margin-top: 0; }
++.sample { position: sticky; top: 14px; margin-top: 28px; min-height: 330px; }
++/* 横に並べる幅がないときは、見本を上に置く */
++@media (max-width: 860px) {
++  .split { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 0; }
++  .sample { position: static; order: -1; margin-top: 14px; min-height: 0; }
++}
++.cw-line { font-size: 16px; line-height: 24px; margin-bottom: 6px; }
++.cw-line b { font-weight: 400; border-bottom: 2px solid currentColor; }
++.cw { width: max-content; min-width: 130px; margin-left: 48px; border: 1px solid; border-radius: 8px; font-family: "Yu Gothic UI", sans-serif; line-height: 1.35; }
++.cw.dark { background: #1e1e20; color: #f5f5f7; border-color: #424244; --sub: #8e8e93; --sub-on: #b6b7be; }
++.cw.light { background: #fff; color: #1d1d1f; border-color: #dcdcde; --sub: #6e6e6e; --sub-on: #5d5e64; }
++.cw-row { display: flex; gap: .6em; margin: 0 3px; padding: var(--pad) 8px; border-radius: 5px; }
++.cw-row:first-child { margin-top: 3px; }
++.cw-row.on { background: var(--fill); }
++.cw-no { color: var(--sub); min-width: .6em; font-variant-numeric: tabular-nums; }
++.cw-row.on .cw-no { color: var(--sub-on); }
++.cw-foot { color: var(--sub); font-size: .8em; text-align: right; padding: 2px 8px 3px; }
++.num-in { width: 48px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-s); background: var(--fill); text-align: center; font-variant-numeric: tabular-nums; cursor: text; -webkit-user-select: text; user-select: text; }
++.swatch-wrap { display: flex; align-items: center; gap: 12px; }
++.swatches { display: flex; gap: 8px; }
++.swatches button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; }
++.swatches button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
++.winlogo { width: 10px; height: 10px; background: linear-gradient(#fff, #fff) 0 0/4.5px 4.5px, linear-gradient(#fff, #fff) 100% 0/4.5px 4.5px, linear-gradient(#fff, #fff) 0 100%/4.5px 4.5px, linear-gradient(#fff, #fff) 100% 100%/4.5px 4.5px; background-repeat: no-repeat; }
++
++/* ---------- 画面つきの説明(？) ---------- */
++.label-line { display: flex; align-items: center; gap: 4px; }
++.help { flex: none; position: relative; width: 24px; height: 20px; padding: 0; border: 0; background: none; color: var(--text-2); font: 600 11px/16px var(--font); }
++.help::before { content: ""; position: absolute; inset: 2px 4px; border: 1px solid var(--track); border-radius: 50%; }
++.help:hover, .help[aria-expanded="true"] { color: var(--accent-label); }
++.help:hover::before, .help[aria-expanded="true"]::before { border-color: var(--accent-label); }
++.help-box { position: fixed; z-index: 40; width: 320px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 14px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-pop); animation: dialog-in .16s var(--ease); }
++.help-box.wide { width: 540px; max-width: calc(100vw - 16px); }
++.help-box p { margin: 0 0 10px; font-size: 13px; line-height: 19px; }
++.h-cases { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
++.h-case { display: grid; align-content: start; gap: 8px; }
++.h-case b { font-size: 12px; line-height: 16px; font-weight: 600; }
++.h-case > small { color: var(--text-2); font-size: 12px; line-height: 16px; }
++.h-step { display: grid; gap: 4px; animation: page-in .3s var(--ease) calc(var(--i) * .28s) backwards; }
++.h-step.side { grid-template-columns: minmax(56px, max-content) minmax(0, 1fr); gap: 8px; align-items: start; }
++.h-step.side .h-keys { padding-top: 10px; }
++.h-keys { display: flex; gap: 4px; }
++.h-keys kbd, .h-keys code { font: 11px/18px var(--font); padding: 0 7px; border-radius: 5px; background: var(--fill); }
++.h-keys code { background: none; padding: 0; color: var(--text-2); font-size: 12px; }
++.h-screen { min-height: 38px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); }
++.h-line { font-size: 14px; line-height: 22px; white-space: nowrap; }
++.h-hl { color: #000; background: #d6e8fb; border-bottom: 2px solid #0a6fe0; }
++.h-pre { border-bottom: 1px dashed var(--text-2); }
++.h-bad { text-decoration: underline dotted #ff453a 2px; text-underline-offset: 4px; }
++.h-pre:has(.h-bad) { border: 0; }
++.h-fixed { color: #ffaa3c; font-weight: 700; }
++:root[data-theme="light"] .h-fixed { color: #c85c00; }
++.h-sel { background: #0a6fe0; color: #fff; }
++.h-caret { display: inline-block; width: 1px; height: 16px; margin-left: 1px; vertical-align: -3px; background: var(--text); }
++.h-list { width: max-content; max-width: 100%; margin-top: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 12px; line-height: 20px; }
++.h-list div { padding: 0 8px; border-radius: 4px; }
++.h-list .on { background: linear-gradient(90deg, rgba(41,151,255,.3), rgba(142,123,255,.3) 38%, rgba(191,90,242,.3) 62%, rgba(255,55,95,.3)); }
++.h-list small { margin-left: 12px; color: var(--text-2); }
++.h-mode { width: 24px; margin-top: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); text-align: center; font-size: 13px; line-height: 22px; }
++@media (forced-colors: active) { .help-box { border: 1px solid CanvasText; } .h-hl, .h-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..3da46dde4
+index 000000000..0e4c8a3fa
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
-@@ -0,0 +1,1602 @@
+@@ -0,0 +1,1847 @@
 +// Asteria の設定画面(docs/adr/0084)。
 +// 設定は変えたらすぐ保存する(元に戻すときは同じ所で戻す)。保存・読み込みは WebView2 の
 +// メッセージで mozc_tool の KotoriSettingsBridge に頼む。WebView2 の外(ブラウザーでの確認)では
@@ -38797,6 +38969,7 @@ index 000000000..3da46dde4
 +    input: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10"/>',
 +    convert: '<path d="M4 5h9M8.5 3v2M6 5c0 4 3 7 7 8M11 5c-1 4-4 7-7 8M14 21l4-10 4 10M15.5 17.5h5"/>',
 +    other: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/>',
++    win: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3.5 9.5h17M7 13.5h8M7 16.8h5"/>',
 +    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
 +    updown: '<path d="M8.5 10 12 6.5l3.5 3.5M8.5 14l3.5 3.5 3.5-3.5"/>',
 +    open: '<path d="M8 4l8 8-8 8"/>',
@@ -38860,10 +39033,10 @@ index 000000000..3da46dde4
 +  const THINK_PRESETS = [
 +    null,
 +    { name: '最速' },
-+    { name: 'とても速い' },
-+    { name: '速い' },
-+    { name: 'やや速い' },
-+    { name: 'やや標準' },
++    { name: '高速' },
++    { name: '速め' },
++    { name: 'やや速め' },
++    { name: 'バランス' },
 +    { name: '標準' },
 +    { name: 'じっくり' },
 +    { name: '最大' },
@@ -38935,7 +39108,7 @@ index 000000000..3da46dde4
 +      groups: [
 +        {
 +          title: 'AI', items: [
-+            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換を使う', desc: 'オフでは Mozc と同じ変換になります。' },
++            { type: 'switch', key: 'kotori_lm_enabled', label: 'AI 変換', was: 'AI 変換を使う', desc: 'オフのときは Mozc と同じ変換です。' },
 +            {
 +              // docs/adr/0119。使える GPU がない PC では、軽量で動いていることをそのまま見せる。
 +              type: 'segmented', key: 'asteria_ai_model', label: 'AI モデル',
@@ -38946,22 +39119,22 @@ index 000000000..3da46dde4
 +                if (onlyIntegratedGpu()) cfg().asteria_accurate_on_integrated_gpu = v === 0;
 +              },
 +              desc: () => {
-+                if (noUsableGpu()) return 'この PC の GPU では、高精度を動かせません。';
-+                if (onlyIntegratedGpu()) return 'この PC(内蔵 GPU)では、軽量のほうが速く、正しく変換できることがあります。';
-+                return '軽量は GPU を使いません。選ぶとすぐに替わります。';
++                if (noUsableGpu()) return 'この PC の GPU は高精度に対応していません。';
++                if (onlyIntegratedGpu()) return '内蔵 GPU では、軽量のほうが速く正確な場合があります。';
++                return '軽量は GPU を使いません。すぐに切り替わります。';
 +              },
 +              search: '内蔵 専用 VRAM メモリ 節約 ゲーム 軽い 速い Eco 変換の品質',
 +              disabledWhen: () => !cfg().kotori_lm_enabled || noUsableGpu(),
 +            },
 +            {
 +              // docs/adr/0133。選べる GPU が 2 つ以上あるときだけ出す。選んだ GPU が今はなくても、その名前を見せる。
-+              type: 'select', key: 'asteria_gpu', label: 'AI を動かす GPU', text: true,
++              type: 'select', key: 'asteria_gpu', label: '使用する GPU', was: 'AI を動かす GPU', text: true,
 +              options: () => {
 +                const names = gpus().slice();
 +                if (cfg().asteria_gpu && !names.includes(cfg().asteria_gpu)) names.push(cfg().asteria_gpu);
 +                return [['', '自動'], ...names.map((name) => [name, name])];
 +              },
-+              desc: '自動では、メモリのいちばん大きい GPU で動かします。',
++              desc: '自動のときは、メモリが最大の GPU を使います。',
 +              search: 'グラフィック ゲーム 画像生成 2 枚 専用 VRAM',
 +              when: () => gpus().length > 1 || !!cfg().asteria_gpu,
 +              disabledWhen: () => !cfg().kotori_lm_enabled || lightAi(),
@@ -38974,32 +39147,57 @@ index 000000000..3da46dde4
 +          ],
 +        },
 +        {
-+          // docs/adr/0123
-+          title: '打っている間', items: [
++          title: '修正・校正', items: [
 +            {
-+              type: 'switch', key: 'asteria_show_predictions', label: '変換の結果を出す',
++              type: 'segmented', key: 'asteria_doubtful_words_first', label: '修正を始める位置', was: '間違っていそうな言葉から直す',
++              options: [[1, '誤変換らしい箇所'], [0, '文の先頭']],
++              value: () => (cfg().kotori_lm_enabled && cfg().asteria_doubtful_words_first ? 1 : 0),
++              set: (v) => { cfg().asteria_doubtful_words_first = v === 1; },
++              desc: () => {
++                if (!cfg().kotori_lm_enabled) return 'AI 変換がオフのときは、文の先頭から修正します。';
++                return cfg().asteria_doubtful_words_first
++                  ? 'もう一度 Space を押すと、AI が怪しいと判断した言葉から順に変わります。長い文をまとめて変換する人向けです。'
++                  : 'もう一度 Space を押すと、文の先頭の言葉が変わります。前から順番に確認する人向けです。';
++              },
++              search: '文全体 文節 フォーカス 太い線 スペース 順番 矢印 誤変換 先頭',
++              disabledWhen: () => !cfg().kotori_lm_enabled,
++            },
++            {
++              type: 'segmented', key: 'asteria_mistake_action', label: '文章校正', was: '言葉の間違い',
++              options: [[0, '下線を表示'], [1, '自動修正'], [2, 'オフ']],
++              desc: () => ['赤い点線を表示します。変換後に Space で修正できます。', '変換時に自動で修正します。Esc で元に戻せます。', ''][cfg().asteria_mistake_action] || '',
++              example: '来れますか → 来られますか',
++              search: '校正 誤用 ら抜き 二重敬語 曜日 赤い点線 スペース タブ Tab 仕事 ビジネス',
++            },
++          ],
++        },
++        {
++          // docs/adr/0123
++          title: 'プレビュー', items: [
++            {
++              type: 'switch', key: 'asteria_show_predictions', label: '変換プレビュー', was: '変換の結果を出す',
 +              example: 'きょうはいいてんき → 今日はいい天気',
-+              desc: '手を止めると、打った文字の下に、Space で出る文を 1 行で出します。', search: '予測 サジェスト リアルタイム 窓 消す 非表示 思考中',
++              desc: '入力が止まると、Space で出る変換結果を 1 行で表示します。', search: '予測 サジェスト リアルタイム 窓 消す 非表示 思考中',
 +              get: () => cfg().asteria_show_predictions && cfg().use_realtime_conversion,
 +              set: (v) => { cfg().asteria_show_predictions = v; cfg().use_realtime_conversion = v; },
 +            },
 +            {
 +              // docs/adr/0131
-+              type: 'switch', key: 'asteria_suggest_past_inputs', label: '前に入力した文を先に出す',
++              type: 'switch', key: 'asteria_suggest_past_inputs', label: '入力履歴を優先表示', was: '前に入力した文を先に出す',
 +              example: 'おせ → お世話になっております',
-+              desc: '1 文字目から、変換の結果の上に並べます。Tab で選べます。', search: '予測 サジェスト 入力履歴 候補 学習',
++              desc: '1 文字目から、変換結果の上に表示します。Tab で選択できます。', search: '予測 サジェスト 入力履歴 候補 学習',
 +            },
 +          ],
 +        },
 +        {
-+          title: 'Tab キー', items: [
++          title: '予測変換(Tab キー)', items: [
 +            {
-+              type: 'switch', key: 'use_history_suggest', label: '前に入力した文から続きを出す',
-+              desc: 'Tab を押すと、ほかの候補と、続きの文を作ります。', search: '予測 サジェスト 入力履歴 続き 生成中 タブ',
++              type: 'switch', key: 'use_history_suggest', label: '入力履歴から予測', was: '前に入力した文から続きを出す',
++              desc: 'Tab を押すと、別の候補と続きの文を表示します。', search: '予測 サジェスト 入力履歴 続き 生成中 タブ',
 +            },
-+            { type: 'switch', key: 'use_dictionary_suggest', label: '辞書と AI で続きを作る', search: '予測 サジェスト 続き タブ' },
++            { type: 'switch', key: 'use_dictionary_suggest', label: '辞書と AI から予測', was: '辞書と AI で続きを作る', search: '予測 サジェスト 続き タブ' },
 +            {
-+              type: 'stepper', key: 'suggestions_size', label: '続きの文の数', min: 1, max: 9, unit: '件', search: '予測の候補数 タブ',
++              type: 'stepper', key: 'suggestions_size', label: '予測候補の数', was: '続きの文の数', min: 1, max: 9, unit: '件', search: '予測の候補数 タブ',
 +              disabledWhen: () => !cfg().use_history_suggest && !cfg().use_dictionary_suggest,
 +            },
 +          ],
@@ -39007,82 +39205,69 @@ index 000000000..3da46dde4
 +        {
 +          title: 'MultiType', items: [
 +            {
-+              type: 'switch', key: 'asteria_switchless', label: '切り替えずに日本語と英語を打つ',
++              type: 'switch', key: 'asteria_switchless', label: '日英ミックス入力', was: '切り替えずに日本語と英語を打つ',
 +              example: 'kyouhagoogledekensaku → きょうはgoogleでけんさく',
 +              disabledWhen: () => cfg().preedit_method !== 0, search: 'MultiType マルチタイプ 半角 全角 英数 自動 切り替えなし入力',
 +            },
 +            {
 +              // docs/adr/0120
-+              type: 'segmented', key: 'asteria_multi_type_start', label: '打ち始め',
++              type: 'segmented', key: 'asteria_multi_type_start', label: '入力開始時の表示', was: '打ち始め',
 +              options: [[0, 'ローマ字'], [1, 'ひらがな']],
-+              desc: 'ローマ字では、日本語と分かるまで、打った英字のまま出します。', search: 'MultiType マルチタイプ 英字 初め 既定',
++              desc: 'ローマ字では、日本語と判定するまで英字のまま表示します。', search: 'MultiType マルチタイプ 英字 初め 既定',
 +              disabledWhen: () => cfg().preedit_method !== 0 || !cfg().asteria_switchless,
 +            },
 +          ],
 +        },
 +        {
-+          title: '入力中', items: [
++          title: '入力アシスト', items: [
 +            {
 +              type: 'switch', key: 'kotori_live_conversion', label: 'ライブ変換',
-+              desc: '打つ手が止まると、変換した文に替わります。', disabledWhen: () => !cfg().kotori_lm_enabled,
++              desc: '入力が止まると、自動で変換後の文になります。', disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            {
 +              // docs/adr/0136
-+              type: 'segmented', key: 'asteria_live_delay_ms', label: '替わるまでの時間',
++              type: 'segmented', key: 'asteria_live_delay_ms', label: '変換までの待ち時間', was: '替わるまでの時間',
 +              options: [[0, 'すぐ'], [300, '0.3 秒'], [500, '0.5 秒'], [1000, '1 秒'], [2000, '2 秒']],
 +              search: 'ライブ変換 遅延 待つ 遅らせる', sub: true,
 +              when: () => cfg().kotori_live_conversion, disabledWhen: () => !cfg().kotori_lm_enabled,
 +            },
 +            {
-+              type: 'switch', key: 'kotori_romaji_english', label: '英語の名前をローマ字のまま打つ',
++              type: 'switch', key: 'kotori_romaji_english', label: '英語の名称を自動認識', was: '英語の名前をローマ字のまま打つ',
 +              example: 'ubuntuwoirete → Ubuntuを入れて',
 +            },
-+            { type: 'switch', key: 'use_auto_conversion', label: '句読点を打ったら変換する', search: '自動で変換 変換する記号' },
++            { type: 'switch', key: 'use_auto_conversion', label: '句読点で自動変換', was: '句読点を打ったら変換する', search: '自動で変換 変換する記号' },
 +            {
-+              type: 'checks', key: 'auto_conversion_key', label: '変換する記号',
++              type: 'checks', key: 'auto_conversion_key', label: '対象の記号', was: '変換する記号',
 +              bits: [[1, '。', '句点'], [2, '、', '読点'], [4, '?', '疑問符'], [8, '!', '感嘆符']],
 +              sub: true, when: () => cfg().use_auto_conversion,
 +            },
 +          ],
 +        },
 +        {
-+          title: '候補', items: [
++          title: '変換候補', items: [
 +            {
-+              type: 'toggles', label: '候補に出すもの', search: '特別な変換',
++              type: 'toggles', label: '候補の種類', was: '候補に出すもの', search: '特別な変換',
 +              chips: [
-+                ['use_single_kanji_conversion', '漢字 1 字', 'か → 火・課・蚊'],
++                ['use_single_kanji_conversion', '単漢字', 'か → 火・課・蚊'],
 +                ['use_symbol_conversion', '記号', 'やじるし → →・⇒'],
 +                ['use_emoticon_conversion', '顔文字', 'かおもじ → (^_^)'],
 +                ['use_emoji_conversion', '絵文字', 'はーと → ❤'],
-+                ['use_t13n_conversion', 'カタカナ語の英語', 'こんぴゅーたー → computer'],
-+                ['use_zip_code_conversion', '郵便番号の住所', '100-0001 → 東京都千代田区千代田'],
-+                ['use_date_conversion', '日付と時刻', 'きょう → 今日の日付'],
-+                ['use_number_conversion', '数字の書き方', '12 → 十二・Ⅻ'],
++                ['use_t13n_conversion', 'カタカナ語の英語表記', 'こんぴゅーたー → computer'],
++                ['use_zip_code_conversion', '郵便番号から住所', '100-0001 → 東京都千代田区千代田'],
++                ['use_date_conversion', '日付・時刻', 'きょう → 今日の日付'],
++                ['use_number_conversion', '数字の表記', '12 → 十二・Ⅻ'],
 +                ['use_calculator', '計算', '1+2= → 3'],
-+                ['use_spelling_correction', '読みの覚え違い', '間違えて覚えやすい読みを直した語'],
-+                ['use_local_usage_dictionary', '言葉の使い分け', '候補の横に意味を出す'],
++                ['use_spelling_correction', '読み間違いの補正', 'ふいんき → 雰囲気'],
++                ['use_local_usage_dictionary', '用例・使い分け', '候補の横に意味を表示'],
 +              ],
 +            },
 +            {
-+              type: 'switch', key: 'kotori_homophone_hints', label: '同音語のヒント',
++              type: 'switch', key: 'kotori_homophone_hints', label: '同音異義語のヒント', was: '同音語のヒント',
 +              example: '足 ― 靴・靴下 / 脚 ― 椅子・机',
 +            },
 +            {
-+              type: 'switch', key: 'asteria_space_skips_reading_top', label: 'ひらがなのままの候補を飛ばす',
-+              desc: '1 回目の Space で、次の候補へ進みます。',
-+            },
-+            {
-+              type: 'switch', key: 'asteria_doubtful_words_first', label: '間違っていそうな言葉から直す',
-+                            example: '箸は汚い → 橋は汚い',
-+              search: '文全体 文節 フォーカス 太い線 スペース 順番 矢印',
-+              disabledWhen: () => !cfg().kotori_lm_enabled,
-+            },
-+            {
-+              type: 'segmented', key: 'asteria_mistake_action', label: '言葉の間違い',
-+              options: [[0, '知らせる'], [1, '自動で直す'], [2, '何もしない']],
-+              desc: () => ['赤い点線を引きます。変換してから Space で直ります。', '変換のときに直します。Esc で戻せます。', ''][cfg().asteria_mistake_action] || '',
-+              example: '来れますか → 来られますか',
-+              search: '校正 誤用 ら抜き 二重敬語 曜日 赤い点線 スペース タブ Tab 仕事 ビジネス',
++              type: 'switch', key: 'asteria_space_skips_reading_top', label: 'ひらがな候補をスキップ', was: 'ひらがなのままの候補を飛ばす',
++              desc: '1 番目がひらがなのままなら、次の候補から始めます。',
 +            },
 +          ],
 +        },
@@ -39094,8 +39279,8 @@ index 000000000..3da46dde4
 +        {
 +          title: '文字', items: [
 +            {
-+              type: 'select', label: '入力のしかた',
-+              options: [[0, 'ローマ字'], [1, 'かな'], [2, 'ローマ字(キーで切り替え)'], [3, 'かな(キーで切り替え)']],
++              type: 'select', label: '入力方式', was: '入力のしかた',
++              options: [[0, 'ローマ字'], [1, 'かな'], [2, 'ローマ字(キーで切り替え可)'], [3, 'かな(キーで切り替え可)']],
 +              get: () => cfg().preedit_method + (cfg().use_keyboard_to_change_preedit_method ? 2 : 0),
 +              set: (v) => {
 +                cfg().preedit_method = v % 2;
@@ -39112,66 +39297,88 @@ index 000000000..3da46dde4
 +              options: [[0, '「」・'], [1, '[]／'], [2, '「」／'], [3, '[]・']],
 +            },
 +            {
-+              type: 'select', key: 'space_character_form', label: '空白の幅',
-+              options: [[0, '入力モードに従う'], [1, 'いつも全角'], [2, 'いつも半角']],
++              type: 'select', key: 'space_character_form', label: 'スペース', was: '空白の幅',
++              options: [[0, '入力モードに連動'], [1, '常に全角'], [2, '常に半角']],
 +            },
 +            {
-+              type: 'select', key: 'numpad_character_form', label: 'テンキーの数字',
-+              options: [[0, '入力モードに従う'], [1, '全角'], [2, '半角'], [3, '直接入力']],
++              type: 'select', key: 'numpad_character_form', label: 'テンキー', was: 'テンキーの数字',
++              options: [[0, '入力モードに連動'], [1, '全角'], [2, '半角'], [3, '直接入力']],
 +            },
-+            { type: 'switch', key: 'auto_switch_composition_mode', label: '英数字を自動で半角にする' },
-+            { type: 'forms', label: '文字ごとの全角・半角', search: '文字の形 カタカナ 数字 英字 記号 前回と同じ' },
++            { type: 'switch', key: 'auto_switch_composition_mode', label: '英数字の自動半角化', was: '英数字を自動で半角にする' },
++            { type: 'forms', label: '全角・半角のカスタマイズ', was: '文字ごとの全角・半角', search: '文字の形 カタカナ 数字 英字 記号 前回と同じ' },
 +          ],
 +        },
 +        {
-+          title: 'キー', items: [
++          title: 'キー操作', items: [
 +            {
-+              type: 'select', key: 'session_keymap', label: 'キーの割り当て',
-+              options: [[-1, '既定(MS-IME と同じ)'], [2, 'MS-IME'], [1, 'ATOK'], [3, 'ことえり'], [0, '自分で変えた割り当て']],
++              type: 'select', key: 'session_keymap', label: 'キー設定', was: 'キーの割り当て',
++              options: [[-1, '標準(MS-IME 準拠)'], [2, 'MS-IME'], [1, 'ATOK'], [3, 'ことえり'], [0, 'カスタム']],
 +              filter: ([v]) => v !== 0 || state.env.keymapCustomized || cfg().session_keymap === 0,
 +            },
 +            // docs/adr/0121
-+            { type: 'keys', action: 0, label: 'オンとオフを切り替える', search: KEY_WORDS,
-+              desc: () => (keysOf(0).length || keysOf(1).length ? '' : 'オンにするキーがありません。タスクバーの「A」を押すとオンになります。') },
-+            { type: 'keys', action: 1, label: 'オンにする', desc: '何度押しても、ひらがなのままです。', search: KEY_WORDS },
-+            { type: 'keys', action: 2, label: 'オフにする', desc: '何度押しても、オフのままです。', search: KEY_WORDS },
-+            { type: 'keys', action: 3, label: '書いた文字を変換し直す', desc: '文字を選んでから押します。', search: KEY_WORDS },
++            { type: 'keys', action: 0, label: '日本語入力のオン / オフ', was: 'オンとオフを切り替える', search: KEY_WORDS,
++              desc: () => (keysOf(0).length || keysOf(1).length ? '' : 'オンにするキーが未設定です。タスクバーの「A」をクリックするとオンになります。') },
++            { type: 'keys', action: 1, label: '日本語入力をオン', was: 'オンにする', desc: '続けて押しても、オンのままです。', search: KEY_WORDS },
++            { type: 'keys', action: 2, label: '日本語入力をオフ', was: 'オフにする', desc: '続けて押しても、オフのままです。', search: KEY_WORDS },
++            { type: 'keys', action: 3, label: '再変換', was: '書いた文字を変換し直す', desc: '確定済みの文字を選択してから押します。', search: KEY_WORDS },
 +            {
-+              type: 'button', label: 'ほかのキーを 1 つずつ変える', button: '変える…', action: () => openNative('keymap'),
++              type: 'button', label: 'キーの個別カスタマイズ', was: 'ほかのキーを 1 つずつ変える', button: '編集…', action: () => openNative('keymap'),
 +            },
 +            {
-+              type: 'button', label: 'ローマ字の表', button: '変える…', action: () => openNative('romanTable'),
-+              desc: () => (state.env.romanTableCustomized ? '自分で変えた表を使っています。' : ''),
++              type: 'button', label: 'ローマ字テーブル', was: 'ローマ字の表', button: '編集…', action: () => openNative('romanTable'),
++              desc: () => (state.env.romanTableCustomized ? 'カスタムテーブルを使用中' : ''),
 +              disabledWhen: () => cfg().preedit_method !== 0,
 +            },
 +            {
-+              type: 'select', key: 'selection_shortcut', label: '数字キーで候補を選ぶ',
-+              options: [[0, '使わない'], [1, '1〜9'], [2, 'A〜L']],
++              type: 'select', key: 'selection_shortcut', label: '候補の選択キー', was: '数字キーで候補を選ぶ',
++              options: [[0, 'オフ'], [1, '数字(1〜9)'], [2, '英字(A・S・D…L)']],
 +            },
 +            {
-+              type: 'select', key: 'shift_key_mode_switch', label: 'Shift を押しながら英字を打ったとき',
-+              options: [[0, '切り替えない'], [1, '英数字にする'], [2, 'カタカナにする']],
++              type: 'select', key: 'shift_key_mode_switch', label: 'Shift+英字キー', was: 'Shift を押しながら英字を打ったとき',
++              options: [[0, 'オフ'], [1, '英数字モード'], [2, 'カタカナモード']],
 +            },
-+            { type: 'env', key: 'imeHotKeyDisabled', label: 'Ctrl+Shift でキーボードを切り替えない' },
++            { type: 'env', key: 'imeHotKeyDisabled', label: 'Ctrl+Shift のキーボード切り替えを無効化', was: 'Ctrl+Shift でキーボードを切り替えない' },
 +          ],
 +        },
 +        {
 +          title: '入力モード', items: [
-+            { type: 'switch', key: 'use_mode_indicator', label: '入力モード(あ・A)をカーソルの近くに出す' },
-+            { type: 'switch', key: 'asteria_share_input_mode', label: '入力モードをすべてのアプリで共有する' },
++            { type: 'switch', key: 'use_mode_indicator', label: 'カーソル付近にモードを表示(あ / A)', was: '入力モード(あ・A)をカーソルの近くに出す' },
++            { type: 'switch', key: 'asteria_share_input_mode', label: '入力モードを全アプリで共有', was: '入力モードをすべてのアプリで共有する' },
 +          ],
 +        },
 +      ],
 +    },
 +    {
-+      id: 'learn', title: '学習と辞書', icon: 'convert',
-+      lead: '覚えた言葉も AI も、この PC の中だけで動きます。外には送りません。',
++      id: 'window', title: '変換ウィンドウ', icon: 'win', render: renderWindow,
++      groups: [
++        {
++          title: 'レイアウト', items: [
++            { type: 'switch', key: 'asteria_candidate_numbers', label: '候補番号', was: '番号', search: '数字 キー' },
++            { type: 'number', key: 'asteria_candidate_font_size', label: '文字サイズ', was: '文字の大きさ', min: 10, max: 40, search: 'サイズ フォント' },
++            { type: 'number', key: 'asteria_candidate_line_gap', label: '行間', was: '行の間隔', min: 0, max: 20, search: '余白 高さ' },
++          ],
++        },
++        {
++          title: 'カラー', items: [
++            { type: 'swatches', key: 'asteria_candidate_highlight', label: 'ハイライト', was: '選んだ行', search: '虹色 アクセント 単色' },
++            {
++              type: 'segmented', key: 'asteria_settings_theme', also: 'asteria_candidate_theme', label: 'テーマ', was: '配色', desc: '設定画面にも適用',
++              options: [[0, '自動'], [1, 'ライト'], [2, 'ダーク']], search: '明るい 暗い 白 黒 Windows に合わせる', fallback: 0,
++            },
++          ],
++        },
++        { title: 'リセット', items: [{ type: 'button', label: '変換ウィンドウのデザイン', was: '変換窓の見た目', button: 'リセット', action: resetWindow }] },
++      ],
++    },
++    {
++      id: 'learn', title: '学習・辞書', icon: 'convert',
++      lead: '学習データも AI も、この PC の中だけで動作します。外部には送信しません。',
 +      groups: [
 +        {
 +          title: '学習', items: [
 +            {
-+              type: 'select', key: 'history_learning_level', label: '選んだ言葉を覚える',
-+              options: [[0, '覚える'], [1, '覚えた分だけ使う(新しく覚えない)'], [2, '覚えない']],
++              type: 'select', key: 'history_learning_level', label: '変換の学習', was: '選んだ言葉を覚える',
++              options: [[0, 'オン'], [1, '学習済みの内容だけ使用'], [2, 'オフ']],
 +            },
 +            {
 +              type: 'switch', key: 'incognito_mode', label: 'シークレットモード',
@@ -39185,27 +39392,27 @@ index 000000000..3da46dde4
 +          ],
 +        },
 +        {
-+          title: '誤変換の記録', items: [
++          title: '変換ログ', items: [
 +            {
-+              type: 'switch', key: 'kotori_recent_conversions', label: '直近の変換をこの PC に残す',
-+              desc: '直近の 20 件と、選び直した 300 件までです。外には送りません。',
++              type: 'switch', key: 'kotori_recent_conversions', label: '変換ログを保存', was: '直近の変換をこの PC に残す',
++              desc: '最新 20 件と、候補を選び直した 300 件まで。この PC の中だけに保存します。',
 +              search: '誤変換 報告 プライバシー',
 +            },
 +            {
-+              type: 'recent', label: '直近の変換', when: () => cfg().kotori_recent_conversions,
++              type: 'recent', label: '最近の変換', was: '直近の変換', when: () => cfg().kotori_recent_conversions,
 +              search: '誤変換 報告 候補 読み 前の文 書き出す 消す',
 +            },
 +          ],
 +        },
 +        {
-+          title: '消す', items: [
++          title: 'データの削除', items: [
 +            {
-+              type: 'button', label: '覚えた言葉', button: '消す…', danger: true, search: '学習 履歴 消去',
-+              action: () => clear('history', '覚えた言葉を消しますか?', '変換で覚えた言葉と、選び直した文をすべて消します。元には戻せません。'),
++              type: 'button', label: '学習データ', was: '覚えた言葉', button: '削除…', danger: true, search: '学習 履歴 消去 消す',
++              action: () => clear('history', '学習データを削除しますか?', '変換で学習した言葉と、候補を選び直した文をすべて削除します。この操作は取り消せません。'),
 +            },
 +            {
-+              type: 'button', label: '予測に使う入力履歴', button: '消す…', danger: true, search: '予測 消去',
-+              action: () => clear('prediction', '入力履歴をすべて消しますか?', '予測に使う入力履歴をすべて消します。元には戻せません。'),
++              type: 'button', label: '予測用の入力履歴', was: '予測に使う入力履歴', button: '削除…', danger: true, search: '予測 消去 消す',
++              action: () => clear('prediction', '入力履歴を削除しますか?', '予測変換に使う入力履歴をすべて削除します。この操作は取り消せません。'),
 +            },
 +          ],
 +        },
@@ -39215,64 +39422,122 @@ index 000000000..3da46dde4
 +      id: 'other', title: '一般', icon: 'other',
 +      groups: [
 +        {
-+          title: '見た目', items: [
++          title: '通知', items: [
 +            {
-+              // 設定画面と候補の窓(issue #353)をいつも同じ配色にする。0 = Windows に合わせる。
-+              type: 'segmented', key: 'asteria_settings_theme', also: 'asteria_candidate_theme', label: '配色',
-+              options: [[0, '自動'], [1, '明るい'], [2, '暗い']],
-+              search: 'ライト ダーク テーマ 色 白 黒 Windows に合わせる 候補の窓',
-+              fallback: 0,
-+            },
-+          ],
-+        },
-+        {
-+          title: 'お知らせ', items: [
-+            {
-+              type: 'env', key: 'autoUpdate', label: '新しい版が出たら知らせる',
-+              desc: 'パソコンを起動した後と、この画面を開いたときに、GitHub を見ます。打った文字は送りません。',
++              type: 'env', key: 'autoUpdate', label: 'アップデート通知', was: '新しい版が出たら知らせる',
++              desc: 'PC の起動後と、この画面を開いたときに、GitHub で新しいバージョンを確認します。入力した文字は送信しません。',
 +              search: '自動 更新 アップデート 通知',
 +            },
 +            {
-+              type: 'env', key: 'supportReminder', label: '使い方のふりかえりを出す',
-+              desc: 'ときどき画面の右下に、使った回数と応援のお願いを出します。',
++              type: 'env', key: 'supportReminder', label: '利用状況のお知らせ', was: '使い方のふりかえりを出す',
++              desc: '変換回数と応援のお願いを、ときどき画面の右下に表示します。',
 +            },
 +          ],
 +        },
 +        {
-+          title: 'メモリ', when: () => state.gpuVramGb >= 3, items: [
++          title: 'GPU メモリ', when: () => state.gpuVramGb >= 3, items: [
 +            {
-+              type: 'switch', key: 'asteria_release_idle_gpu', label: '打たない間、GPU のメモリを空ける',
-+              desc: '1 分打たないと空けます。次の最初の変換は、少し遅くなることがあります。', search: 'VRAM ゲーム 解放 節約',
++              type: 'switch', key: 'asteria_release_idle_gpu', label: '未使用時に GPU メモリを解放', was: '打たない間、GPU のメモリを空ける',
++              desc: '1 分間入力がないと解放します。次の最初の変換は、少し遅くなる場合があります。', search: 'VRAM ゲーム 解放 節約',
 +              when: () => state.gpuVramGb >= 3,
 +              disabledWhen: () => !cfg().kotori_lm_enabled || lightAi(),
 +            },
 +          ],
 +        },
 +        {
-+          title: '使っていない AI', when: () => (state.models || []).some((m) => m.installed), items: [
-+            { type: 'models', label: '使っていない AI', search: '追加の AI High Unreal Swallow 判定役 モデル 消す 削除 空き' },
++          title: '未使用の AI モデル', when: () => (state.models || []).some((m) => m.installed), items: [
++            { type: 'models', label: '未使用の AI モデル', was: '使っていない AI', search: '追加の AI High Unreal Swallow 判定役 モデル 消す 削除 空き' },
 +          ],
 +        },
 +        {
-+          title: '困ったとき', items: [
++          title: 'トラブルシューティング', items: [
 +            {
-+              type: 'button', label: '診断情報', button: '見る…', action: showDiagnostics,
-+              desc: '不具合の報告に使います。入力した文字は含みません。',
++              type: 'button', label: '診断情報', button: '表示…', action: showDiagnostics,
++              desc: '不具合の報告に使う情報です。入力した文字は含みません。',
 +            },
 +            {
-+              type: 'button', label: '設定をはじめの状態に戻す', button: '戻す…', danger: true, action: resetDefaults,
-+              desc: '覚えた言葉と辞書は残ります。', search: '初期設定 初期化 リセット',
++              type: 'button', label: '設定のリセット', was: '設定をはじめの状態に戻す', button: 'リセット…', danger: true, action: resetDefaults,
++              desc: '学習データと辞書は残ります。', search: '初期設定 初期化 リセット',
 +            },
 +          ],
 +        },
 +        {
-+          title: 'このアプリについて', items: [
++          title: 'アプリ情報', items: [
 +            { type: 'about', label: 'Asteria日本語入力', search: '版 バージョン ビルド 更新 アップデート ダウンロード 確かめる' },
 +          ],
 +        },
 +      ],
 +    },
 +  ];
++
++
++  const HELP = {
++    asteria_doubtful_words_first: {
++      text: '変換後にもう一度 Space を押したとき、どの言葉から直すかを選びます。',
++      cases: [
++        { name: '誤変換らしい箇所', note: 'AI が怪しいと判断した言葉から順に変わります。長い文をまとめて変換する人向け。',
++          steps: [['Space', 'ここの蕎麦屋の[箸は]汚い'], ['Space', 'ここの蕎麦屋の[橋は]汚い']] },
++        { name: '文の先頭', note: '先頭から順番に確認します。短く区切って変換する人向け。',
++          steps: [['Space', '[ここの]蕎麦屋の箸は汚い'], ['→ →', 'ここの蕎麦屋の[箸は]汚い'], ['Space', 'ここの蕎麦屋の[橋は]汚い']] },
++      ],
++    },
++    asteria_mistake_action: {
++      text: 'ら抜き言葉、二重敬語、曜日の間違いなどを見つけます。',
++      cases: [
++        { name: '下線を表示', steps: [['', '_~来れますか~_|'], ['Space', '来れますか', ['来れますか', '来られますか']], ['Space', '来^ら^れますか']] },
++        { name: '自動修正', steps: [['Space', '来^ら^れますか'], ['Esc', '来れますか']] },
++      ],
++    },
++    asteria_show_predictions: {
++      text: '入力が止まると、Space で出る変換結果を 1 行で表示します。',
++      cases: [{ steps: [['', '_きょうはいいてんき_|', ['今日はいい天気']]] }],
++    },
++    use_history_suggest: {
++      text: '入力の途中で Tab を押すと、別の候補と続きの文を表示します。',
++      cases: [{ steps: [['Tab', '_ごかくにんのほど_|', ['ご確認の程', 'ご確認のほどよろしくお願いいたします']]] }],
++    },
++    asteria_switchless: {
++      text: '半角/全角を切り替えずに、日本語と英語を続けて入力できます。かな入力でも使えます。',
++      cases: [{ steps: [['kyouhagoogledekensaku', '_きょうはgoogleでけんさく_|']] }],
++    },
++    asteria_multi_type_start: {
++      text: '行の始めで、日本語か英語かまだ分からないときの表示です。',
++      cases: [{ name: 'ローマ字', steps: [['s o', '_so_|']] }, { name: 'ひらがな', steps: [['s o', '_そ_|']] }],
++    },
++    kotori_live_conversion: {
++      text: '入力が止まると、Space を押さなくても変換後の文になります。',
++      cases: [{ steps: [['', '_きょうはいいてんき_|'], ['', '_今日はいい天気_|']] }],
++    },
++    kotori_romaji_english: {
++      text: 'ローマ字のまま続けて打った英語の名称を、英語に変換します。',
++      cases: [{ steps: [['ubuntuwoirete', ''], ['Space', 'Ubuntuを入れて']] }],
++    },
++    kotori_homophone_hints: {
++      text: '読みが同じ漢字の横に、一緒に使う言葉を表示します。',
++      cases: [{ steps: [['Space', '[足]', [['足', '靴・靴下'], ['脚', '椅子・机']]]] }],
++    },
++    asteria_space_skips_reading_top: {
++      text: '1 番目の候補がひらがなのままのとき、次の候補から始めます。',
++      cases: [{ name: 'オフ', steps: [['Space', '[こう]']] }, { name: 'オン', steps: [['Space', '[高]']] }],
++    },
++    use_mode_indicator: {
++      text: '日本語入力のオン / オフを切り替えたときに、カーソルの近くに「あ」「A」を表示します。',
++      cases: [{ steps: [['半角/全角', '|', 'あ']] }],
++    },
++    'action-3': {
++      text: '確定した文字を選択してからキーを押すと、もう一度変換できます。',
++      cases: [{ steps: [['', '<端>を渡る'], ['変換', '[端]を渡る', ['端', '橋']]] }],
++    },
++  };
++  for (const page of PAGES) for (const group of page.groups || []) for (const item of group.items) {
++    const help = HELP[item.key] || (item.type === 'keys' && HELP[`action-${item.action}`]);
++    if (!help) continue;
++    item.help = help;
++    item.search = [item.search, help.text, item.example, ...help.cases.map((c) => `${c.name || ''} ${c.note || ''}`)].join(' ');
++    delete item.desc;
++    delete item.example;
++    if (item.key === 'asteria_doubtful_words_first') item.desc = () => (cfg().kotori_lm_enabled ? '' : 'AI 変換がオフのときは、文の先頭から修正します。');
++  }
 +
 +  // ---------------------------------------------------------------- 状態
 +  const state = {
@@ -39374,9 +39639,9 @@ index 000000000..3da46dde4
 +  }
 +
 +  async function clear(what, title, text) {
-+    if (!await confirmDialog(title, text, '消す', true)) return;
++    if (!await confirmDialog(title, text, '削除', true)) return;
 +    const result = await call('clear', { what });
-+    toast(result.ok ? '消去完了' : result.message, result.ok ? '' : 'bad');
++    toast(result.ok ? '削除完了' : result.message, result.ok ? '' : 'bad');
 +  }
 +
 +  async function openNative(target) {
@@ -39413,7 +39678,7 @@ index 000000000..3da46dde4
 +
 +  // 結果は後から 'update' の知らせで届く(onPushed)。
 +  async function checkUpdate() {
-+    toast('更新を確認中');
++    toast('アップデートを確認中');
 +    const result = await call('checkUpdate');
 +    if (!result.ok) toast(result.message, 'bad');
 +  }
@@ -39422,13 +39687,13 @@ index 000000000..3da46dde4
 +  async function showUpdateResult({ result: code, byHand, version, changes = [] }) {
 +    // 画面を開いたときの確認では、新しい版があるときだけ出す。
 +    if (!byHand && (code !== 10 || document.querySelector('dialog[open]'))) return;
-+    if (code === 0) toast('最新の版');
++    if (code === 0) toast('最新バージョンです');
 +    else if (code === 10) {
 +      // 待つ間に開いた別の窓には重ねない。
 +      if (document.querySelector('dialog[open]')) {
-+        toast(version ? `新しい版 v${version}` : '新しい版');
++        toast(version ? `新しいバージョン v${version}` : '新しいバージョン');
 +      } else showUpdate(version, changes);
-+    } else toast('更新を確認できません。インターネット接続を確認', 'bad');
++    } else toast('アップデートを確認できません。インターネット接続を確認', 'bad');
 +  }
 +
 +  // 新しい版の窓。右下の知らせ(kotori_support_window.cc の UpdateWindow)と同じ並び(docs/adr/0140)。
@@ -39451,9 +39716,9 @@ index 000000000..3da46dde4
 +  }
 +
 +  async function resetDefaults() {
-+    if (!await confirmDialog('設定をはじめの状態に戻しますか?',
-+      '覚えた言葉・入力履歴・ユーザー辞書は残ります。',
-+      '戻す', true)) return;
++    if (!await confirmDialog('設定をリセットしますか?',
++      '学習データ・入力履歴・ユーザー辞書は残ります。',
++      'リセット', true)) return;
 +    const result = await call('defaults');
 +    if (!result.ok) return;
 +    state.config = result.config;
@@ -39465,13 +39730,82 @@ index 000000000..3da46dde4
 +  // ---------------------------------------------------------------- 行の部品
 +  const text = (value) => (typeof value === 'function' ? value() : value);
 +
++
++  // ---------------------------------------------------------------- 画面つきの説明(？)
++  const TOKENS = [[/^\[(.*?)\]/, 'hl'], [/^~(.*?)~/, 'bad'], [/^\^(.*?)\^/, 'fixed'], [/^<(.*?)>/, 'sel'], [/^_(.*?)_/, 'pre']];
++  function helpLine(source) {
++    const out = [];
++    for (let rest = source; rest;) {
++      const hit = TOKENS.map(([re, cls]) => [rest.match(re), cls]).find(([m]) => m);
++      if (hit) { out.push(h('span', { class: `h-${hit[1]}` }, helpLine(hit[0][1]))); rest = rest.slice(hit[0][0].length); }
++      else if (rest[0] === '|') { out.push(h('span', { class: 'h-caret' })); rest = rest.slice(1); }
++      else { out.push(rest[0]); rest = rest.slice(1); }
++    }
++    return out;
++  }
++  function helpStep([keys, line, extra], i, steps) {
++    const typed = /^[a-z]{4,}$/.test(keys);
++    const list = Array.isArray(extra) ? h('div', { class: 'h-list' }, extra.map((w, n) => h('div', { class: n ? '' : 'on' },
++      [].concat(w)[0], Array.isArray(w) ? h('small', { text: w[1] }) : null))) : extra ? h('div', { class: 'h-mode', text: extra }) : null;
++    const side = steps.some(([k, l]) => k && l && !/^[a-z]{4,}$/.test(k)) && !typed;  // キーを文の左に置く
++    return h('div', { class: `h-step${side ? ' side' : ''}`, style: `--i:${i}` },
++      keys || side ? h('div', { class: 'h-keys' }, typed ? h('code', { text: keys }) : keys.split(' ').filter(Boolean).map((k) => h('kbd', { text: k }))) : null,
++      line ? h('div', { class: 'h-screen' }, h('div', { class: 'h-line' }, helpLine(line)), list) : null);
++  }
++  let helpOpen = null;  // { button, box, pinned }
++  let helpTimer = 0;
++  function closeHelp() {
++    clearTimeout(helpTimer);
++    if (!helpOpen) return;
++    helpOpen.button.setAttribute('aria-expanded', 'false');
++    helpOpen.button.removeAttribute('aria-describedby');
++    helpOpen.box.remove();
++    helpOpen = null;
++  }
++  function openHelp(button, item, pinned) {
++    clearTimeout(helpTimer);
++    if (helpOpen && helpOpen.button === button) { helpOpen.pinned = helpOpen.pinned || pinned; return; }
++    closeHelp();
++    const { text: words, cases } = item.help;
++    const box = h('div', { class: `help-box${cases.length > 1 ? ' wide' : ''}`, role: 'tooltip', id: newId('help'), onmouseenter: () => clearTimeout(helpTimer), onmouseleave: leaveHelp },
++      h('p', { text: words }),
++      h('div', { class: 'h-cases' }, cases.map((c) => h('div', { class: 'h-case' }, c.name ? h('b', { text: c.name }) : null, c.steps.map(helpStep), c.note ? h('small', { text: c.note }) : null))));
++    document.body.append(box);
++    // ボタンの下に置く。入らなければ上、左右は窓の中に収める。
++    const at = button.getBoundingClientRect();
++    const size = box.getBoundingClientRect();
++    const below = at.bottom + 8 + size.height <= innerHeight - 8;
++    box.style.top = `${Math.max(8, below ? at.bottom + 8 : Math.min(at.top - 8 - size.height, innerHeight - 8 - size.height))}px`;
++    box.style.left = `${Math.max(8, Math.min(at.left - 24, innerWidth - 8 - size.width))}px`;
++    button.setAttribute('aria-expanded', 'true');
++    button.setAttribute('aria-describedby', box.id);
++    helpOpen = { button, box, pinned, top: at.top };
++  }
++  function leaveHelp() {
++    clearTimeout(helpTimer);
++    helpTimer = setTimeout(() => { if (helpOpen && !helpOpen.pinned && document.activeElement !== helpOpen.button) closeHelp(); }, 180);
++  }
++  function helpButton(item) {
++    const button = h('button', { class: 'help', type: 'button', 'aria-label': `「${item.label}」の説明`, 'aria-expanded': 'false', text: '?' });
++    button.addEventListener('mouseenter', () => { clearTimeout(helpTimer); helpTimer = setTimeout(() => openHelp(button, item, false), 120); });
++    button.addEventListener('mouseleave', leaveHelp);
++    button.addEventListener('focus', () => { if (button.matches(':focus-visible')) openHelp(button, item, false); });
++    button.addEventListener('blur', closeHelp);
++    button.addEventListener('click', () => { if (helpOpen && helpOpen.button === button && helpOpen.pinned) closeHelp(); else openHelp(button, item, true); });
++    return button;
++  }
++  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && helpOpen) { e.stopPropagation(); closeHelp(); } }, true);
++  document.addEventListener('pointerdown', (e) => { if (helpOpen && !helpOpen.box.contains(e.target) && !helpOpen.button.contains(e.target)) closeHelp(); });
++  addEventListener('resize', closeHelp);
++  document.addEventListener('scroll', () => { if (helpOpen && Math.abs(helpOpen.button.getBoundingClientRect().top - helpOpen.top) > 4) closeHelp(); }, true);
++
 +  function rowShell(item, control, extra) {
 +    const labelId = newId('label');
 +    const descId = newId('desc');
 +    const desc = text(item.desc);
 +    const row = h('div', { class: `row${item.sub ? ' sub' : ''}`, 'data-search': searchText(item) },
 +      h('div', { class: 'row-text' },
-+        h('div', { class: 'row-label', id: labelId }, highlight(item.label)),
++        h('div', { class: 'label-line' }, h('div', { class: 'row-label', id: labelId }, highlight(item.label)), item.help ? helpButton(item) : null),
 +        desc !== undefined ? h('div', { class: 'row-desc', id: descId, hidden: !desc }, highlight(desc)) : null,
 +        item.example ? h('div', { class: 'row-example' }, highlight(item.example)) : null,
 +        extra || null),
@@ -39749,7 +40083,7 @@ index 000000000..3da46dde4
 +        const key = keyNameOf(e);
 +        if (/^Ctrl [acvxyz]$/.test(key)) message.textContent = `${keyLabel(key)} は、コピーなどに使うキーです。別のキーを押してください。`;
 +        else if (key) done(key);
-+        else message.textContent = 'このキーは使えません。文字を打つキーは、Ctrl と一緒に押してください。';
++        else message.textContent = 'このキーは使えません。文字キーは Ctrl と組み合わせてください。';
 +      };
 +      $('#keypick-common').replaceChildren(...COMMON_KEYS.map((key) => h('button', { class: 'btn', type: 'button', text: keyLabel(key), onclick: () => done(key) })));
 +      $('#keypick-cancel').onclick = () => done('');
@@ -39770,7 +40104,7 @@ index 000000000..3da46dde4
 +
 +  // いま入っている版。アプリの印と名前は、この画面ではここにだけ出す。
 +  function buildAbout(item) {
-+    const button = h('button', { class: 'btn', type: 'button', text: '更新を確認', onclick: checkUpdate });
++    const button = h('button', { class: 'btn', type: 'button', text: 'アップデートを確認', onclick: checkUpdate });
 +    const row = rowShell(item, button,
 +      h('div', { class: 'row-desc selectable', text: `バージョン ${state.env.version || '不明'}` }));
 +    row.classList.add('about');
@@ -39782,9 +40116,9 @@ index 000000000..3da46dde4
 +  function buildRecent(item) {
 +    const status = h('div', { class: 'row-desc' });
 +    const list = h('div', { class: 'recent-list' });
-+    const reload = h('button', { class: 'btn', type: 'button', text: '読み直す' });
-+    const exportButton = h('button', { class: 'btn', type: 'button', text: '書き出す…' });
-+    const clearButton = h('button', { class: 'btn danger', type: 'button', text: '消す…' });
++    const reload = h('button', { class: 'btn', type: 'button', text: '再読み込み' });
++    const exportButton = h('button', { class: 'btn', type: 'button', text: 'エクスポート…' });
++    const clearButton = h('button', { class: 'btn danger', type: 'button', text: '削除…' });
 +    const row = rowShell(item,
 +      [reload, exportButton, clearButton], status);
 +    row.classList.add('recent-row');
@@ -39806,18 +40140,18 @@ index 000000000..3da46dde4
 +      const result = await call('recentConversions');
 +      loading = false;
 +      if (!result.ok) {
-+        status.textContent = result.message || '記録を読めませんでした。';
++        status.textContent = result.message || 'ログを読み込めませんでした。';
 +        return;
 +      }
 +      const entries = result.entries || [];
 +      exportButton.disabled = clearButton.disabled = entries.length === 0;
 +      status.textContent = entries.length
-+        ? `${entries.length} 件のうち、新しい ${Math.min(5, entries.length)} 件です。`
-+        : 'まだ記録がありません。変換して確定すると増えます。';
++        ? `${entries.length} 件中、最新 ${Math.min(5, entries.length)} 件`
++        : 'ログはまだありません。変換を確定すると記録されます。';
 +      list.replaceChildren(...entries.slice(-5).reverse().map((entry) => h('div', { class: 'recent-item' },
 +        h('div', { text: `${entry.reading} → ${entry.committed}` }),
 +        h('div', { class: 'recent-meta', text: [
-+          entry.firstKept ? '1 番目で確定' : '候補を選び直した',
++          entry.firstKept ? '一発変換' : '候補を選び直し',
 +          entry.preceding ? `前の文: ${entry.preceding}` : '',
 +        ].filter(Boolean).join('、') }),
 +        (entry.candidates || []).length
@@ -39829,13 +40163,13 @@ index 000000000..3da46dde4
 +    exportButton.addEventListener('click', async () => {
 +      const result = await call('exportRecentConversions');
 +      if (!result.ok) return toast(result.message, 'bad');
-+      toast(result.saved ? '書き出し完了' : '書き出しを中止');
++      toast(result.saved ? 'エクスポート完了' : 'エクスポートをキャンセル');
 +    });
 +    clearButton.addEventListener('click', async () => {
-+      if (!await confirmDialog('直近の変換の記録を消しますか?', 'この PC に残した記録を消します。元には戻せません。', '消す', true)) return;
++      if (!await confirmDialog('変換ログを削除しますか?', 'この PC に保存したログを削除します。この操作は取り消せません。', '削除', true)) return;
 +      const result = await call('clear', { what: 'recentConversions' });
 +      if (!result.ok) return toast(result.message, 'bad');
-+      toast('消去完了');
++      toast('削除完了');
 +      load();
 +    });
 +    row.refresh = () => {
@@ -39851,7 +40185,7 @@ index 000000000..3da46dde4
 +  const FORM_GROUPS = {
 +    'ア': 'カタカナ', 'A': '英字', '0': '数字', '(){}[]': 'かっこ', '.,': 'ピリオド・カンマ',
 +    '。、': '句読点', '・「」': '中黒・かぎかっこ', '"\'': '引用符', ':;': 'コロン・セミコロン',
-+    '#%&@$^_|`\\': '記号', '~': 'チルダ', '<>=+-/*': '計算の記号', '?!': '疑問符・感嘆符',
++    '#%&@$^_|`\\': '記号', '~': 'チルダ', '<>=+-/*': '演算記号', '?!': '疑問符・感嘆符',
 +  };
 +  // 名前のない組は「記号」と、その文字を並べて出す。
 +  const formGroupName = (group) => FORM_GROUPS[group] || `記号 ${[...group].join(' ')}`;
@@ -39864,11 +40198,11 @@ index 000000000..3da46dde4
 +    const row = buildFold(item, body, () => '', () => {
 +      const rules = cfg().character_form_rules || [];
 +      table.replaceChildren(h('tr', {},
-+        h('th', { text: '「前回」は、最後に選んだ形です。' }), h('th', { text: '打っている間' }), h('th', { text: '変換した後' })));
++        h('th', { text: '「前回」は、最後に使った形式です。' }), h('th', { text: '入力中' }), h('th', { text: '変換後' })));
 +      rules.forEach((rule, index) => {
 +        const name = formGroupName(rule.group);
 +        const cell = (field) => {
-+          const group = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': `${name}の${field === 'preedit' ? '打っている間' : '変換した後'}` });
++          const group = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': `${name}の${field === 'preedit' ? '入力中' : '変換後'}` });
 +          const thumb = h('span', { class: 'thumb', 'aria-hidden': 'true' });
 +          group.append(thumb);
 +          const fixed = field === 'preedit' && rule.group === 'ア';
@@ -39904,8 +40238,8 @@ index 000000000..3da46dde4
 +    const row = h('div', { class: 'rows', 'data-search': searchText(item) });
 +    row.refresh = () => {
 +      row.replaceChildren(...(state.models || []).filter((m) => m.installed).map((m) => rowShell(
-+        { label: m.title, desc: `消すと ${gb(m.size)} 空きます。` },
-+        h('button', { class: 'btn danger', type: 'button', text: '消す…', 'aria-label': `${m.title} を消す`, onclick: () => deleteModel(m) }))));
++        { label: m.title, desc: `削除すると ${gb(m.size)} 空きます。` },
++        h('button', { class: 'btn danger', type: 'button', text: '削除…', 'aria-label': `${m.title} を削除`, onclick: () => deleteModel(m) }))));
 +    };
 +    return row;
 +  }
@@ -39918,7 +40252,7 @@ index 000000000..3da46dde4
 +  }
 +
 +  async function deleteModel(m) {
-+    if (!await confirmDialog(`${m.title} を消しますか?`, `${gb(m.size)} 空きます。いまの版では使っていないので、変換は変わりません。`, '消す', true)) return;
++    if (!await confirmDialog(`${m.title} を削除しますか?`, `${gb(m.size)} 空きます。現在のバージョンでは使っていないため、変換には影響しません。`, '削除', true)) return;
 +    const result = await call('deleteModel', { model: m.id });
 +    if (!result.ok) {
 +      toast(result.message, 'bad');
@@ -39927,12 +40261,91 @@ index 000000000..3da46dde4
 +    if (result.config) state.config = result.config;
 +    await loadModels();
 +    render();
-+    toast('消去完了');
++    toast('削除完了');
 +  }
 +
 +  function onPushed(e) {
 +    if (e.event === 'update') showUpdateResult(e);
 +  }
++
++
++  // ---------------------------------------------------------------- 変換ウィンドウ(docs/adr/0143)
++  const WINDOW_DEFAULT = { asteria_candidate_numbers: true, asteria_candidate_font_size: 14, asteria_candidate_line_gap: 2, asteria_candidate_highlight: 0, asteria_settings_theme: 0, asteria_candidate_theme: 0 };
++  const accent = () => (/^#[0-9a-f]{6}$/.test(state.env.accent || '') ? [1, 3, 5].map((i) => parseInt(state.env.accent.slice(i, i + 2), 16)) : [0, 120, 212]);
++  // 並びは asteria_candidate_highlight の 0〜6。色は win32_dpi_util.cc の GetSelectedRowColor と同じ。
++  const ROW_COLORS = [['虹色', null], ['アクセントカラー', accent], ['グレー', [142, 142, 147]], ['青', [41, 151, 255]], ['緑', [48, 176, 110]], ['オレンジ', [240, 140, 40]], ['ピンク', [240, 90, 150]]];
++  const RAINBOW = [[0, 41, 151, 255], [38, 142, 123, 255], [62, 191, 90, 242], [100, 255, 55, 95]];
++  const WORDS = ['高', '光', '口', '後', '項', '公', '港', '校', '工'];
++  function rowFill(index, dark) {
++    const a = dark ? 0.34 : 0.24;
++    const rgb = text(ROW_COLORS[index][1]);
++    if (rgb) return `rgba(${rgb}, ${a})`;
++    return `linear-gradient(90deg, ${RAINBOW.map(([at, ...c]) => `rgba(${c}, ${a}) ${at}%`).join(', ')})`;
++  }
++  let sample = null;  // 右に出す見本
++  let picked = 1;
++  function drawSample() {
++    if (!sample || !sample.isConnected) return;
++    const c = cfg();
++    const dark = document.documentElement.dataset.theme !== 'light';
++    const size = c.asteria_candidate_font_size;
++    // 大きくすると一度に出る候補が減るのも、実際の窓(engine_converter.cc の AsteriaPageSize)と同じ。
++    const shown = Math.min(9, Math.max(3, Math.floor(360 / (size * 1.25 + c.asteria_candidate_line_gap * 2))));
++    picked = Math.min(picked, shown - 1);
++    const list = h('div', { class: `cw ${dark ? 'dark' : 'light'}` },
++      WORDS.slice(0, shown).map((w, i) => h('div', { class: `cw-row${i === picked ? ' on' : ''}`, onmouseenter: () => { picked = i; drawSample(); } },
++        c.asteria_candidate_numbers ? h('span', { class: 'cw-no', text: i + 1 }) : null, h('span', { text: w }))),
++      h('div', { class: 'cw-foot', text: `${picked + 1}/47` }));
++    list.style.fontSize = `${size}px`;
++    list.style.setProperty('--pad', `${c.asteria_candidate_line_gap}px`);
++    list.style.setProperty('--fill', rowFill(c.asteria_candidate_highlight, dark));
++    sample.replaceChildren(h('div', { class: 'cw-line' }, '明日、', h('b', { text: WORDS[picked] })), list);
++  }
++  function renderWindow(page) {
++    sample = h('div', { class: 'sample', 'aria-label': '見本' });
++    page.append(h('div', { class: 'split' }, h('div', { class: 'split-main' }), sample));
++    const def = PAGES.find((p) => p.id === 'window');
++    renderGroups(def, def.groups, page.querySelector('.split-main'));
++    requestAnimationFrame(drawSample);
++  }
++  function buildNumber(item) {
++    const input = h('input', { class: 'num-in', type: 'text', inputmode: 'numeric', maxlength: 2, role: 'spinbutton', 'aria-valuemin': item.min, 'aria-valuemax': item.max });
++    const set = (v) => { cfg()[item.key] = Math.min(item.max, Math.max(item.min, v)); scheduleSave(); refreshRows(); };
++    const minus = h('button', { type: 'button', 'aria-label': '減らす', onclick: () => set(cfg()[item.key] - 1) }, icon('minus'));
++    const plus = h('button', { type: 'button', 'aria-label': '増やす', onclick: () => set(cfg()[item.key] + 1) }, icon('plus'));
++    const row = rowShell(item, h('div', { class: 'stepper' }, input, h('div', { class: 'stepper-buttons' }, minus, plus)));
++    input.setAttribute('aria-labelledby', row.labelId);
++    // 全角の数字も受け取る。数字でなければ前の値に戻す。
++    const take = () => { const t = input.value.normalize('NFKC').trim(); if (/^[0-9]+$/.test(t)) set(Number(t)); else refreshRows(); };
++    input.addEventListener('change', take);
++    input.addEventListener('focus', () => input.select());
++    input.addEventListener('keydown', (e) => {
++      if (e.isComposing) return;
++      if (e.key === 'Enter') take();
++      const step = { ArrowUp: 1, ArrowDown: -1 }[e.key];
++      if (step) { e.preventDefault(); set(cfg()[item.key] + step); }
++    });
++    row.refresh = () => {
++      const v = cfg()[item.key];
++      input.value = v; input.setAttribute('aria-valuenow', v);
++      minus.disabled = v <= item.min; plus.disabled = v >= item.max;
++    };
++    return row;
++  }
++  function buildSwatches(item) {
++    const group = h('div', { class: 'swatches', role: 'radiogroup' });
++    const name = h('span', { class: 'value' });
++    const dots = ROW_COLORS.map(([label, rgb], i) => h('button', {
++      type: 'button', role: 'radio', title: label, 'aria-label': label,
++      style: `background:${rgb ? `rgb(${text(rgb)})` : 'linear-gradient(90deg, #2997ff, #8e7bff 38%, #bf5af2 62%, #ff375f)'}`,
++      onclick: () => { cfg()[item.key] = i; scheduleSave(); refreshRows(); },
++    }, i === 1 ? h('i', { class: 'winlogo' }) : null));
++    group.append(...dots);
++    const row = rowShell(item, h('div', { class: 'swatch-wrap' }, name, group));
++    row.refresh = () => { dots.forEach((d, i) => d.setAttribute('aria-checked', String(i === cfg()[item.key]))); name.textContent = ROW_COLORS[cfg()[item.key]][0]; };
++    return row;
++  }
++  function resetWindow() { Object.assign(cfg(), WINDOW_DEFAULT); scheduleSave(); refreshRows(); }
 +
 +  function buildRow(item) {
 +    let row;
@@ -39958,6 +40371,8 @@ index 000000000..3da46dde4
 +      case 'toggles': row = buildToggles(item); break;
 +      case 'button': row = buildButton(item); break;
 +      case 'keys': row = buildKeys(item); break;
++      case 'number': row = buildNumber(item); break;
++      case 'swatches': row = buildSwatches(item); break;
 +      case 'about': row = buildAbout(item); break;
 +      case 'forms': row = buildForms(item); break;
 +      case 'models': row = buildModels(item); break;
@@ -39971,6 +40386,7 @@ index 000000000..3da46dde4
 +
 +  function refreshRows() {
 +    applyTheme();
++    drawSample();
 +    for (const row of rows) {
 +      if (row.refresh) row.refresh();
 +      if (row.refreshDesc) row.refreshDesc();
@@ -39991,7 +40407,7 @@ index 000000000..3da46dde4
 +  const optionsOf = (item) => (typeof item.options === 'function' ? item.options() : item.options) || [];
 +
 +  function searchText(item) {
-+    return normalize([item.label, text(item.desc), item.example, item.search,
++    return normalize([item.label, item.was, text(item.desc), item.example, item.search,
 +      ...optionsOf(item).map(([, label]) => label),
 +      ...(item.chips || []).flatMap(([, label, example]) => [label, example])].join(' '));
 +  }
@@ -40052,6 +40468,7 @@ index 000000000..3da46dde4
 +  }
 +
 +  function render() {
++    closeHelp();
 +    rows.length = 0;
 +    const main = $('#main');
 +    const q = state.query.trim();
@@ -40112,7 +40529,7 @@ index 000000000..3da46dde4
 +
 +  function renderHome(page) {
 +    homeEls.dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-+    homeEls.state = h('div', { class: 'row-label', text: '確かめています' });
++    homeEls.state = h('div', { class: 'row-label', text: '確認中…' });
 +    homeEls.ai = h('div', { class: 'row-desc' });
 +    homeEls.memory = h('span', { class: 'value' });
 +    page.append(h('section', { class: 'group', 'aria-label': 'AI の状態' }, h('div', { class: 'card' },
@@ -40136,16 +40553,16 @@ index 000000000..3da46dde4
 +  }
 +
 +  // 数字の札の短い名前(元の長い名前は、指したときに出す)。
-+  const TILE_NAMES = ['変換', '待ち時間', '1 番目で確定', '予測で節約'];
++  const TILE_NAMES = ['変換', '待ち時間', '一発変換', '予測で節約'];
 +
 +  const STATE_WORDS = {
-+    llm: ['いつでも使えます', 'ok'],
-+    zenz: ['いつでも使えます', 'ok'],
-+    degraded: ['一部の AI モデルが不足しています', 'wait'],
-+    loading: ['AI を準備しています…', 'wait'],
-+    sleep: ['AI はひと休み中です', 'wait'],
-+    off: ['AI を使わずに変換しています', ''],
-+    error: ['AI が動いていません(入力は続けられます)', 'bad'],
++    llm: ['準備完了', 'ok'],
++    zenz: ['準備完了', 'ok'],
++    degraded: ['AI モデルの一部が不足', 'wait'],
++    loading: ['AI を準備中…', 'wait'],
++    sleep: ['AI はスリープ中', 'wait'],
++    off: ['AI 変換はオフ', ''],
++    error: ['AI は停止中(入力は可能)', 'bad'],
 +  };
 +
 +  // "1,234回"・"3分12秒" を、数(大きく)と単位(小さく)の並びに分ける。
@@ -40173,12 +40590,12 @@ index 000000000..3da46dde4
 +  function updateHome() {
 +    const s = state.status;
 +    if (!homeEls.state || !homeEls.state.isConnected) return;
-+    const [words, kind] = (s && STATE_WORDS[s.state]) || ['確かめています', ''];
++    const [words, kind] = (s && STATE_WORDS[s.state]) || ['確認中…', ''];
 +    homeEls.state.textContent = words;
 +    homeEls.dot.className = `dot ${kind}${s && s.state === 'loading' ? ' busy' : ''}`;
 +    // 動いていない・縮小動作中のときは理由を、ふだんは動いている場所を出す。
 +    const trouble = s && (s.state === 'error' || s.state === 'degraded');
-+    homeEls.ai.textContent = !s ? '' : trouble ? s.ai.replace(/^AI の状態: (動いていません。)?/, '') : s.state === 'off' ? '' : `${s.device === 'CPU' ? 'CPU' : gpuName()} で動きます`;
++    homeEls.ai.textContent = !s ? '' : trouble ? s.ai.replace(/^AI の状態: (動いていません。)?/, '') : s.state === 'off' ? '' : `${s.device === 'CPU' ? 'CPU' : gpuName()} で動作`;
 +    homeEls.ai.hidden = !homeEls.ai.textContent;
 +    homeEls.memory.textContent = s && s.memoryGb ? `メモリ ${s.memoryGb.toFixed(1)} GB` : '';
 +    const usage = (s && s.usage) || [];
@@ -40296,7 +40713,7 @@ index 000000000..3da46dde4
 +      use_history_suggest: true, use_dictionary_suggest: true, use_realtime_conversion: true, suggestions_size: 3, kotori_suggest_min_chars: 3,
 +      incognito_mode: false, kotori_lm_enabled: true,
 +      kotori_lm_quality: 1, asteria_think_level: 1, asteria_think_preset: 0, kotori_live_conversion: false, asteria_live_delay_ms: 0,
-+      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_multi_type_start: 0, asteria_key_bindings: [], asteria_ai_model: 0, asteria_accurate_on_integrated_gpu: false, asteria_gpu: '', asteria_show_predictions: true, asteria_suggest_past_inputs: false, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
++      kotori_homophone_hints: false, kotori_romaji_english: false, asteria_switchless: false, asteria_multi_type_start: 0, asteria_key_bindings: [], asteria_ai_model: 0, asteria_accurate_on_integrated_gpu: false, asteria_gpu: '', asteria_show_predictions: true, asteria_suggest_past_inputs: false, asteria_release_idle_gpu: false, asteria_candidate_theme: 0, asteria_settings_theme: 0, asteria_candidate_numbers: true, asteria_candidate_font_size: 14, asteria_candidate_line_gap: 2, asteria_candidate_highlight: 0, asteria_space_skips_reading_top: false, asteria_doubtful_words_first: true, asteria_mistake_action: 0,
 +      use_local_usage_dictionary: true, kotori_recent_conversions: false,
 +      character_form_rules: [
 +        ['ア', 1, 1], ['A', 0, 2], ['0', 0, 2], ['(){}[]', 1, 2], ['.,', 0, 2], ['。、', 1, 1], ['・「」', 1, 1],
@@ -42587,7 +43004,7 @@ index b0c1e6cf6..7d2195169 100644
  
  message Command {
 diff --git a/src/protocol/config.proto b/src/protocol/config.proto
-index 7d735374e..e1be20c8a 100644
+index 7d735374e..5d5f589c3 100644
 --- a/src/protocol/config.proto
 +++ b/src/protocol/config.proto
 @@ -221,7 +221,7 @@ message Config {
@@ -42599,7 +43016,7 @@ index 7d735374e..e1be20c8a 100644
  
    // Shift key mode switch
    enum ShiftKeyModeSwitch {
-@@ -360,6 +360,148 @@ message Config {
+@@ -360,6 +360,158 @@ message Config {
    // Use mode indicator feature.
    optional bool use_mode_indicator = 120 [default = true];
  
@@ -42724,6 +43141,16 @@ index 7d735374e..e1be20c8a 100644
 +  optional string asteria_gpu = 248;
 +  // Asteria: ライブ変換で、打つ手が止まってから変換した文に替えるまでの時間(ms。#535、docs/adr/0136)。0 なら、答えが出たらすぐ。
 +  optional uint32 asteria_live_delay_ms = 249 [default = 0];
++
++  // Asteria: 変換ウィンドウの見た目(issue #547、docs/adr/0143)。色は asteria_candidate_theme と組み合わせる。
++  // 候補の左に、選ぶキー(1〜9)を出すか。打っている途中の窓には出さない。
++  optional bool asteria_candidate_numbers = 250 [default = true];
++  // 文字の大きさ(10〜40)。14 が、Windows の文字の大きさに合わせた元の大きさ。
++  optional uint32 asteria_candidate_font_size = 251 [default = 14];
++  // 行の上下の余白(0〜20)。
++  optional uint32 asteria_candidate_line_gap = 252 [default = 2];
++  // 選んでいる行の色。0 = 虹色、1 = Windows のアクセントカラー、2 = グレー、3 = 青、4 = 緑、5 = オレンジ、6 = ピンク。
++  optional uint32 asteria_candidate_highlight = 253 [default = 0];
 +  // Asteria: MultiType の打ち始めの見せ方(docs/adr/0120)。LETTERS は、日本語と分かるまで打った英字のまま見せる。
 +  enum AsteriaMultiTypeStart {
 +    MULTI_TYPE_START_LETTERS = 0;
@@ -43512,10 +43939,10 @@ index 000000000..a9afe3cfe
 +#endif  // MOZC_RENDERER_WIN32_ASTERIA_ROUNDED_RECT_H_
 diff --git a/src/renderer/win32/asteria_window_look_test.cc b/src/renderer/win32/asteria_window_look_test.cc
 new file mode 100644
-index 000000000..77ff26247
+index 000000000..aee6ad9c2
 --- /dev/null
 +++ b/src/renderer/win32/asteria_window_look_test.cc
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,243 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// 候補の窓・短い知らせの札・「あ」の印の寸法と、角の透け具合(docs/adr/0140)。窓は画面に出さない。
 +#include <windows.h>
@@ -43677,6 +44104,47 @@ index 000000000..77ff26247
 +  }
 +}
 +
++// 設定の「変換ウィンドウ」(docs/adr/0143): 番号・文字サイズ・行間。
++TEST(AsteriaWindowLookTest, NumbersSizeAndGapFollowTheSettings) {
++  ::_putenv_s("ASTERIA_SNAPSHOT_THEME", "dark");
++  absl::Cleanup restore = [] {
++    ::_putenv_s("ASTERIA_SNAPSHOT_THEME", "");
++    ::_putenv_s("ASTERIA_SNAPSHOT_LOOK", "");
++  };
++  CandidateWindow window;
++  ASSERT_NE(window.Create(nullptr), nullptr);
++  window.UpdateDpi(96);
++  const auto layout = [&](const char* look, bool shortcuts) {
++    ::_putenv_s("ASTERIA_SNAPSHOT_LOOK", look);
++    commands::CandidateWindow candidates = MakeCandidates(false);
++    for (int i = 0; shortcuts && i < 9; ++i) {
++      candidates.mutable_candidate(i)->mutable_annotation()->set_shortcut(
++          std::to_string(i + 1));
++    }
++    window.UpdateLayout(candidates);
++    return std::pair(window.GetFirstRowInClientCord().Height(),
++                     window.GetCandidateColumnInClientCord());
++  };
++  const auto [height, text] = layout("1,14,2,0", true);
++  // 番号を出さない設定・打っている途中の窓(番号が付いていない)では、文字は左に寄る。
++  const auto [plain_height, plain] = layout("0,14,2,0", true);
++  EXPECT_NEAR(plain.Left(), 14, 1);
++  EXPECT_GT(text.Left(), plain.Left() + 12);
++  EXPECT_LT(text.Left(), plain.Left() + 24);
++  EXPECT_EQ(height, plain_height);
++  EXPECT_EQ(layout("1,14,2,0", false).second.Left(), plain.Left());
++  // 行間は、上下に 1 ずつ。0 なら、もとより詰まる。
++  EXPECT_EQ(layout("1,14,12,0", true).first, height + 20);
++  EXPECT_EQ(layout("1,14,0,0", true).first, height - 4);
++  EXPECT_EQ(layout("1,14,20,0", true).second.Left(), text.Left());
++  // 文字を 2 倍にすると、候補の幅も約 2 倍。
++  const Rect twice = layout("1,28,2,0", true).second;
++  EXPECT_NEAR(twice.Width(), text.Width() * 2, text.Width() * 0.15);
++  // 変えた設定は、窓を作り直さなくても、元に戻せる。
++  EXPECT_EQ(layout("1,14,2,0", true).second.Left(), text.Left());
++  window.DestroyWindow();
++}
++
 +// 何番目かは右の端に、操作の説明は左の端にそろえる。
 +TEST(AsteriaWindowLookTest, FooterIndexIsAtTheRight) {
 +  constexpr int kWidth = 200;
@@ -43719,7 +44187,7 @@ index 000000000..77ff26247
 +}  // namespace
 +}  // namespace mozc::renderer::win32
 diff --git a/src/renderer/win32/candidate_window.cc b/src/renderer/win32/candidate_window.cc
-index d50162f2b..9742319f3 100644
+index d50162f2b..4faa7bdbc 100644
 --- a/src/renderer/win32/candidate_window.cc
 +++ b/src/renderer/win32/candidate_window.cc
 @@ -35,21 +35,27 @@
@@ -43751,7 +44219,7 @@ index d50162f2b..9742319f3 100644
  #include "renderer/win32/text_renderer.h"
  #include "renderer/win32/win32_dpi_util.h"
  
-@@ -58,8 +64,16 @@ namespace renderer {
+@@ -58,8 +64,17 @@ namespace renderer {
  namespace win32 {
  namespace {
  
@@ -43761,6 +44229,7 @@ index d50162f2b..9742319f3 100644
 +constexpr double kListPadding = 4;    // 窓の縁から、選んでいる行の帯まで
 +constexpr double kTextInset = 14;     // 窓の縁から、文字まで
 +constexpr double kColumnGap = 18;     // 候補と説明の間
++constexpr double kNumberGap = 9;      // 番号と候補の間
 +constexpr double kSelectionRadius = 5;
 +constexpr double kFooterHeight = 16;  // 「2/12」の行
 +
@@ -43770,7 +44239,7 @@ index d50162f2b..9742319f3 100644
  
  // usage type for each column.
  enum COLUMN_TYPE {
-@@ -113,8 +127,7 @@ std::string GetIndexGuideString(
+@@ -113,8 +128,7 @@ std::string GetIndexGuideString(
    const int total_items = candidate_window.size();
  
    std::stringstream footer_string;
@@ -43780,7 +44249,7 @@ index d50162f2b..9742319f3 100644
  
    return footer_string.str();
  }
-@@ -186,20 +199,6 @@ std::wstring GetDisplayStringByColumn(
+@@ -186,20 +200,6 @@ std::wstring GetDisplayStringByColumn(
    return display_string;
  }
  
@@ -43801,7 +44270,7 @@ index d50162f2b..9742319f3 100644
  void FillSolidRect(HDC dc, const RECT* rect, COLORREF color) {
    COLORREF old_color = ::SetBkColor(dc, color);
    if (old_color != CLR_INVALID) {
-@@ -212,6 +211,40 @@ COLORREF ToColorRef(const RendererStyle::RGBAColor& color) {
+@@ -212,6 +212,40 @@ COLORREF ToColorRef(const RendererStyle::RGBAColor& color) {
    return RGB(color.r(), color.g(), color.b());
  }
  
@@ -43842,7 +44311,7 @@ index d50162f2b..9742319f3 100644
  }  // namespace
  
  // ------------------------------------------------------------------------
-@@ -220,12 +253,10 @@ COLORREF ToColorRef(const RendererStyle::RGBAColor& color) {
+@@ -220,12 +254,10 @@ COLORREF ToColorRef(const RendererStyle::RGBAColor& color) {
  
  CandidateWindow::CandidateWindow()
      : candidate_window_(std::make_unique<commands::CandidateWindow>()),
@@ -43855,11 +44324,11 @@ index d50162f2b..9742319f3 100644
        metrics_changed_(false),
        mouse_moving_(true) {
    UpdateDpiDependentResources();
-@@ -234,42 +265,36 @@ CandidateWindow::CandidateWindow()
+@@ -234,42 +266,36 @@ CandidateWindow::CandidateWindow()
  CandidateWindow::~CandidateWindow() = default;
  
  void CandidateWindow::UpdateDpiDependentResources() {
-+  palette_dark_ = CandidatePaletteIsDark();
++  look_ = GetCandidateLook();
    GetScaledRendererStyle(&style_, dpi_);
 -  const double scale_factor = GetDPIScalingFactor(dpi_);
 -  double image_scale_factor = 1.0;
@@ -43921,7 +44390,7 @@ index d50162f2b..9742319f3 100644
    return 0;
  }
  
-@@ -278,6 +303,7 @@ void CandidateWindow::UpdateDpi(uint32_t dpi) {
+@@ -278,6 +304,7 @@ void CandidateWindow::UpdateDpi(uint32_t dpi) {
      return;
    }
    dpi_ = dpi;
@@ -43929,7 +44398,7 @@ index d50162f2b..9742319f3 100644
    UpdateDpiDependentResources();
    text_renderer_->OnDpiChanged(dpi_);
  }
-@@ -328,6 +354,9 @@ void CandidateWindow::HandleMouseEvent(UINT nFlags, const CPoint& point,
+@@ -328,6 +355,9 @@ void CandidateWindow::HandleMouseEvent(UINT nFlags, const CPoint& point,
      const commands::CandidateWindow::Candidate& candidate =
          candidate_window_->candidate(i);
  
@@ -43939,7 +44408,7 @@ index d50162f2b..9742319f3 100644
      const CRect rect = ToCRect(table_layout_->GetRowRect(i));
      if (rect.PtInRect(point)) {
        commands::SessionCommand command;
-@@ -381,14 +410,22 @@ void CandidateWindow::OnPaint(HDC dc) {
+@@ -381,14 +411,22 @@ void CandidateWindow::OnPaint(HDC dc) {
    HDC target_dc = paint_dc.is_valid() ? paint_dc.get() : dc;
  
    // Render to offline bitmap first to avoid tearing.
@@ -43970,13 +44439,14 @@ index d50162f2b..9742319f3 100644
  }
  
  void CandidateWindow::OnPrintClient(HDC dc, UINT uFlags) { OnPaint(dc); }
-@@ -415,11 +452,11 @@ void CandidateWindow::DoPaint(HDC dc) {
+@@ -415,11 +453,12 @@ void CandidateWindow::DoPaint(HDC dc) {
    ::SetBkMode(dc, TRANSPARENT);
  
    DrawBackground(dc);
 -  DrawShortcutBackground(dc);
    DrawSelectedRect(dc);
 +  DrawMistakeSeparator(dc);
++  DrawNumbers(dc);
    DrawCells(dc);
 +  DrawThinking(dc);
    DrawInformationIcon(dc);
@@ -43984,7 +44454,7 @@ index d50162f2b..9742319f3 100644
    DrawFooter(dc);
    DrawFrame(dc);
  }
-@@ -447,13 +484,21 @@ void CandidateWindow::OnSettingChange(UINT uFlags, LPCTSTR /*lpszSection*/) {
+@@ -447,13 +486,22 @@ void CandidateWindow::OnSettingChange(UINT uFlags, LPCTSTR /*lpszSection*/) {
  
  void CandidateWindow::UpdateLayout(
      const commands::CandidateWindow& candidates) {
@@ -43997,16 +44467,17 @@ index d50162f2b..9742319f3 100644
      text_renderer_->OnThemeChanged();
      metrics_changed_ = false;
    }
-+  // Asteria: 設定画面で配色を変えた・Windows の明るさが変わったら、次に出すときに色を作り直す
-+  // (issue #353。変換サーバーを立ち上げ直さなくても変わる)。
-+  if (CandidatePaletteIsDark() != palette_dark_) {
++  // Asteria: 設定画面で見た目を変えた・Windows の明るさが変わったら、次に出すときに色と文字を作り直す
++  // (issue #353・#547。変換サーバーを立ち上げ直さなくても変わる)。
++  if (GetCandidateLook() != look_) {
++    suggestion_width_ = 0;
 +    UpdateDpiDependentResources();
 +    text_renderer_->OnThemeChanged();
 +  }
  
    switch (candidate_window_->category()) {
      case commands::CONVERSION:
-@@ -472,62 +517,25 @@ void CandidateWindow::UpdateLayout(
+@@ -472,62 +520,25 @@ void CandidateWindow::UpdateLayout(
                              NUMBER_OF_COLUMNS);
    table_layout_->SetWindowBorder(style_.window_border());
  
@@ -44087,7 +44558,7 @@ index d50162f2b..9742319f3 100644
      }
  
      // Ensure minimum columns width if candidate list consists of more than
-@@ -541,20 +549,13 @@ void CandidateWindow::UpdateLayout(
+@@ -541,20 +552,32 @@ void CandidateWindow::UpdateLayout(
        table_layout_->EnsureColumnsWidth(COLUMN_CANDIDATE, COLUMN_DESCRIPTION,
                                          minimum_size.width);
      }
@@ -44097,22 +44568,43 @@ index d50162f2b..9742319f3 100644
 -
 -    table_layout_->EnsureFooterSize(footer_size);
    }
-+  table_layout_->EnsureFooterSize(footer_size);
- 
-   table_layout_->SetRowRectPadding(style_.row_rect_padding());
+-
+-  table_layout_->SetRowRectPadding(style_.row_rect_padding());
 -
 -  // put a padding in COLUMN_GAP1.
 -  // the width is determined to be equal to the width of " ".
 -  const Size gap1_size =
 -      text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE, L" ");
 -  table_layout_->EnsureCellSize(COLUMN_GAP1, gap1_size);
-+  // Asteria: 番号は描かない(数字キーでの選択は今までどおり)。番号の列は、文字の左の余白にする。
-+  const int side_margin = text_inset - style_.row_rect_padding();
-+  table_layout_->EnsureCellSize(COLUMN_SHORTCUT, Size(side_margin, 1));
++  table_layout_->EnsureFooterSize(footer_size);
++
++  // Asteria: 行の余白は左右にも付くので、2 まではそれを使い、それより広い行間は、行の高さに足す(docs/adr/0143)。
++  const int row_padding =
++      std::min(style_.row_rect_padding(), Scaled(look_.line_gap));
++  const int extra_height = (Scaled(look_.line_gap) - row_padding) * 2;
++  table_layout_->SetRowRectPadding(row_padding);
++  // Asteria: 番号の列は、文字の左の余白・番号・番号と候補の間。番号を出さないときは、余白だけ。
++  const int side_margin = text_inset - row_padding;
++  int number_width = 0;
++  for (const auto& candidate : candidate_window_->candidate()) {
++    if (const std::wstring number = GetNumber(candidate); !number.empty()) {
++      number_width = std::max(
++          number_width,
++          text_renderer_->MeasureString(TextRenderer::FONTSET_SHORTCUT, number)
++              .width);
++    }
++  }
++  table_layout_->EnsureCellSize(
++      COLUMN_SHORTCUT,
++      Size(side_margin +
++               (number_width > 0
++                    ? number_width + Scaled(kNumberGap * look_.font_size / 14)
++                    : 0),
++           1));
  
    bool description_found = false;
  
-@@ -562,52 +563,130 @@ void CandidateWindow::UpdateLayout(
+@@ -562,52 +585,131 @@ void CandidateWindow::UpdateLayout(
    for (size_t i = 0; i < candidate_window_->candidate_size(); ++i) {
      const commands::CandidateWindow::Candidate& candidate =
          candidate_window_->candidate(i);
@@ -44137,15 +44629,17 @@ index d50162f2b..9742319f3 100644
        std::wstring text;
        text.append(candidate_string);
  
+-      const Size rendering_size =
+-          text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE, text);
 +      TextRenderingInfo info(text, Rect());
 +      info.markers = GetChangeMarkers(candidate);
-       const Size rendering_size =
--          text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE, text);
++      Size rendering_size =
 +          info.markers.empty()
 +              ? text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE,
 +                                              text)
 +              : text_renderer_->MeasureMarkedString(
 +                    TextRenderer::FONTSET_CANDIDATE, info);
++      rendering_size.height += extra_height;
        table_layout_->EnsureCellSize(COLUMN_CANDIDATE, rendering_size);
      }
  
@@ -44267,7 +44761,7 @@ index d50162f2b..9742319f3 100644
  }
  
  void CandidateWindow::SetSendCommandInterface(
-@@ -649,11 +728,68 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
+@@ -649,11 +751,92 @@ Rect CandidateWindow::GetFirstRowInClientCord() const {
    return table_layout_->GetRowRect(0);
  }
  
@@ -44295,7 +44789,7 @@ index d50162f2b..9742319f3 100644
 +        candidate.value(), change.begin(), change.length()));
 +    marker.color =
 +        high_contrast ? ToColorRef(style_.candidate_style().foreground_color())
-+                      : GetChangeColor(palette_dark_);
++                      : GetChangeColor(look_.dark);
 +    if (marker.length > 0) markers.push_back(marker);
 +  }
 +  return markers;
@@ -44329,18 +44823,42 @@ index d50162f2b..9742319f3 100644
 +  FillSolidRect(dc, &line, ToColorRef(style_.footer_border_colors(0)));
 +}
 +
++std::wstring CandidateWindow::GetNumber(
++    const commands::CandidateWindow::Candidate& candidate) const {
++  // 打っている途中の窓の候補には、選ぶキーが付いていない(EngineConverter::FillOutput)。
++  if (!look_.numbers || !candidate.has_id()) return L"";
++  return GetDisplayStringByColumn(candidate, COLUMN_SHORTCUT);
++}
++
++// Asteria: 番号は、候補より控えめな色で、番号の列の右寄りに描く(docs/adr/0143)。
++void CandidateWindow::DrawNumbers(HDC dc) {
++  const int left = Scaled(kTextInset) - style_.window_border();
++  const int gap = Scaled(kNumberGap * look_.font_size / 14);
++  const int focused = GetFocusedArrayIndex(*candidate_window_);
++  for (int i = 0; i < candidate_window_->candidate_size(); ++i) {
++    const std::wstring number = GetNumber(candidate_window_->candidate(i));
++    if (number.empty()) continue;
++    const Rect row = table_layout_->GetRowRect(i);
++    const Rect cell = table_layout_->GetCellRect(i, COLUMN_CANDIDATE);
++    const int x = row.Left() + left;
++    text_renderer_->RenderText(
++        dc, number, Rect(x, cell.Top(), cell.Left() - gap - x, cell.Height()),
++        i == focused ? TextRenderer::FONTSET_ASTERIA_SELECTED_SHORTCUT
++                     : TextRenderer::FONTSET_SHORTCUT);
++  }
++}
++
  void CandidateWindow::DrawCells(HDC dc) {
 -  COLUMN_TYPE kColumnTypes[] = {COLUMN_SHORTCUT, COLUMN_CANDIDATE,
 -                                COLUMN_DESCRIPTION};
 -  TextRenderer::FONT_TYPE kFontTypes[] = {TextRenderer::FONTSET_SHORTCUT,
 -                                          TextRenderer::FONTSET_CANDIDATE,
-+  // Asteria: 番号(COLUMN_SHORTCUT)は描かない。
 +  COLUMN_TYPE kColumnTypes[] = {COLUMN_CANDIDATE, COLUMN_DESCRIPTION};
 +  TextRenderer::FONT_TYPE kFontTypes[] = {TextRenderer::FONTSET_CANDIDATE,
                                            TextRenderer::FONTSET_DESCRIPTION};
  
    DCHECK_EQ(std::size(kColumnTypes), std::size(kFontTypes));
-@@ -666,163 +802,49 @@ void CandidateWindow::DrawCells(HDC dc) {
+@@ -666,163 +849,49 @@ void CandidateWindow::DrawCells(HDC dc) {
      for (size_t i = 0; i < candidate_window_->candidate_size(); ++i) {
        const commands::CandidateWindow::Candidate& candidate =
            candidate_window_->candidate(i);
@@ -44530,7 +45048,7 @@ index d50162f2b..9742319f3 100644
    }
  }
  
-@@ -835,30 +857,43 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
+@@ -835,30 +904,43 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
        focused_array_index < candidate_window_->candidate_size()) {
      (void)candidate_window_->candidate(focused_array_index);
  
@@ -44559,11 +45077,11 @@ index d50162f2b..9742319f3 100644
 +                      [&](int) { return background; });
 +      return;
 +    }
-+    // Asteria 5.8: 選んでいる行を虹色(青→紫→桃)で塗る。
++    // Asteria 5.8: 選んでいる行を虹色(青→紫→桃)か、設定で選んだ色で塗る。
 +    const int last = std::max(1, static_cast<int>(selected_rect.Width()) - 1);
 +    FillRoundedRect(dc, selected_rect, radius, background, [&](int x) {
 +      return GetSelectedRowColor(static_cast<double>(x) / last, background,
-+                                 palette_dark_);
++                                 look_);
 +    });
    }
  }
@@ -44589,7 +45107,7 @@ index d50162f2b..9742319f3 100644
    }
  }
 diff --git a/src/renderer/win32/candidate_window.h b/src/renderer/win32/candidate_window.h
-index 9b41931a8..cd4c2e195 100644
+index 9b41931a8..c8f721a2e 100644
 --- a/src/renderer/win32/candidate_window.h
 +++ b/src/renderer/win32/candidate_window.h
 @@ -38,6 +38,8 @@
@@ -44601,7 +45119,15 @@ index 9b41931a8..cd4c2e195 100644
  
  #include "base/const.h"
  #include "base/coordinates.h"
-@@ -82,6 +84,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -47,6 +49,7 @@
+ #include "protocol/renderer_style.pb.h"
+ #include "renderer/table_layout.h"
+ #include "renderer/win32/text_renderer.h"
++#include "renderer/win32/win32_dpi_util.h"
+ 
+ namespace mozc {
+ namespace renderer {
+@@ -82,6 +85,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
    MESSAGE_HANDLER(WM_PAINT, OnPaint)
    MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
@@ -44609,7 +45135,7 @@ index 9b41931a8..cd4c2e195 100644
    END_MSG_MAP()
  
    CandidateWindow();
-@@ -98,6 +101,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -98,6 +102,7 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    void OnPaint(HDC dc);
    void OnPrintClient(HDC dc, UINT uFlags);
    void OnSettingChange(UINT uFlags, LPCTSTR lpszSection);
@@ -44617,12 +45143,16 @@ index 9b41931a8..cd4c2e195 100644
  
    void set_mouse_moving(bool moving);
  
-@@ -121,18 +125,33 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -121,18 +126,37 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    void DoPaint(HDC dc);
  
    void DrawCells(HDC dc);
 -  void DrawVScrollBar(HDC dc);
 -  void DrawShortcutBackground(HDC dc);
++  // Asteria: 候補の左に出す、選ぶキー(1〜9 など)。出さないときと、選べない行では空。
++  std::wstring GetNumber(
++      const commands::CandidateWindow::Candidate& candidate) const;
++  void DrawNumbers(HDC dc);
 +  std::vector<TextRenderingInfo::Marker> GetChangeMarkers(
 +      const commands::CandidateWindow::Candidate& candidate) const;
 +  int GetMistakeRows() const;
@@ -44655,7 +45185,7 @@ index 9b41931a8..cd4c2e195 100644
    // Handles candidate selection by mouse.
    void HandleMouseEvent(UINT nFlags, const CPoint& point,
                          bool close_candidatewindow);
-@@ -185,6 +204,11 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -185,6 +209,11 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
                      reinterpret_cast<LPCTSTR>(lparam));
      return 0;
    }
@@ -44667,7 +45197,7 @@ index 9b41931a8..cd4c2e195 100644
    inline LRESULT OnPaint(UINT msg_id, WPARAM wparam, LPARAM lparam,
                           BOOL& handled) {
      OnPaint(reinterpret_cast<HDC>(wparam));
-@@ -197,15 +221,25 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
+@@ -197,15 +226,25 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
    }
  
    std::unique_ptr<commands::CandidateWindow> candidate_window_;
@@ -44686,8 +45216,8 @@ index 9b41931a8..cd4c2e195 100644
 -  int indicator_width_;
    bool metrics_changed_;
    bool mouse_moving_;
-+  // Asteria: 今の色を作ったときの配色(暗いか)。設定が変わったら色を作り直す(issue #353)。
-+  bool palette_dark_ = true;
++  // Asteria: 今の色と文字を作ったときの見た目。設定が変わったら作り直す(issue #353・#547)。
++  CandidateLook look_;
 +  // Asteria: 「思考中...」の点を動かすタイマー(#481)と、待ち始めた時刻。
 +  bool thinking_timer_ = false;
 +  uint64_t thinking_since_ = 0;
@@ -45234,14 +45764,16 @@ index 000000000..7a98a680a
 +}
 diff --git a/src/renderer/win32/kotori_palette_test.cc b/src/renderer/win32/kotori_palette_test.cc
 new file mode 100644
-index 000000000..8ceca7043
+index 000000000..bcb755439
 --- /dev/null
 +++ b/src/renderer/win32/kotori_palette_test.cc
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,145 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include <windows.h>
 +#include <algorithm>
 +#include <cmath>
++#include <cstdlib>
++#include <string>
 +#include "renderer/win32/win32_dpi_util.h"
 +#include "renderer/renderer_style_handler.h"
 +#include "absl/cleanup/cleanup.h"
@@ -45321,12 +45853,29 @@ index 000000000..8ceca7043
 +    if (CandidatePaletteIsDark() != dark) GTEST_SKIP();
 +    const COLORREF background = color(style.candidate_style().background_color());
 +    if (background == color(style.focused_background_color())) GTEST_SKIP();
-+    for (int i = 0; i <= 100; ++i) {
-+      const COLORREF row = GetSelectedRowColor(i / 100.0, background, dark);
++    const auto expect_readable = [&](COLORREF row, const std::string& where) {
 +      // 太字の 1〜2 文字だけに使うので、大きな文字と同じ目安にする。
-+      EXPECT_GE(contrast(row, GetChangeColor(dark)), 3) << dark << " " << i;
-+      EXPECT_GE(contrast(row, color(style.description_style().foreground_color())), 4.5) << dark << " " << i;
-+      EXPECT_GE(contrast(row, color(style.candidate_style().foreground_color())), 7) << dark << " " << i;
++      EXPECT_GE(contrast(row, GetChangeColor(dark)), 3) << dark << where;
++      EXPECT_GE(contrast(row, color(style.description_style().foreground_color())), 4.5) << dark << where;
++      EXPECT_GE(contrast(row, color(style.candidate_style().foreground_color())), 7) << dark << where;
++      EXPECT_GE(contrast(row, background), 1.1) << dark << where;
++    };
++    CandidateLook look;
++    look.dark = dark;
++    for (int i = 0; i <= 100; ++i) {
++      expect_readable(GetSelectedRowColor(i / 100.0, background, look),
++                      " rainbow " + std::to_string(i));
++    }
++    for (look.highlight = 2; look.highlight <= 6; ++look.highlight) {
++      expect_readable(GetSelectedRowColor(0.5, background, look),
++                      " color " + std::to_string(look.highlight));
++    }
++    // アクセントカラーは、利用者が好きな色にできる。
++    look.highlight = 1;
++    for (int i = 0; i < 216; ++i) {
++      look.accent = RGB(i % 6 * 51, i / 6 % 6 * 51, i / 36 * 51);
++      expect_readable(GetSelectedRowColor(0.5, background, look),
++                      " accent " + std::to_string(i));
 +    }
 +  }
 +}
@@ -45365,10 +45914,10 @@ index 000000000..8ceca7043
 +}
 +}
 diff --git a/src/renderer/win32/text_renderer.cc b/src/renderer/win32/text_renderer.cc
-index 650832ef0..0217cd8e9 100644
+index 650832ef0..6ae90f6f2 100644
 --- a/src/renderer/win32/text_renderer.cc
 +++ b/src/renderer/win32/text_renderer.cc
-@@ -80,6 +80,8 @@ COLORREF GetTextColor(TextRenderer::FONT_TYPE type, uint32_t dpi) {
+@@ -80,8 +80,11 @@ COLORREF GetTextColor(TextRenderer::FONT_TYPE type, uint32_t dpi) {
      case TextRenderer::FONTSET_SHORTCUT:
        return ToColorRef(style.shortcut_style().foreground_color());
      case TextRenderer::FONTSET_CANDIDATE:
@@ -45376,8 +45925,11 @@ index 650832ef0..0217cd8e9 100644
 +    case TextRenderer::FONTSET_ASTERIA_MODE:
        return ToColorRef(style.candidate_style().foreground_color());
      case TextRenderer::FONTSET_DESCRIPTION:
++    case TextRenderer::FONTSET_ASTERIA_SELECTED_SHORTCUT:
        return ToColorRef(style.description_style().foreground_color());
-@@ -104,11 +106,15 @@ COLORREF GetTextColor(TextRenderer::FONT_TYPE type, uint32_t dpi) {
+     case TextRenderer::FONTSET_FOOTER_INDEX:
+     case TextRenderer::FONTSET_FOOTER_LABEL:
+@@ -104,25 +107,45 @@ COLORREF GetTextColor(TextRenderer::FONT_TYPE type, uint32_t dpi) {
  
  LOGFONT GetLogFont(TextRenderer::FONT_TYPE type, uint32_t dpi) {
    LOGFONT font = GetMessageBoxLogFont(dpi);
@@ -45385,37 +45937,41 @@ index 650832ef0..0217cd8e9 100644
 +  const auto scale_height = [&font](double size) {
 +    font.lfHeight = static_cast<LONG>(std::round(font.lfHeight * size / 12));
 +  };
++
++  // Asteria: 設定の「文字サイズ」。14 のときが、元の大きさ(docs/adr/0143)。
++  const double chosen = GetCandidateLook().font_size / 14.0;
  
    switch (type) {
-     case TextRenderer::FONTSET_SHORTCUT: {
--      font.lfHeight += (font.lfHeight > 0 ? 3 : -3);
+-    case TextRenderer::FONTSET_SHORTCUT: {
++    case TextRenderer::FONTSET_SHORTCUT:
++    case TextRenderer::FONTSET_ASTERIA_SELECTED_SHORTCUT:
++    case TextRenderer::FONTSET_CANDIDATE: {
+       font.lfHeight += (font.lfHeight > 0 ? 3 : -3);
 -      font.lfWeight = FW_BOLD;
-+      // Kotori: 番号は補助情報なので、本文より小さい通常の太さにする。
++      scale_height(12 * chosen);
 +      font.lfWeight = FW_NORMAL;
        return font;
      }
-     case TextRenderer::FONTSET_CANDIDATE: {
-@@ -116,13 +122,27 @@ LOGFONT GetLogFont(TextRenderer::FONT_TYPE type, uint32_t dpi) {
+-    case TextRenderer::FONTSET_CANDIDATE: {
+-      font.lfHeight += (font.lfHeight > 0 ? 3 : -3);
++    case TextRenderer::FONTSET_DESCRIPTION: {
++      scale_height(12 * chosen);
        font.lfWeight = FW_NORMAL;
        return font;
      }
 -    case TextRenderer::FONTSET_DESCRIPTION:
-+    case TextRenderer::FONTSET_DESCRIPTION: {
-+      font.lfWeight = FW_NORMAL;
-+      return font;
-+    }
      case TextRenderer::FONTSET_FOOTER_INDEX:
      case TextRenderer::FONTSET_FOOTER_LABEL:
      case TextRenderer::FONTSET_FOOTER_SUBLABEL: {
-+      scale_height(11);
-       font.lfWeight = FW_NORMAL;
-       return font;
-     }
-+    case TextRenderer::FONTSET_ASTERIA_MESSAGE: {
-+      scale_height(13);
++      scale_height(11 * chosen);
 +      font.lfWeight = FW_NORMAL;
 +      return font;
 +    }
++    case TextRenderer::FONTSET_ASTERIA_MESSAGE: {
++      scale_height(13);
+       font.lfWeight = FW_NORMAL;
+       return font;
+     }
 +    case TextRenderer::FONTSET_ASTERIA_MODE: {
 +      scale_height(18);
 +      font.lfWeight = FW_SEMIBOLD;
@@ -45424,7 +45980,7 @@ index 650832ef0..0217cd8e9 100644
      default:
        break;
    }
-@@ -162,8 +182,10 @@ DWORD GetGdiDrawTextStyle(TextRenderer::FONT_TYPE type) {
+@@ -162,10 +185,13 @@ DWORD GetGdiDrawTextStyle(TextRenderer::FONT_TYPE type) {
      case TextRenderer::FONTSET_FOOTER_INDEX:
        return DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
      case TextRenderer::FONTSET_FOOTER_LABEL:
@@ -45435,8 +45991,11 @@ index 650832ef0..0217cd8e9 100644
 +    case TextRenderer::FONTSET_ASTERIA_MODE:
        return DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
      case TextRenderer::FONTSET_SHORTCUT:
++    case TextRenderer::FONTSET_ASTERIA_SELECTED_SHORTCUT:
        return DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-@@ -195,8 +217,36 @@ class GdiTextRenderer : public TextRenderer {
+     case TextRenderer::FONTSET_INFOLIST_CAPTION:
+       return DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+@@ -195,8 +221,36 @@ class GdiTextRenderer : public TextRenderer {
      COLORREF color;
      DWORD style;
      wil::unique_hfont font;
@@ -45473,7 +46032,7 @@ index 650832ef0..0217cd8e9 100644
    // TextRenderer overrides:
    void OnThemeChanged() override {
      // delete old fonts
-@@ -208,9 +258,11 @@ class GdiTextRenderer : public TextRenderer {
+@@ -208,9 +262,11 @@ class GdiTextRenderer : public TextRenderer {
  
      for (size_t i = 0; i < SIZE_OF_FONT_TYPE; ++i) {
        const auto font_type = static_cast<FONT_TYPE>(i);
@@ -45486,7 +46045,7 @@ index 650832ef0..0217cd8e9 100644
        render_info_[i].color = GetTextColor(font_type, dpi_);
      }
    }
-@@ -225,14 +277,19 @@ class GdiTextRenderer : public TextRenderer {
+@@ -225,14 +281,19 @@ class GdiTextRenderer : public TextRenderer {
  
    Size MeasureString(FONT_TYPE font_type,
                       const std::wstring_view str) const override {
@@ -45514,7 +46073,7 @@ index 650832ef0..0217cd8e9 100644
    }
  
    Size MeasureStringMultiLine(FONT_TYPE font_type, const std::wstring_view str,
-@@ -262,8 +319,22 @@ class GdiTextRenderer : public TextRenderer {
+@@ -262,8 +323,22 @@ class GdiTextRenderer : public TextRenderer {
      const auto previous_color = ::SetTextColor(dc, render_info.color);
      for (const TextRenderingInfo& info : display_list) {
        CRect rect = ToCRect(info.rect);
@@ -45539,7 +46098,7 @@ index 650832ef0..0217cd8e9 100644
      }
      ::SetTextColor(dc, previous_color);
    }
-@@ -343,7 +414,7 @@ class DirectWriteTextRenderer : public TextRenderer {
+@@ -343,7 +418,7 @@ class DirectWriteTextRenderer : public TextRenderer {
        if ((style & DT_CENTER) == DT_CENTER) {
          render_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
        }
@@ -45548,7 +46107,7 @@ index 650832ef0..0217cd8e9 100644
          render_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
        }
      }
-@@ -363,6 +434,20 @@ class DirectWriteTextRenderer : public TextRenderer {
+@@ -363,6 +438,20 @@ class DirectWriteTextRenderer : public TextRenderer {
      return MeasureStringImpl(font_type, str, 0, false);
    }
  
@@ -45569,7 +46128,7 @@ index 650832ef0..0217cd8e9 100644
    Size MeasureStringMultiLine(FONT_TYPE font_type, const std::wstring_view str,
                                const int width) const override {
      return MeasureStringImpl(font_type, str, width, true);
-@@ -431,6 +516,11 @@ class DirectWriteTextRenderer : public TextRenderer {
+@@ -431,6 +520,11 @@ class DirectWriteTextRenderer : public TextRenderer {
            static_cast<float>(item.rect.Right()),
            static_cast<float>(item.rect.Bottom()),
        };
@@ -45581,7 +46140,7 @@ index 650832ef0..0217cd8e9 100644
        dc_render_target_->DrawText(
            item.text.data(), item.text.size(),
            render_info_[font_type].format_to_render.get(), render_rect,
-@@ -439,6 +529,54 @@ class DirectWriteTextRenderer : public TextRenderer {
+@@ -439,6 +533,54 @@ class DirectWriteTextRenderer : public TextRenderer {
      return dc_render_target_->EndDraw();
    }
  
@@ -45637,7 +46196,7 @@ index 650832ef0..0217cd8e9 100644
                           const int width, bool use_width) const {
      HRESULT hr = S_OK;
 diff --git a/src/renderer/win32/text_renderer.h b/src/renderer/win32/text_renderer.h
-index 9b59b729a..c775fff7b 100644
+index 9b59b729a..af217b5b2 100644
 --- a/src/renderer/win32/text_renderer.h
 +++ b/src/renderer/win32/text_renderer.h
 @@ -32,11 +32,13 @@
@@ -45674,16 +46233,17 @@ index 9b59b729a..c775fff7b 100644
  };
  
  // An interface which manages text rendering for Windows. This class
-@@ -69,6 +79,8 @@ class TextRenderer {
+@@ -69,6 +79,9 @@ class TextRenderer {
      FONTSET_INFOLIST_CAPTION,
      FONTSET_INFOLIST_TITLE,
      FONTSET_INFOLIST_DESCRIPTION,
 +    FONTSET_ASTERIA_MESSAGE,  // 短い知らせの札
 +    FONTSET_ASTERIA_MODE,     // 「あ」「A」の印
++    FONTSET_ASTERIA_SELECTED_SHORTCUT,  // 選んでいる行の番号
      SIZE_OF_FONT_TYPE,  // DO NOT DELETE THIS
    };
  
-@@ -93,6 +105,9 @@ class TextRenderer {
+@@ -93,6 +106,9 @@ class TextRenderer {
    virtual Size MeasureStringMultiLine(FONT_TYPE font_type,
                                        std::wstring_view str,
                                        int width) const = 0;
@@ -45694,17 +46254,19 @@ index 9b59b729a..c775fff7b 100644
    virtual void RenderText(HDC dc, std::wstring_view text, const Rect& rect,
                            FONT_TYPE font_type) const = 0;
 diff --git a/src/renderer/win32/win32_dpi_util.cc b/src/renderer/win32/win32_dpi_util.cc
-index 92000261e..bc765f6c6 100644
+index 92000261e..f779757d2 100644
 --- a/src/renderer/win32/win32_dpi_util.cc
 +++ b/src/renderer/win32/win32_dpi_util.cc
-@@ -32,8 +32,18 @@
+@@ -32,8 +32,20 @@
  #include <shellscalingapi.h>
  #include <windows.h>
  
++#include <algorithm>
 +#include <atomic>
 +#include <chrono>
 +#include <cmath>
 +#include <cstddef>
++#include <cstdio>
 +#include <cstdlib>
 +#include <iterator>
 +#include <string_view>
@@ -45716,7 +46278,18 @@ index 92000261e..bc765f6c6 100644
  #include "protocol/renderer_style.pb.h"
  #include "renderer/renderer_style_handler.h"
  
-@@ -65,12 +75,167 @@ uint32_t GetDpiForPoint(int x, int y) {
+@@ -42,6 +54,10 @@ namespace renderer {
+ namespace win32 {
+ namespace {
+ 
++// 説明の文字の色。選んでいる行の濃さも、この色が読めるように決める。
++constexpr COLORREF kDarkDescription = RGB(182, 183, 190);
++constexpr COLORREF kLightDescription = RGB(93, 94, 100);
++
+ void ScaleTextStyle(RendererStyle::TextStyle* text_style, double scale_factor) {
+   text_style->set_font_size(text_style->font_size() * scale_factor);
+   text_style->set_left_padding(text_style->left_padding() * scale_factor);
+@@ -65,12 +81,259 @@ uint32_t GetDpiForPoint(int x, int y) {
    return dpi_x;
  }
  
@@ -45766,6 +46339,50 @@ index 92000261e..bc765f6c6 100644
 +  return ResolveCandidateDark(theme, follow_windows ? WindowsAppsUseLightTheme() : false);
 +}
 +
++namespace {
++
++// Windows のアクセントカラー。読めなければ、Windows の初めの青。
++COLORREF WindowsAccentColor() {
++  DWORD value = 0;
++  DWORD size = sizeof(value);
++  if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
++                     L"AccentColor", RRF_RT_REG_DWORD, nullptr, &value,
++                     &size) != ERROR_SUCCESS) {
++    return RGB(0, 120, 212);
++  }
++  return value & 0xffffff;  // 0xAABBGGRR
++}
++
++}  // namespace
++
++CandidateLook GetCandidateLook() {
++  CandidateLook look;
++  look.dark = CandidatePaletteIsDark();
++  if (std::getenv("ASTERIA_SNAPSHOT_THEME") != nullptr) {
++    // 確認用のツールとテスト: 「番号,文字サイズ,行間,ハイライト」。なければ初めの見た目。
++    int numbers = 1;
++    if (const char* chosen = std::getenv("ASTERIA_SNAPSHOT_LOOK")) {
++      std::sscanf(chosen, "%d,%d,%d,%d", &numbers, &look.font_size,
++                  &look.line_gap, &look.highlight);
++    }
++    look.numbers = numbers != 0;
++  } else {
++    const auto config = config::ConfigHandler::GetSharedConfig();
++    look.numbers = config->asteria_candidate_numbers();
++    look.font_size = static_cast<int>(
++        std::min<uint32_t>(config->asteria_candidate_font_size(), 40));
++    look.line_gap = static_cast<int>(
++        std::min<uint32_t>(config->asteria_candidate_line_gap(), 20));
++    look.highlight = static_cast<int>(
++        std::min<uint32_t>(config->asteria_candidate_highlight(), 7));
++  }
++  look.font_size = std::clamp(look.font_size, 10, 40);
++  look.line_gap = std::clamp(look.line_gap, 0, 20);
++  if (look.highlight < 0 || look.highlight > 6) look.highlight = 0;
++  if (look.highlight == 1) look.accent = WindowsAccentColor();
++  return look;
++}
++
 +void ApplyKotoriPalette(RendererStyle* style, bool high_contrast, bool dark) {
 +  auto set = [](RendererStyle::RGBAColor* c, COLORREF v) { c->set_r(GetRValue(v)); c->set_g(GetGValue(v)); c->set_b(GetBValue(v)); };
 +  if (!high_contrast && !dark) return;
@@ -45781,7 +46398,7 @@ index 92000261e..bc765f6c6 100644
 +  const COLORREF secondary = high_contrast ? foreground : RGB(142,142,147);
 +  set(style->mutable_shortcut_style()->mutable_foreground_color(), secondary);
 +  // 説明は、選んでいる行の虹色の上でも読めるように、番号より少し明るくする。
-+  set(style->mutable_description_style()->mutable_foreground_color(), high_contrast ? foreground : RGB(182,183,190));
++  set(style->mutable_description_style()->mutable_foreground_color(), high_contrast ? foreground : kDarkDescription);
 +  const COLORREF footer = high_contrast ? foreground : RGB(161,161,166);
 +  set(style->mutable_footer_style()->mutable_foreground_color(), footer);
 +  set(style->mutable_footer_sub_label_style()->mutable_foreground_color(), footer);
@@ -45823,9 +46440,55 @@ index 92000261e..bc765f6c6 100644
 +}
 +}  // namespace
 +
-+COLORREF GetSelectedRowColor(double position, COLORREF background, bool dark) {
++namespace {
++
++double Luminance(COLORREF color) {
++  const auto linear = [](int value) {
++    const double v = value / 255.0;
++    return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
++  };
++  return 0.2126 * linear(GetRValue(color)) + 0.7152 * linear(GetGValue(color)) +
++         0.0722 * linear(GetBValue(color));
++}
++
++double Contrast(COLORREF a, COLORREF b) {
++  const double x = Luminance(a);
++  const double y = Luminance(b);
++  return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
++}
++
++}  // namespace
++
++COLORREF GetSelectedRowColor(double position, COLORREF background,
++                             const CandidateLook& look) {
 +  // 橙と説明の文字が読める濃さ(kotori_palette_test で確かめている)。
-+  return MixRainbow(position, background, dark ? 0.34 : 0.24);
++  double alpha = look.dark ? 0.34 : 0.24;
++  static constexpr COLORREF kColors[] = {RGB(142, 142, 147), RGB(41, 151, 255),
++                                         RGB(48, 176, 110), RGB(240, 140, 40),
++                                         RGB(240, 90, 150)};
++  if (look.highlight == 0) return MixRainbow(position, background, alpha);
++  const COLORREF color =
++      look.highlight == 1 ? look.accent : kColors[look.highlight - 2];
++  for (;; alpha -= 0.02) {
++    const auto mix = [&](int over, int base) {
++      return static_cast<BYTE>(base + (over - base) * alpha + 0.5);
++    };
++    const COLORREF row = RGB(mix(GetRValue(color), GetRValue(background)),
++                             mix(GetGValue(color), GetGValue(background)),
++                             mix(GetBValue(color), GetBValue(background)));
++    if (alpha < 0.05 ||
++        (Contrast(row, look.dark ? kDarkDescription : kLightDescription) >=
++             4.5 &&
++         Contrast(row, GetChangeColor(look.dark)) >= 3)) {
++      if (look.highlight == 1 && Contrast(row, background) < 1.1) {
++        // アクセントカラーが地の色と近くて、どの行か分からないときは、グレーにする。
++        CandidateLook gray = look;
++        gray.highlight = 2;
++        return GetSelectedRowColor(position, background, gray);
++      }
++      return row;
++    }
++  }
 +}
 +
 +COLORREF GetThinkingDotColor(int dot, double seconds, COLORREF background) {
@@ -45861,7 +46524,8 @@ index 92000261e..bc765f6c6 100644
 +  color(style->mutable_candidate_style()->mutable_foreground_color(),
 +        29, 29, 31);
 +  color(style->mutable_description_style()->mutable_foreground_color(),
-+        93, 94, 100);
++        GetRValue(kLightDescription), GetGValue(kLightDescription),
++        GetBValue(kLightDescription));
 +  color(style->mutable_focused_background_color(), 232, 240, 250);
 +  color(style->mutable_focused_border_color(), 232, 240, 250);
 +  color(style->mutable_footer_style()->mutable_foreground_color(),
@@ -45879,13 +46543,40 @@ index 92000261e..bc765f6c6 100644
 +  const bool high_contrast = ::SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON);
 +  // Asteria 5.8: 候補の窓は既定で夜の配色(黒と虹色)にする。設定で明るい配色・Windows に合わせるを
 +  // 選べる(issue #353)。ハイコントラストのときは Windows の配色を使う。
-+  ApplyKotoriPalette(style, high_contrast, CandidatePaletteIsDark());
++  const CandidateLook look = GetCandidateLook();
++  ApplyKotoriPalette(style, high_contrast, look.dark);
 +
    // style->window_border is non-scalable.
    style->set_scrollbar_width(style->scrollbar_width() * scale_factor);
    style->set_row_rect_padding(style->row_rect_padding() * scale_factor);
+@@ -84,15 +347,17 @@ void GetScaledRendererStyle(::mozc::renderer::RendererStyle* style,
+   ScaleTextStyle(style->mutable_footer_sub_label_style(), scale_factor);
+ 
+   RendererStyle::InfolistStyle* info_style = style->mutable_infolist_style();
++  // Asteria: 候補の文字を大きくしたら、横に出る意味の窓も大きくする。幅を取りすぎないように 1.5 倍まで。
++  const double info_scale =
++      scale_factor * std::clamp(look.font_size / 14.0, 1.0, 1.5);
+   // info_style->window_border and info_style->caption_padding are non-scalable.
+-  info_style->set_caption_height(info_style->caption_height() * scale_factor);
+-  info_style->set_row_rect_padding(info_style->row_rect_padding() *
+-                                   scale_factor);
+-  info_style->set_window_width(info_style->window_width() * scale_factor);
+-
+-  ScaleTextStyle(info_style->mutable_caption_style(), scale_factor);
+-  ScaleTextStyle(info_style->mutable_title_style(), scale_factor);
+-  ScaleTextStyle(info_style->mutable_description_style(), scale_factor);
++  info_style->set_caption_height(info_style->caption_height() * info_scale);
++  info_style->set_row_rect_padding(info_style->row_rect_padding() * info_scale);
++  info_style->set_window_width(info_style->window_width() * info_scale);
++
++  ScaleTextStyle(info_style->mutable_caption_style(), info_scale);
++  ScaleTextStyle(info_style->mutable_title_style(), info_scale);
++  ScaleTextStyle(info_style->mutable_description_style(), info_scale);
+ }
+ 
+ }  // namespace win32
 diff --git a/src/renderer/win32/win32_dpi_util.h b/src/renderer/win32/win32_dpi_util.h
-index ad105b3d3..ed23c9aa8 100644
+index ad105b3d3..d92f19333 100644
 --- a/src/renderer/win32/win32_dpi_util.h
 +++ b/src/renderer/win32/win32_dpi_util.h
 @@ -30,6 +30,8 @@
@@ -45897,7 +46588,7 @@ index ad105b3d3..ed23c9aa8 100644
  #include <cstdint>
  
  #include "protocol/renderer_style.pb.h"
-@@ -45,6 +47,26 @@ double GetDPIScalingFactor(uint32_t dpi);
+@@ -45,6 +47,41 @@ double GetDPIScalingFactor(uint32_t dpi);
  // coordinates. Falls back to USER_DEFAULT_SCREEN_DPI on failure.
  uint32_t GetDpiForPoint(int x, int y);
  
@@ -45907,8 +46598,23 @@ index ad105b3d3..ed23c9aa8 100644
 +// Asteria: 言葉の間違いを直して変わった字の橙(docs/adr/0107)。
 +COLORREF GetChangeColor(bool dark);
 +
-+// Asteria: 選んでいる行の虹色(青→紫→桃)を、地の色に薄く重ねた色。position は、左の端が 0、右の端が 1。
-+COLORREF GetSelectedRowColor(double position, COLORREF background, bool dark);
++// Asteria: 設定画面の「変換ウィンドウ」で選んだ見た目(docs/adr/0143)。範囲の外の値は、いちばん近い値にする。
++struct CandidateLook {
++  bool dark = true;
++  bool numbers = true;
++  int font_size = 14;
++  int line_gap = 2;
++  int highlight = 0;
++  COLORREF accent = 0;  // highlight が 1 のときの、Windows のアクセントカラー
++
++  bool operator==(const CandidateLook&) const = default;
++};
++CandidateLook GetCandidateLook();
++
++// Asteria: 選んでいる行の色を、地の色に薄く重ねた色。position は、左の端が 0、右の端が 1。
++// highlight が 0 なら虹色(青→紫→桃)。1 色のときは、説明と「直した字」が読める濃さにする。
++COLORREF GetSelectedRowColor(double position, COLORREF background,
++                             const CandidateLook& look);
 +
 +// Asteria: 「思考中...」の 3 つの点(#481)の色。`dot` は左から 0〜2、`seconds` は待ち始めてからの秒数。
 +COLORREF GetThinkingDotColor(int dot, double seconds, COLORREF background);
