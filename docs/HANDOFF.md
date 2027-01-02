@@ -1,6 +1,7 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **v5.23.0 を出す前の確認**は [記録](verification/release-v5230-20270102.md)。公開したら、公開した版の確認を足し、この一覧から「v5.23.0 で出す」を外す。
 - **ひっかけ文と、続く言葉で決まる同音語を、辞書で直すようにした**(#504、[ADR 0142](adr/0142-sayings-dictionary.md)、[記録](verification/sayings-20270102.md))。一覧は
   `crates/asteria-engine/src/sayings.txt`。「庭には二羽鶏がいる」「李も桃も桃のうち」「木の箸を折る」が出る。足すときは `training/sayings/README.md` の順に確かめる。v5.23.0 で出す。
 - **設定に「変換ウィンドウ」のページを足し、候補番号を出すようにした**(#547、[ADR 0143](adr/0143-candidate-window-look.md)、[記録](verification/candidate-window-look-20270102.md))。

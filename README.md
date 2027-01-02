@@ -158,10 +158,10 @@ arigatougozaimsu                   →  ありがとうございます
 
 ## 画面は、美しく。
 
-選んでいる候補が、ひと目で分かります。色は、明るい色と暗い色の 2 つ。Windows の設定に合わせて切り替わります。
+選んでいる候補が、ひと目で分かります。候補には番号が付き、1〜9 のキーでも選べます。色は、明るい色と暗い色の 2 つ。Windows の設定に合わせて切り替わります。文字の大きさや行間、選んでいる行の色は、設定の「変換ウィンドウ」で変えられます。
 
 <p align="center">
-  <img src="docs/images/readme/both.png" alt="Asteria の候補の窓。左が明るい色、右が暗い色。選んでいる「飼っている」の行に、青から桃色へ変わる淡い色が付いている" width="100%">
+  <img src="docs/images/readme/both.png" alt="Asteria の候補の窓。左が明るい色、右が暗い色。候補の左に 1 から 9 の番号が付き、選んでいる「飼っている」の行に、青から桃色へ変わる淡い色が付いている" width="100%">
 </p>
 
 「来れる」「汚名挽回」のような言葉の間違いは、打っている途中に赤い点線で知らせます。直して変わる字だけがオレンジ色になり、理由も横に出ます（VS Code やコマンドプロンプトなど、点線が出ないアプリもあります）。書き終えた文章は、選んで変換キーを押すと、間違いを前から順に直せます。
@@ -173,12 +173,12 @@ arigatougozaimsu                   →  ありがとうございます
   </picture>
 </p>
 
-設定は 5 つのページだけ。速さと正確さのどちらを取るかも、つまみ 1 つで決められます。
+速さと正確さのどちらを取るかは、つまみ 1 つで決められます。項目の横の「？」にカーソルを合わせると、どう変わるかが例つきで出ます。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/settings-dark.png">
-    <img src="docs/images/readme/settings-light.png" alt="Asteria の設定画面の「変換」。明るい色と暗い色の 2 枚。AI 変換のオン・オフ、思考時間のつまみ、ライブ変換などが並ぶ" width="100%">
+    <img src="docs/images/readme/settings-light.png" alt="Asteria の設定画面の「変換」。明るい色と暗い色の 2 枚。AI 変換のオン・オフ、思考時間のつまみ、文章校正、変換プレビューなどが並ぶ" width="100%">
   </picture>
 </p>
 
