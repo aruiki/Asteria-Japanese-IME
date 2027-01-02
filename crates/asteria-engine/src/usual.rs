@@ -9,7 +9,7 @@
 use asteria_dict::Dictionary;
 use asteria_lattice::{align_reading, matches_reading};
 
-use crate::sayings;
+use crate::{alone, sayings};
 
 /// 文全体が数とこの読みだけのとき、(読み, AI が選びがちな字, ふつうの字)。
 const AFTER_NUMBER: [(&str, char, char); 2] = [("ジ", '次', '時'), ("ダイ", '第', '台')];
@@ -44,6 +44,7 @@ pub(crate) fn fix(dict: &Dictionary, reading: &str, text: &str, left: &str) -> O
     tomorrow(dict, reading, text)
         .or_else(|| after_number(reading, text, left))
         .or_else(|| sayings::fix(dict, reading, text))
+        .or_else(|| alone::fix(reading, text, left))
 }
 
 /// 「あした」と読む「朝」を「明日」に。

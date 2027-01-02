@@ -23132,6 +23132,33 @@ index 5cefc4ae0..75ac870cb 100644
 +    "single_kanji_extra.tsv",
      "variant_rule.txt",
  ])
+diff --git a/src/data/symbol/ordering_rule.txt b/src/data/symbol/ordering_rule.txt
+index 958a08b8e..71e277a9d 100644
+--- a/src/data/symbol/ordering_rule.txt
++++ b/src/data/symbol/ordering_rule.txt
+@@ -189,6 +189,7 @@ _
+ −
+ －
+ ±
++∓
+ ×
+ /
+ ÷
+diff --git a/src/data/symbol/symbol.tsv b/src/data/symbol/symbol.tsv
+index 9cc77bc6d..a2b2451fb 100644
+--- a/src/data/symbol/symbol.tsv
++++ b/src/data/symbol/symbol.tsv
+@@ -103,8 +103,8 @@ POS	CHAR	Reading (space separated)	description	additional description	category	m
+ 記号	〝〟	() 「」 "" '' かっこ つめかっこ だぶるみにゅーと ののかぎ	爪括弧
+ 記号	＋	ぷらす たす すうがく + ＋	加算記号		SYMBOL GENERAL		U+FF0B FULLWIDTH PLUS SIGN
+ 記号	−	まいなす ひく はいふん すうがく - ー	減算記号 マイナス		SYMBOL GENERAL		U+2212 MINUS SIGN
+-記号	±	ぷらすまいなす ぷらまい +- +ー すうがく きごう	正または負記号		SYMBOL
+-記号	∓	まいなすぷらす -+ ー+ すうがく きごう	負または正記号		SYMBOL
++記号	±	ぷらすまいなす ぷらまい +- +ー すうがく きごう - ー	正または負記号		SYMBOL
++記号	∓	まいなすぷらす -+ ー+ すうがく きごう - ー	負または正記号		SYMBOL
+ 記号	×	かける すうがく * ばつ ぺけ きごう	乗算記号		SYMBOL
+ 記号	÷	わる すうがく / ・ きごう	除算記号		SYMBOL
+ 記号	＝	いこーる とうごう すうがく =	等号		SYMBOL GENERAL
 diff --git a/src/data/test/session/scenario/asteria_proofread.txt b/src/data/test/session/scenario/asteria_proofread.txt
 new file mode 100644
 index 000000000..7e183e9fb
@@ -55546,10 +55573,10 @@ index 000000000..fb3fa7cdf
 +{"りょうしゃ", "両者", "両社", "対立、関係、主張、間、合意、比較、中立、直接、溝"},
 diff --git a/src/rewriter/kotori_context_history.cc b/src/rewriter/kotori_context_history.cc
 new file mode 100644
-index 000000000..e49ddbf99
+index 000000000..575d4df1e
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history.cc
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,527 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習(kotori_context_history.h、docs/adr/0075)。
 +
@@ -55610,6 +55637,7 @@ index 000000000..e49ddbf99
 +constexpr double kDecayHalfLifeSec = 30.0 * 24.0 * 3600.0;
 +constexpr int64_t kExactSentenceTtlSec = 90LL * 24 * 3600;
 +constexpr size_t kMinShortExactChars = 5;
++constexpr int kMinShortPicks = 2;
 +
 +bool IsSingleKanji(absl::string_view s) {
 +  const std::u32string u = Util::Utf8ToUtf32(s);
@@ -55882,12 +55910,6 @@ index 000000000..e49ddbf99
 +  if (input_reading.empty() || sentence.keys.empty() || sentence.keys.size() != sentence.values.size()) {
 +    return;
 +  }
-+  // Asteria: 文脈が空の短い単独語(4 文字以下・1 文節)を完全一致へ覚えると、
-+  // 以降ずっと AI をバイパスして古い候補に固定されてしまうため覚えない。
-+  if (context.empty() && Util::CharsLen(input_reading) < kMinShortExactChars &&
-+      sentence.keys.size() <= 1) {
-+    return;
-+  }
 +  const std::string sep(1, kSentenceSeparator);
 +  const std::string chosen = absl::StrJoin(sentence.values, sep);
 +  const std::string keys = absl::StrJoin(sentence.keys, sep);
@@ -55896,9 +55918,10 @@ index 000000000..e49ddbf99
 +  absl::MutexLock lock(&mutex_);
 +  for (Entry& e : entries_) {
 +    if (e.reading == kSentenceReading && !e.cues.empty() && e.cues.front() == exact) {
++      // 続けて同じ書き方を選んだ回数。違うものを選んだら、数え直す。
++      e.count = e.chosen == chosen ? std::max(e.count, 0) + 1 : 1;
 +      e.chosen = chosen;
 +      e.rejected = keys;
-+      e.count = std::max(e.count, 0) + 1;
 +      e.last = now;
 +      return;
 +    }
@@ -55925,8 +55948,9 @@ index 000000000..e49ddbf99
 +    if (out.keys.size() != out.values.size() || absl::StrJoin(out.keys, "") != input_reading) {
 +      return std::nullopt;
 +    }
++    // 前の文のない短い言葉(4 文字以下・1 文節)は、1 回の選択では決めつけない。同じものを続けて選んだら使う。
 +    if (context.empty() && Util::CharsLen(input_reading) < kMinShortExactChars &&
-+        out.keys.size() <= 1) {
++        out.keys.size() <= 1 && e.count < kMinShortPicks) {
 +      return std::nullopt;
 +    }
 +    return out;
@@ -56226,10 +56250,10 @@ index 000000000..1fed17b6b
 +#endif  // MOZC_REWRITER_KOTORI_CONTEXT_HISTORY_H_
 diff --git a/src/rewriter/kotori_context_history_test.cc b/src/rewriter/kotori_context_history_test.cc
 new file mode 100644
-index 000000000..be70ae16f
+index 000000000..d2d915b10
 --- /dev/null
 +++ b/src/rewriter/kotori_context_history_test.cc
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,496 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 文脈つきの学習の流れ(docs/adr/0075)。
 +
@@ -56695,15 +56719,26 @@ index 000000000..be70ae16f
 +  EXPECT_EQ(h.size(), 0);
 +}
 +
-+// Asteria: 文脈が空の短い単独語は完全一致へ覚えず、長文完全一致も 90 日で期限切れになる。
-+TEST(ContextHistoryTest, ExactSentenceSkipsShortContextlessAndExpiresAfter90Days) {
++// Asteria: 文脈が空の短い単独語は、続けて 2 回選んだものだけを使う。長文完全一致は 90 日で期限切れになる。
++TEST(ContextHistoryTest, ShortWordNeedsTwoPicksInARowAndExpiresAfter90Days) {
 +  ContextHistory h("");
 +  const int64_t t0 = 1700000000;
 +  const int64_t k91Days = 91LL * 24 * 3600;
-+  // 空文脈の短い 1 文節(4 文字以下)は覚えない。
++  // 空文脈の短い 1 文節(4 文字以下)は、1 回の選択では使わない。
 +  h.LearnSentence("いし", "", {{"いし"}, {"石"}}, t0);
 +  EXPECT_FALSE(h.ExactSentence("いし", "", t0).has_value());
 +  h.LearnSentence("こうせい", "", {{"こうせい"}, {"校正"}}, t0);
++  EXPECT_FALSE(h.ExactSentence("こうせい", "", t0).has_value());
++  // 続けて同じものを選んだら使う。違うものを選んだら、数え直す。
++  h.LearnSentence("こうせい", "", {{"こうせい"}, {"校正"}}, t0);
++  ASSERT_TRUE(h.ExactSentence("こうせい", "", t0).has_value());
++  EXPECT_EQ(h.ExactSentence("こうせい", "", t0)->values, std::vector<std::string>{"校正"});
++  h.LearnSentence("こうせい", "", {{"こうせい"}, {"構成"}}, t0);
++  EXPECT_FALSE(h.ExactSentence("こうせい", "", t0).has_value());
++  h.LearnSentence("こうせい", "", {{"こうせい"}, {"構成"}}, t0);
++  EXPECT_EQ(h.ExactSentence("こうせい", "", t0)->values, std::vector<std::string>{"構成"});
++  // 1 回分を取り消すと、また使わない。
++  h.Forget(ContextHistory::kSentenceReading, "構成", "こうせい");
 +  EXPECT_FALSE(h.ExactSentence("こうせい", "", t0).has_value());
 +  // 文脈があれば短くても覚える。
 +  h.LearnSentence("いし", "河原で拾った", {{"いし"}, {"石"}}, t0);
