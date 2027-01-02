@@ -2,8 +2,8 @@
 # 以前の Rust 版の配布。Actions の画面から手で実行したときだけ動く(タグでは動かさない。いまの配布は
 # Mozc ベースの MSI で、mozc-windows.yml が作る。docs/adr/0012)。手で実行するときに
 # バージョンを省くと、ワークスペースの版(0.x.y-beta)の beta の番号を既にあるタグの次にする。
-# サーバー・x64 と x86 の TIP・辞書・ライセンスを zip にまとめ、最新のリリース(Latest)として
-# 公開する。表示名は版・段階・日本時間の日付の順にする。
+# サーバー・x64 と x86 の TIP・辞書・ライセンスを zip にまとめて公開する。いまの製品(Mozc 版)より古いので、
+# 最新のリリース(Latest)にはしない。表示名は版・段階・日本時間の日付の順にする。
 # 配布物に関わるファイルを変える PR では、zip を作って Actions の成果物に置くだけにする(公開しない)。
 name: Release
 
@@ -24,8 +24,9 @@ on:
       - frontends/windows/README.release.txt
       - frontends/windows/release-notes.md
 
+# 書き込みは、公開する publish にだけ付ける。
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,15 +36,21 @@ jobs:
     name: Windows の zip
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.version.outputs.TAG }}
+      release_name: ${{ steps.version.outputs.RELEASE_NAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           # third_party/llama.cpp(サーバーが静的リンクする)
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
       - name: 版とリリースの名前を決める(SPEC 16.3)
+        id: version
         shell: pwsh
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -72,14 +79,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'リリース名を決められない' }
           Write-Host "版 v$v、名前 $releaseName"
           "VERSION=$v" >> $env:GITHUB_ENV
-          "TAG=v$v" >> $env:GITHUB_ENV
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NAME=$releaseName`n", [Text.UTF8Encoding]::new($false))
-      - uses: Swatinem/rust-cache@v2
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "TAG=v$v`nRELEASE_NAME=$releaseName`n", [Text.UTF8Encoding]::new($false))
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release
           # 保存は手で実行したとき(公開)だけ。PR では読むだけにする(ci.yml と同じ理由)。
           save-if: ${{ github.event_name == 'workflow_dispatch' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2.91.14
         with:
           tool: cargo-about
       - name: 辞書を作る
@@ -118,32 +124,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'asteria-tools ビルド失敗' }
           ./target/release/asteria-tools.exe gen-assets target/wix-assets
           ./target/release/asteria-tools.exe gen-icons target/wix-assets --brand-only
-          dotnet tool install --global wix --version 5.*
+          dotnet tool install --global wix --version 5.0.2
           wix extension add --global WixToolset.UI.wixext/5.0.2
           wix build frontends/windows/installer/Asteria64.wxs -ext WixToolset.UI.wixext -d "AsteriaVersion=$msiVer" -d "DistDir=$((Resolve-Path dist).Path)" -d "AssetsDir=$((Resolve-Path target/wix-assets).Path)" -d "RepoRoot=$((Get-Location).Path)" -o Asteria64.msi
           if ($LASTEXITCODE -ne 0) { throw 'WiX MSI ビルドが失敗した' }
           $msiHash = (Get-FileHash Asteria64.msi -Algorithm SHA256).Hash.ToLower()
           Set-Content -Encoding ascii Asteria64.msi.sha256 "$msiHash  Asteria64.msi"
-      - if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ env.ZIP }}
+          name: release
           path: |
             ${{ env.ZIP }}
             ${{ env.ZIP }}.sha256
             Asteria64.msi
             Asteria64.msi.sha256
-      - if: github.event_name != 'pull_request'
-        uses: softprops/action-gh-release@v2
+          if-no-files-found: error
+
+  publish:
+    name: 公開
+    # 手で実行したときだけ(PR では、作れることを確かめるところまで)。
+    if: github.event_name == 'workflow_dispatch'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # 公開の文(frontends/windows/release-notes.md)を読む。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          tag_name: ${{ env.TAG }}
-          name: ${{ env.RELEASE_NAME }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ needs.windows.outputs.tag }}
+          name: ${{ needs.windows.outputs.release_name }}
           target_commitish: ${{ github.sha }}
           prerelease: false
-          make_latest: true
+          make_latest: false
           body_path: frontends/windows/release-notes.md
-          files: |
-            ${{ env.ZIP }}
-            ${{ env.ZIP }}.sha256
-            Asteria64.msi
-            Asteria64.msi.sha256
+          files: release/*
+          fail_on_unmatched_files: true

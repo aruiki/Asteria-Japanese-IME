@@ -20,13 +20,15 @@ Mozc や llama.cpp を上げるときは、この表で「何を守る変更か�
 | ファイル | 目的 | ADR |
 | --- | --- | --- |
 | `MODULE.bazel`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp のヘッダーと、Windows の公式ビルド(DLL、SHA-256 固定)の取得 | 0013、0016 |
+| `base/asteria_environment.*`(と試験)、`server/mozc_server.cc` | 開発と評価のための環境変数を、製品の変換サーバーでは効かなくする(一覧は `mozc/README.md`) | — |
 | `rewriter/llama_runtime.*` | llama.cpp の DLL を実行時に読む。AI を載せる GPU を選ぶ(専用 GPU、VRAM 3 GiB 以上。設定がオンなら内蔵 GPU) | 0016、0024、0078 |
 | `engine/engine_converter.*` | AI の結果を待って候補を出す、ライブ変換(入力中の AI の変換を未確定の文字に出し、Enter で表示どおりに確定)、入力中に候補の窓を出さない設定(候補は作り、出力とキーの扱いだけ変える。`session/session.*` の `KotoriShowsSuggestion`) | 0067、0077、0081 |
 | `rewriter/kotori_homophone_hint_rewriter.*` | 同音語のヒント(見分ける手がかりの語を候補の説明に出す) | 0079 |
 | `rewriter/kotori_romaji_english.*`、`rewriter/lm_rewriter.*` の `FindEnglishWord` | 英語の名前をローマ字のまま打てる(github → GitHub。文脈で 1 番目を決める) | 0080 |
 | `gui/tool/kotori_support_reminder.*` | 応援のお願いの通知(3日ごと)。一度も通知を出していないアプリで Windows が設定を「見つからない」と返しても出す。出せなかったら1時間後に出し直し、結果を support-reminder.ini に残す。AppContainer・パッケージのアプリから起動されたらすぐ終わる | — |
 | `config/character_form_manager.cc`(と試験) | 英字は、まだ選んでいなければ半角で出す(数字・記号は全角のまま) | 0082 |
-| `rewriter/kotori_context_history.*`、`rewriter/lm_rewriter.*` の `Finish`・`CheckResizeSegmentsRequest` | 同じ文で確定した文を文節ごと覚え、同じ文には AI を通さずにその文を出す(同じ間違いを二度しない) | 0082 |
+| `rewriter/kotori_context_history.*`、`rewriter/lm_rewriter.*` の `Finish`・`CheckResizeSegmentsRequest` | 同じ文で確定した文を文節ごと覚え、同じ文には AI を通さずにその文を出す(同じ間違いを二度しない)。記録は `asteria_context.db` に暗号化して置き、前の `asteria_context.tsv` は移して消す | 0075、0082 |
+| `win32/tip/asteria_input_scope.*`(と試験)、`win32/tip/tip_private_context.*`、`protocol/commands.proto` の `ASTERIA_NO_LEARNING`、`request/conversion_request.h`、`session/session.cc`、`engine/engine_converter.cc`、`rewriter/lm_rewriter.*` の `UsesLearnedContext` | アプリが「記録しないでほしい」と伝える欄(プライベート ウィンドウ)では、覚えたものを使って変換だけし、新しく覚えない。欄を離れると、確定した文字を前の文にも取り消しにも使わない。暗証番号の欄は、パスワードの欄と同じに扱う。Mac のセキュア入力中も同じ欄の種類を使う | 0128 |
 | `rewriter/user_boundary_history_rewriter.*`(と試験) | AI がオンのときは、覚えた区切りで AI の選んだ文を切り直さない(古い学習で 1 回目だけ外れた) | カード 89 |
 | `gui/config_dialog/*`(`KotoriPolishSettings`)、`gui/config_dialog/character_form_editor.cc` | 設定画面の左の一覧・検索・カードの見た目・わかりやすい言葉と説明 | 0083 |
 | `rewriter/zenz_scorer.*` | zenz / LLM の採点(前置きの使い回し、候補の木)、ビームサーチ(複数の根をまとめる)、計算量の累計 | 0013、0016、0024 |
@@ -76,8 +78,8 @@ Windows と共通のファイル:
 | --- | --- |
 | `rewriter/llama_runtime.cc`、`rewriter/asteria_engine_client.*`、`bazel/BUILD.llama_cpp.bazel` | llama.cpp とエンジンの dylib を実行時に読む。関数を引く行を変えずに済むよう、Mac で `HMODULE` と `GetProcAddress` を用意する |
 | `rewriter/kotori_model_identity.cc`、`rewriter/lm_rewriter.cc` | モデルのファイルの見分け方、モデルを置く場所、dylib の名前(`asteria_engine_client.h`) |
-| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる。学習しない欄の文字を、取り消しや前の文に使わない |
-| `protocol/commands.proto`、`request/conversion_request.h`、`engine/engine_converter.cc` | 学習だけを止める欄の種類(`ASTERIA_NO_LEARNING`) |
+| `session/session.cc` | 変換を待つ間に来た英数・かなのキー(Mac では命令で届く)を、押した順に効かせる |
+| `engine/engine_converter.cc` | セキュア入力の間(0002 の `ASTERIA_NO_LEARNING`)は、MultiType を働かせない |
 | `client/client.cc` | 通信に失敗したときのキーの記録を、Mac では書かない |
 | `gui/config_dialog/*`、`gui/base/*` | `gui/asteria_mac` を呼ぶ。Mac では明るい配色に固定しない |
 | `gui/about_dialog/*`、`gui/dictionary_tool/*` | 暗い配色でも読めるようにする |

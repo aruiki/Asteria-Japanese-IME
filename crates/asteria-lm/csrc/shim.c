@@ -167,11 +167,10 @@ static HMODULE load_dir_dll(const wchar_t * wdir, const wchar_t * name) {
     memcpy(full, wdir, dlen * sizeof(wchar_t));
     full[dlen] = L'\\';
     memcpy(full + dlen + 1, name, (nlen + 1) * sizeof(wchar_t));
+    /* 依存の DLL は、同じフォルダと System32 だけから探す。見つからなければ読まない
+     * (カレントディレクトリや PATH の DLL を使わない。llama_runtime.cc と同じ)。 */
     HMODULE mod = LoadLibraryExW(
         full, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!mod) {
-        mod = LoadLibraryExW(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    }
     free(full);
     return mod;
 }

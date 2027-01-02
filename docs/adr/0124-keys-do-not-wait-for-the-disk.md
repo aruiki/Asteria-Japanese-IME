@@ -19,7 +19,7 @@
 | 変換を確定するたび | 使った回数(`asteria_usage.txt`) |
 | 変換を確定するたび(「誤変換の報告」をオンにした人だけ) | 直近の変換(`asteria_recent_conversions.txt`) |
 | 間違いの知らせを、使わずに確定したとき | 控える知らせ(`asteria_quiet_notices.txt`) |
-| アプリを閉じたとき | 文脈の学習(`asteria_context.tsv`) |
+| アプリを閉じたとき | 文脈の学習(`asteria_context.db`。前は `asteria_context.tsv`) |
 
 入力の履歴(`history.db`)は、前から裏で書いている。
 

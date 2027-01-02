@@ -73,6 +73,26 @@ pub trait Converter: Send {
     }
 }
 
+/// mitsume_ggml.dll を読む。依存の DLL は、同じフォルダと System32 だけから探す(カレントディレクトリや
+/// PATH は見ない)。
+#[cfg(windows)]
+fn load_library(dll: &Path) -> Result<libloading::Library, libloading::Error> {
+    use libloading::os::windows::{
+        Library, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    // この探し方では、フォルダの区切りに / を使えない。
+    let path = dll.to_string_lossy().replace('/', "\\");
+    let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    // SAFETY: 読み込みで走る初期化は ggml のもので、副作用は持たない。
+    unsafe { Library::load_with_flags(path, flags) }.map(Into::into)
+}
+
+#[cfg(not(windows))]
+fn load_library(dll: &Path) -> Result<libloading::Library, libloading::Error> {
+    // SAFETY: 読み込みで走る初期化は ggml のもので、副作用は持たない。
+    unsafe { libloading::Library::new(dll) }
+}
+
 /// 開いた mitsume。
 pub struct Mitsume {
     // 関数の指す先を生かしておくために持つ(最後に落とす)。
@@ -141,8 +161,7 @@ impl Mitsume {
     }
 
     pub fn open(dll: &Path, model: &str, n: u32, gpu: bool) -> anyhow::Result<Self> {
-        // SAFETY: mitsume_ggml.dll を読む。読み込みで走る初期化は ggml のもので、副作用は持たない。
-        let lib = unsafe { libloading::Library::new(dll)? };
+        let lib = load_library(dll)?;
         // SAFETY: 型は mitsume-ggml の src/ffi.rs の extern "C" の宣言と同じ。
         let (open, close, convert, free) = unsafe {
             (

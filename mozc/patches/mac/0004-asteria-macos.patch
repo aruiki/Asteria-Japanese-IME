@@ -1357,10 +1357,10 @@ index 8f2091f..37631cc 100644
      ] + mozc_select(
          windows = ["//base/win32:wide_char"],
 diff --git a/src/engine/asteria_switchless.cc b/src/engine/asteria_switchless.cc
-index 5a9b914..88bfaf0 100644
+index add104b..f942905 100644
 --- a/src/engine/asteria_switchless.cc
 +++ b/src/engine/asteria_switchless.cc
-@@ -14,11 +14,18 @@
+@@ -15,11 +15,18 @@
  #include "base/file_util.h"
  #include "base/system_util.h"
  #include "rewriter/asteria_engine.h"
@@ -1379,7 +1379,7 @@ index 5a9b914..88bfaf0 100644
  #endif  // _WIN32
  
  namespace mozc {
-@@ -26,7 +33,7 @@ namespace {
+@@ -27,7 +34,7 @@ namespace {
  
  std::atomic<const AsteriaSwitchless*> g_instance{nullptr};
  
@@ -1388,22 +1388,26 @@ index 5a9b914..88bfaf0 100644
  // 1 度に分ける所の数の上限。
  constexpr size_t kMaxPieces = 32;
  
-@@ -41,9 +48,13 @@ class Library final : public AsteriaSwitchless {
+@@ -42,13 +49,17 @@ class Library final : public AsteriaSwitchless {
    static const Library* Open() {
      const std::string server_dir = SystemUtil::GetServerDirectory();
      const std::string dll =
 -        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, "asteria_engine.dll"));
 +        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, kAsteriaEngineFile));
 +#ifdef _WIN32
-     HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
-                                       LOAD_WITH_ALTERED_SEARCH_PATH);
+     // 依存の DLL は、この DLL と同じフォルダと System32 だけから探す(カレントディレクトリや PATH は見ない)。
+     // この探し方では、フォルダの区切りに / を使えない。
+     std::wstring path = win32::Utf8ToWide(dll);
+     std::replace(path.begin(), path.end(), L'/', L'\\');
+     HMODULE module = ::LoadLibraryExW(
+         path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 +#else   // _WIN32
 +    HMODULE module = ::dlopen(dll.c_str(), RTLD_NOW | RTLD_LOCAL);
 +#endif  // _WIN32
      if (module == nullptr) return nullptr;
      const auto open = reinterpret_cast<decltype(&asteria_switchless_open)>(
          ::GetProcAddress(module, "asteria_switchless_open"));
-@@ -126,14 +137,14 @@ class Library final : public AsteriaSwitchless {
+@@ -131,14 +142,14 @@ class Library final : public AsteriaSwitchless {
    decltype(&asteria_switchless_is_code) is_code_ = nullptr;
    ::AsteriaSwitchless* self_ = nullptr;
  };
@@ -1420,7 +1424,7 @@ index 5a9b914..88bfaf0 100644
    // 読み込み(0.2 秒ほど)で、打鍵を止めない。
    std::call_once(once, [] {
      std::thread([] {
-@@ -143,7 +154,7 @@ const AsteriaSwitchless* AsteriaSwitchless::Get() {
+@@ -148,7 +159,7 @@ const AsteriaSwitchless* AsteriaSwitchless::Get() {
        }
      }).detach();
    });
@@ -1430,7 +1434,7 @@ index 5a9b914..88bfaf0 100644
  }
  
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index 45c1334..2994e29 100644
+index a06b999..2994e29 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -2673,6 +2673,7 @@ void EngineConverter::AsteriaFillText(const composer::Composer& composer, const
@@ -1441,33 +1445,6 @@ index 45c1334..2994e29 100644
        composer.GetCursor() != composer.GetLength()) {
      return "";
    }
-@@ -4103,6 +4104,7 @@ void EngineConverter::AsteriaNoteCommitted(const composer::Composer& composer,
-   // 候補の一覧で選び直したまま確定したときは、選び直した文で数える。
-   AsteriaCheckMistakes();
-   if (config_->incognito_mode() || request_->is_incognito_mode() ||
-+      composer.GetInputFieldType() == commands::Context::ASTERIA_NO_LEARNING ||
-       config_->history_learning_level() != Config::DEFAULT_HISTORY) {
-     asteria_notice_.Clear();
-     return;
-diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index f9e14bf..7899ddf 100644
---- a/src/engine/engine_converter_test.cc
-+++ b/src/engine/engine_converter_test.cc
-@@ -6587,9 +6587,13 @@ TEST_F(EngineConverterMistakeNoticeTest, NothingIsRememberedInPrivate) {
-   config_->set_incognito_mode(true);
-   converter_->SetConfig(config_);
-   for (int i = 0; i < 3; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
--  // いつもの状態なら、2 回戻した後は知らせるだけになる。
-   config_->set_incognito_mode(false);
-   converter_->SetConfig(config_);
-+  // 覚えない欄(Mac のセキュア入力中)も同じ。
-+  composer_->SetInputFieldType(Context::ASTERIA_NO_LEARNING);
-+  for (int i = 0; i < 3; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
-+  // いつもの状態なら、2 回戻した後は知らせるだけになる。
-+  composer_->SetInputFieldType(Context::NORMAL);
-   for (int i = 0; i < 2; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
-   EXPECT_EQ(send_back(), "[来れます]か");
- }
 diff --git a/src/gui/about_dialog/about_dialog.cc b/src/gui/about_dialog/about_dialog.cc
 index cd24a0f..26d50bf 100644
 --- a/src/gui/about_dialog/about_dialog.cc
@@ -13162,21 +13139,6 @@ index 02c9775..619a282 100644
    util.RunOrDie(cmd)
    os.chdir(orig_dir)
  
-diff --git a/src/protocol/commands.proto b/src/protocol/commands.proto
-index 7d21951..607a44c 100644
---- a/src/protocol/commands.proto
-+++ b/src/protocol/commands.proto
-@@ -544,6 +544,10 @@ message Context {
- 
-     // Number
-     NUMBER = 4;
-+
-+    // Asteria: 普通の欄と同じに入力と変換ができるが、打った文字を覚えない欄。Mac のセキュア入力中に使う(REQ-10-8)。
-+    // セキュア入力は、どれかのアプリが有効にしている間、普通の欄でも続くので、PASSWORD にはできない。
-+    ASTERIA_NO_LEARNING = 101;
-   }
-   // Type of the input field being focused.
-   optional InputFieldType input_field_type = 4;
 diff --git a/src/renderer/BUILD.bazel b/src/renderer/BUILD.bazel
 index 6a63b41..6e47444 100644
 --- a/src/renderer/BUILD.bazel
@@ -16131,95 +16093,8 @@ index 0000000..c76c429
 +}  // namespace mac
 +}  // namespace renderer
 +}  // namespace mozc
-diff --git a/src/request/conversion_request.h b/src/request/conversion_request.h
-index 4ebc499..f868c73 100644
---- a/src/request/conversion_request.h
-+++ b/src/request/conversion_request.h
-@@ -305,6 +305,18 @@ class ConversionRequestBuilder {
-     // Populate decoupled ConversionOptions fields from commands::Request and
-     // config::Config.
-     request_.options_.incognito_mode = request_.incognito_mode();
-+    // Asteria: 覚えない欄では、学習の設定が「使うだけで覚えない」のときと同じにする。確定した言葉を覚える所は、どれも
-+    // この設定を見る。セッションの設定を変えると、そのまま保存されることがあるので、要求の中だけで変える。
-+    if ((request_.composer_data_->GetInputFieldType() ==
-+             commands::Context::ASTERIA_NO_LEARNING ||
-+         request_.context_->input_field_type() ==
-+             commands::Context::ASTERIA_NO_LEARNING) &&
-+        request_.config_->history_learning_level() ==
-+            config::Config::DEFAULT_HISTORY) {
-+      config::Config config = TrimConfig(*request_.config_);
-+      config.set_history_learning_level(config::Config::READ_ONLY);
-+      request_.config_.copy_from(config);
-+    }
-     request_.options_.kana_modifier_insensitive_conversion =
-         request_.IsKanaModifierInsensitiveConversion();
-     request_.options_.use_spelling_correction =
-diff --git a/src/request/conversion_request_test.cc b/src/request/conversion_request_test.cc
-index 3fb6872..162b5d5 100644
---- a/src/request/conversion_request_test.cc
-+++ b/src/request/conversion_request_test.cc
-@@ -263,6 +263,59 @@ TEST(ConversionRequestTest, KotoriPasswordFieldIsIncognito) {
-   EXPECT_TRUE(by_context.incognito_mode());
- }
- 
-+// Asteria: 覚えない欄では、学習の設定だけを「使うだけで覚えない」にする。AI と予測は止めない。
-+TEST(ConversionRequestTest, AsteriaNoLearningField) {
-+  auto request = std::make_shared<commands::Request>();
-+  auto config = std::make_shared<config::Config>();
-+  auto table = std::make_shared<composer::Table>();
-+  table->InitializeWithRequestAndConfig(*request, *config);
-+  composer::Composer composer(table, request, config);
-+  composer.SetPreeditTextForTestOnly("query");
-+  composer.SetInputFieldType(commands::Context::ASTERIA_NO_LEARNING);
-+  const ConversionRequest no_learning = ConversionRequestBuilder()
-+                                            .SetConfigView(*config)
-+                                            .SetRequestView(*request)
-+                                            .SetComposer(composer)
-+                                            .Build();
-+  EXPECT_FALSE(no_learning.incognito_mode());
-+  EXPECT_EQ(no_learning.config().history_learning_level(),
-+            config::Config::READ_ONLY);
-+  // 元の設定は変えない。
-+  EXPECT_EQ(config->history_learning_level(), config::Config::DEFAULT_HISTORY);
-+
-+  const ConversionRequest derived =
-+      ConversionRequestBuilder().SetConversionRequestView(no_learning).Build();
-+  EXPECT_EQ(derived.config().history_learning_level(),
-+            config::Config::READ_ONLY);
-+
-+  commands::Context context;
-+  context.set_input_field_type(commands::Context::ASTERIA_NO_LEARNING);
-+  const ConversionRequest by_context =
-+      ConversionRequestBuilder().SetContextView(context).Build();
-+  EXPECT_EQ(by_context.config().history_learning_level(),
-+            config::Config::READ_ONLY);
-+
-+  // 履歴を使わない設定は、そのまま。
-+  config->set_history_learning_level(config::Config::NO_HISTORY);
-+  const ConversionRequest no_history = ConversionRequestBuilder()
-+                                           .SetConfigView(*config)
-+                                           .SetRequestView(*request)
-+                                           .SetComposer(composer)
-+                                           .Build();
-+  EXPECT_EQ(no_history.config().history_learning_level(),
-+            config::Config::NO_HISTORY);
-+
-+  composer.SetInputFieldType(commands::Context::NORMAL);
-+  config->set_history_learning_level(config::Config::DEFAULT_HISTORY);
-+  const ConversionRequest normal = ConversionRequestBuilder()
-+                                       .SetConfigView(*config)
-+                                       .SetRequestView(*request)
-+                                       .SetComposer(composer)
-+                                       .Build();
-+  EXPECT_EQ(normal.config().history_learning_level(),
-+            config::Config::DEFAULT_HISTORY);
-+}
-+
- TEST(ConversionRequestTest, GetSurroundingContextTest) {
-   {
-     commands::Context context;
 diff --git a/src/rewriter/BUILD.bazel b/src/rewriter/BUILD.bazel
-index 3647768..fb4cf81 100644
+index 22877f1..329e54b 100644
 --- a/src/rewriter/BUILD.bazel
 +++ b/src/rewriter/BUILD.bazel
 @@ -687,7 +687,7 @@ genrule(
@@ -16232,10 +16107,10 @@ index 3647768..fb4cf81 100644
  
  # Asteria: カタカナ語から英語の綴りを作る(#482)。
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
-index 5c0c02e..45975c7 100644
+index f927904..e309006 100644
 --- a/src/rewriter/asteria_engine_client.cc
 +++ b/src/rewriter/asteria_engine_client.cc
-@@ -39,6 +39,12 @@
+@@ -40,6 +40,12 @@
  #include <windows.h>
  
  #include "base/win32/wide_char.h"
@@ -16248,7 +16123,7 @@ index 5c0c02e..45975c7 100644
  #endif  // _WIN32
  
  namespace mozc {
-@@ -119,10 +125,11 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+@@ -120,10 +126,11 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
      // ASTERIA_RUST_ENGINE=0 で使わない(比べるため)。
      const char* on = std::getenv("ASTERIA_RUST_ENGINE");
      if (on != nullptr && std::string(on) == "0") return;
@@ -16259,10 +16134,10 @@ index 5c0c02e..45975c7 100644
 -        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, "asteria_engine.dll"));
 +        EnvOr("ASTERIA_ENGINE_DLL", FileUtil::JoinPath(server_dir, kAsteriaEngineFile));
 +#ifdef _WIN32
-     HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
-                                       LOAD_WITH_ALTERED_SEARCH_PATH);
-     if (module == nullptr) {
-@@ -130,6 +137,13 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+     // 依存の DLL は、この DLL と同じフォルダと System32 だけから探す(カレントディレクトリや PATH は見ない)。
+     // この探し方では、フォルダの区切りに / を使えない。
+     std::wstring path = win32::Utf8ToWide(dll);
+@@ -135,6 +142,13 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
                     ::GetLastError());
        return;
      }
@@ -16276,7 +16151,7 @@ index 5c0c02e..45975c7 100644
      static Api api;  // 関数の表は 2 つのエンジンで同じ(同じ DLL)。
      bool ok = true;
      auto load = [&](auto& fn, const char* name) {
-@@ -191,7 +205,7 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+@@ -196,7 +210,7 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
                     dll.c_str(), dict.c_str(), model_dir.c_str(), runtime.c_str(), tier.c_str());
      }
      client = new AsteriaEngineClient(&api, engine);
@@ -16494,10 +16369,10 @@ index d27812e..55a5ec8 100644
 -#endif  // _WIN32
 +#endif  // _WIN32 || __APPLE__
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
-index 72002d5..26bf4c5 100644
+index 364eb6f..bcb439e 100644
 --- a/src/rewriter/lm_rewriter.cc
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -2160,6 +2160,10 @@ LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
+@@ -2167,6 +2167,10 @@ LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
    // llama.cpp の DLL とモデルのフォルダ(評価用に差し替えられる)。
    runtime_dir_ = model_dir_;
    if (const char* v = Env("KOTORI_RUNTIME_DIR")) runtime_dir_ = v;
@@ -16508,7 +16383,7 @@ index 72002d5..26bf4c5 100644
    if (const char* v = Env("KOTORI_MODEL_DIR")) model_dir_ = v;
    if (const char* v = Env("KOTORI_LM_BUDGET")) budget_ms_ = std::atoi(v);
    if (const char* v = Env("KOTORI_LM_PRECONVERT")) preconvert_ = *v != '0';
-@@ -2215,7 +2219,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
+@@ -2222,7 +2226,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
      line("state", "sleep");
    } else if (!runtime) {
      line("state", "error");
@@ -16517,7 +16392,7 @@ index 72002d5..26bf4c5 100644
    } else if (const bool engine = EngineServes(); scorer_ == nullptr && !engine) {
      line("state", "error");
      line("message", UnreadableFiles());
-@@ -2399,7 +2403,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
+@@ -2406,7 +2410,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
    const std::string server = SystemUtil::GetServerDirectory();
    const std::string runtime = runtime_dir_.empty() ? model_dir_ : runtime_dir_;
    const std::string mitsume = FileUtil::JoinPath(model_dir_, "mitsume");
@@ -16547,10 +16422,10 @@ index 8174cbe..dd7b58c 100644
  	<string>6.0</string>
  	<key>CFBundleName</key>
 diff --git a/src/session/BUILD.bazel b/src/session/BUILD.bazel
-index c4eef65..906de24 100644
+index e5fae65..e292658 100644
 --- a/src/session/BUILD.bazel
 +++ b/src/session/BUILD.bazel
-@@ -233,6 +233,7 @@ mozc_cc_library(
+@@ -234,6 +234,7 @@ mozc_cc_library(
      visibility = [
          "//android/jni:__pkg__",
          "//ios:__pkg__",
@@ -16559,25 +16434,10 @@ index c4eef65..906de24 100644
      deps = [
          ":keymap",
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 1e03c91..b436358 100644
+index 9367ea7..1c3e211 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
-@@ -482,6 +482,14 @@ void Session::EnsureIMEIsOn() {
- }
- 
- bool Session::SendCommand(commands::Command* command) {
-+  // Asteria: 覚えない欄(Mac のセキュア入力中)かどうかは、キーを伴わない命令(候補のクリック、確定、取り直し)でも受け取る。
-+  // ほかの欄の種類は、今までどおりキーと SWITCH_INPUT_FIELD_TYPE で受け取る。
-+  if (context_->composer().GetInputFieldType() ==
-+          commands::Context::ASTERIA_NO_LEARNING ||
-+      command->input().context().input_field_type() ==
-+          commands::Context::ASTERIA_NO_LEARNING) {
-+    KotoriApplyInputFieldType(*command);
-+  }
-   if (command->input().command().type() == commands::SessionCommand::SUBMIT &&
-       kotori_following_composer_) {
-     // フォーカス側から即時確定を要求された場合は、表示中の読みを安全に返す。
-@@ -496,6 +504,15 @@ bool Session::SendCommand(commands::Command* command) {
+@@ -504,6 +504,15 @@ bool Session::SendCommand(commands::Command* command) {
      CommitStringDirectly(key, value, command);
      return true;
    }
@@ -16593,17 +16453,11 @@ index 1e03c91..b436358 100644
    if (command->input().command().type() !=
            commands::SessionCommand::KOTORI_REFRESH_SUGGESTION &&
        command->input().command().type() !=
-@@ -1068,7 +1085,17 @@ void Session::KotoriReplayFollowingKeys(
-       preceding->append(result.value());
-       *next.mutable_input()->mutable_context() = std::move(replay_context);
+@@ -1082,7 +1091,11 @@ void Session::KotoriReplayFollowingKeys(
+       next.mutable_input()->mutable_context()->set_input_field_type(
+           commands::Context::ASTERIA_NO_LEARNING);
      }
 -    SendKey(&next);
-+    if (context_->composer().GetInputFieldType() ==
-+        commands::Context::ASTERIA_NO_LEARNING) {
-+      // Asteria: 並べている間にセキュア入力が終わっていても、覚えない欄で打った文の続きとして扱う。
-+      next.mutable_input()->mutable_context()->set_input_field_type(
-+          commands::Context::ASTERIA_NO_LEARNING);
-+    }
 +    if (input.has_command()) {
 +      SendCommand(&next);
 +    } else {
@@ -16612,7 +16466,7 @@ index 1e03c91..b436358 100644
      if (next.output().has_result()) {
        result.mutable_value()->append(next.output().result().value());
        result.mutable_key()->append(next.output().result().key());
-@@ -1741,6 +1768,8 @@ bool Session::IMEOff(commands::Command* command) {
+@@ -1755,6 +1768,8 @@ bool Session::IMEOff(commands::Command* command) {
    context_->mutable_converter()->Reset();
  
    SetSessionState(ImeContext::DIRECT, context_.get());
@@ -16621,40 +16475,8 @@ index 1e03c91..b436358 100644
    OutputMode(command);
    return true;
  }
-@@ -2835,6 +2864,8 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
- bool Session::KotoriCountsUsage() const {
-   return context_->composer().GetInputFieldType() !=
-              commands::Context::PASSWORD &&
-+         context_->composer().GetInputFieldType() !=
-+             commands::Context::ASTERIA_NO_LEARNING &&
-          !context_->GetConfig().incognito_mode() &&
-          !context_->GetRequest().is_incognito_mode();
- }
-@@ -4054,6 +4085,22 @@ void Session::KotoriApplyInputFieldType(const commands::Command& command) {
-   const commands::Context::InputFieldType type =
-       command.input().context().input_field_type();
-   if (context_->composer().GetInputFieldType() == type) return;
-+  if (context_->composer().GetInputFieldType() ==
-+      commands::Context::ASTERIA_NO_LEARNING) {
-+    // Asteria: 打ちかけの文は、覚えない欄で打ったもの。確定するか消すまでは、覚えない欄のままにする。
-+    if (context_->state() &
-+        (ImeContext::COMPOSITION | ImeContext::CONVERSION)) {
-+      return;
-+    }
-+    // 覚えない欄で確定した文字を、次の変換の前の文や、確定の取り消しに使わない。
-+    ClearUndoContext();
-+    context_->mutable_converter()->Reset();
-+    context_->mutable_client_context()->Clear();
-+    context_->mutable_output()->Clear();
-+    kotori_committed_key_.clear();
-+    kotori_committed_value_.clear();
-+    asteria_typed_.clear();
-+  }
-   context_->mutable_converter()->KotoriInputFieldTypeChanged();
-   context_->mutable_composer()->SetInputFieldType(type);
- }
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 0573e74..6e46129 100644
+index bd47a03..1bd1bc1 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -11770,6 +11770,62 @@ TEST_F(SessionTest, KotoriAiFirstPreservesTypingAfterQueuedEnter) {
@@ -16732,250 +16554,7 @@ index 0573e74..6e46129 100644
    InitSessionToPrecomposition(&session);
    commands::Command command;
  
-@@ -12432,6 +12493,242 @@ TEST_F(SessionTest, KotoriUsageCountsSpaceConversionsAndFirstCandidates) {
-   EXPECT_EQ(stats.Today(Clock::GetAbslTime()).conversions, before.conversions + 2);
- }
- 
-+// Asteria: ここから、Mac のセキュア入力中の欄(ASTERIA_NO_LEARNING)。打った文字を覚えない(REQ-10-8)。
-+class SessionNoLearningTest : public SessionTest {
-+ protected:
-+  static commands::Context Field(commands::Context::InputFieldType type) {
-+    commands::Context context;
-+    context.set_input_field_type(type);
-+    return context;
-+  }
-+
-+  // 読みを打って変換し、そのまま確定する。1 番目に出た文を返す。chosen があれば、次の候補を選んでから確定し、その文を
-+  // 入れる。
-+  std::string ConvertAndCommit(const commands::Context& context,
-+                               absl::string_view keys, Session* session,
-+                               std::string* chosen = nullptr) const {
-+    commands::Command command;
-+    InsertCharacterCharsWithContext(keys, context, session, &command);
-+    command.Clear();
-+    session->Convert(&command);
-+    const std::string first = GetComposition(command);
-+    if (chosen != nullptr) {
-+      command.Clear();
-+      session->ConvertNext(&command);
-+      *chosen = GetComposition(command);
-+    }
-+    command.Clear();
-+    session->Commit(&command);
-+    EXPECT_TRUE(command.output().has_result());
-+    return first;
-+  }
-+};
-+
-+// パスワード欄と違い、未確定の文字が残り、変換できる。
-+TEST_F(SessionNoLearningTest, ConvertsAsUsual) {
-+  MockEngine engine;
-+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-+  Session session(engine);
-+  InitSessionToPrecomposition(&session);
-+  Segments segments;
-+  SetAiueo(&segments);
-+  EXPECT_CALL(*converter, StartConversion(_, _))
-+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-+  // 確定した言葉は、どれも FinishConversion で覚える。ここに届く設定が「使うだけで覚えない」なら覚えない。
-+  EXPECT_CALL(*converter, FinishConversion(_, _))
-+      .WillOnce([](const ConversionRequest& request, Segments*) {
-+        EXPECT_EQ(request.config().history_learning_level(),
-+                  config::Config::READ_ONLY);
-+      });
-+
-+  commands::Command command;
-+  InsertCharacterCharsWithContext(
-+      "aiueo", Field(commands::Context::ASTERIA_NO_LEARNING), &session,
-+      &command);
-+  EXPECT_EQ(GetComposition(command), "あいうえお");
-+  EXPECT_FALSE(command.output().has_result());
-+  command.Clear();
-+  EXPECT_TRUE(session.Convert(&command));
-+  EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-+  command.Clear();
-+  EXPECT_TRUE(session.Commit(&command));
-+  EXPECT_RESULT("あいうえお", command);
-+  // 利用者の設定そのものは変えない。
-+  EXPECT_EQ(session.context().GetConfig().history_learning_level(),
-+            config::Config::DEFAULT_HISTORY);
-+}
-+
-+// 本物の変換器で、選んだ候補を後の変換が覚えていないことを確かめる。普通の欄では覚える。
-+TEST_F(SessionNoLearningTest, NothingIsLearned) {
-+  Session session(*mock_data_engine_);
-+  InitSessionToPrecomposition(&session);
-+  config::Config config = session.context().GetConfig();
-+  config.set_kotori_lm_enabled(false);
-+  session.SetConfig(config);
-+  const commands::Context secure =
-+      Field(commands::Context::ASTERIA_NO_LEARNING);
-+  const commands::Context normal = Field(commands::Context::NORMAL);
-+
-+  std::string chosen;
-+  const std::string first = ConvertAndCommit(secure, "ai", &session, &chosen);
-+  EXPECT_NE(first, chosen);
-+  std::string again;
-+  EXPECT_EQ(ConvertAndCommit(secure, "ai", &session, &again), first);
-+  EXPECT_EQ(again, chosen);
-+  // セキュア入力が終わった後の、普通の欄。
-+  EXPECT_EQ(ConvertAndCommit(normal, "ai", &session, &again), first);
-+  EXPECT_EQ(again, chosen);
-+  // 普通の欄で選んだものは覚える。
-+  EXPECT_EQ(ConvertAndCommit(normal, "ai", &session), chosen);
-+}
-+
-+// セキュア入力が終わったら、その間に確定した文字を、前の文にも、確定の取り消しにも使わない。
-+TEST_F(SessionNoLearningTest, ForgetsWhenSecureInputEnds) {
-+  for (const commands::Context::InputFieldType next :
-+       {commands::Context::ASTERIA_NO_LEARNING, commands::Context::NORMAL}) {
-+    SCOPED_TRACE(next);
-+    const bool forgets = next == commands::Context::NORMAL;
-+    MockEngine engine;
-+    std::shared_ptr<MockConverter> converter =
-+        CreateEngineConverterMock(&engine);
-+    Session session(engine);
-+    InitSessionToPrecomposition(&session);
-+    commands::Capability capability;
-+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
-+    session.set_client_capability(capability);
-+
-+    Segments segments;
-+    SetAiueo(&segments);
-+    size_t history = 0;
-+    EXPECT_CALL(*converter, StartConversion(_, _))
-+        .WillRepeatedly([&](const ConversionRequest&, Segments* target) {
-+          history = target->history_segments_size();
-+          *target = segments;
-+          return true;
-+        });
-+    // 本物の変換器と同じく、確定した文節を前の文として残し、ResetConversion で消す。
-+    EXPECT_CALL(*converter, FinishConversion(_, _))
-+        .WillRepeatedly([](const ConversionRequest&, Segments* target) {
-+          for (Segment& segment : *target) {
-+            segment.set_segment_type(Segment::HISTORY);
-+          }
-+        });
-+    EXPECT_CALL(*converter, ResetConversion(_))
-+        .WillRepeatedly([](Segments* target) { target->Clear(); });
-+
-+    ConvertAndCommit(Field(commands::Context::ASTERIA_NO_LEARNING), "aiueo",
-+                     &session);
-+    commands::Command command;
-+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
-+    *command.mutable_input()->mutable_context() = Field(next);
-+    session.SendCommand(&command);
-+    EXPECT_EQ(command.output().has_deletion_range(), !forgets);
-+    EXPECT_EQ(session.context().composer().GetInputFieldType(), next);
-+
-+    if (!forgets) {
-+      command.Clear();
-+      session.Commit(&command);
-+    }
-+    ConvertAndCommit(Field(next), "aiueo", &session);
-+    EXPECT_EQ(history > 0, !forgets);
-+  }
-+}
-+
-+// 打ちかけの文は、途中でセキュア入力が終わっても、確定するまで覚えない。
-+TEST_F(SessionNoLearningTest, CompositionStaysUntilCommitted) {
-+  MockEngine engine;
-+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-+  Session session(engine);
-+  InitSessionToPrecomposition(&session);
-+  EXPECT_CALL(*converter, FinishConversion(_, _))
-+      .WillRepeatedly([](const ConversionRequest& request, Segments*) {
-+        EXPECT_EQ(request.config().history_learning_level(),
-+                  config::Config::READ_ONLY);
-+      });
-+  commands::Command command;
-+  InsertCharacterCharsWithContext(
-+      "ai", Field(commands::Context::ASTERIA_NO_LEARNING), &session, &command);
-+  InsertCharacterCharsWithContext("u", Field(commands::Context::NORMAL),
-+                                  &session, &command);
-+  EXPECT_EQ(GetComposition(command), "あいう");
-+  EXPECT_EQ(session.context().composer().GetInputFieldType(),
-+            commands::Context::ASTERIA_NO_LEARNING);
-+
-+  // アプリからの確定(キーを伴わない命令)。
-+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
-+  *command.mutable_input()->mutable_context() =
-+      Field(commands::Context::NORMAL);
-+  session.SendCommand(&command);
-+  EXPECT_RESULT("あいう", command);
-+
-+  InsertCharacterCharsWithContext("a", Field(commands::Context::NORMAL),
-+                                  &session, &command);
-+  EXPECT_EQ(session.context().composer().GetInputFieldType(),
-+            commands::Context::NORMAL);
-+}
-+
-+// 打っている途中でセキュア入力が始まり、キーを打たずに候補のクリックやアプリからの確定が来ても、覚えない。
-+TEST_F(SessionNoLearningTest, CommandAloneStopsLearning) {
-+  MockEngine engine;
-+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-+  Session session(engine);
-+  InitSessionToPrecomposition(&session);
-+  Segments segments;
-+  SetAiueo(&segments);
-+  EXPECT_CALL(*converter, StartConversion(_, _))
-+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-+  EXPECT_CALL(*converter, FinishConversion(_, _))
-+      .WillOnce([](const ConversionRequest& request, Segments*) {
-+        EXPECT_EQ(request.config().history_learning_level(),
-+                  config::Config::READ_ONLY);
-+      });
-+  commands::Command command;
-+  InsertCharacterCharsWithContext("aiueo", Field(commands::Context::NORMAL),
-+                                  &session, &command);
-+  command.Clear();
-+  session.Convert(&command);
-+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &command);
-+  *command.mutable_input()->mutable_context() =
-+      Field(commands::Context::ASTERIA_NO_LEARNING);
-+  session.SendCommand(&command);
-+  EXPECT_RESULT("あいうえお", command);
-+}
-+
-+// ほかの欄の種類は、今までどおり、命令に付いていても変えない(Windows の動き)。
-+TEST_F(SessionNoLearningTest, OtherFieldTypesInCommandsAreIgnored) {
-+  MockEngine engine;
-+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-+  Session session(engine);
-+  InitSessionToPrecomposition(&session);
-+  commands::Command command;
-+  SetSendCommandCommand(commands::SessionCommand::RESET_CONTEXT, &command);
-+  *command.mutable_input()->mutable_context() =
-+      Field(commands::Context::PASSWORD);
-+  session.SendCommand(&command);
-+  EXPECT_EQ(session.context().composer().GetInputFieldType(),
-+            commands::Context::NORMAL);
-+}
-+
-+// 使い方の数字も、誤変換の報告に使う直近の変換も、残さない。
-+TEST_F(SessionNoLearningTest, UsageIsNotCounted) {
-+  MockEngine engine;
-+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-+  Session session(engine);
-+  InitSessionToPrecomposition(&session);
-+  Segments segments;
-+  SetAiueo(&segments);
-+  EXPECT_CALL(*converter, StartConversion(_, _))
-+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
-+  KotoriUsageStats& stats = KotoriUsageStats::Get();
-+  const KotoriUsageCounters before = stats.Today(Clock::GetAbslTime());
-+  ConvertAndCommit(Field(commands::Context::ASTERIA_NO_LEARNING), "aiueo",
-+                   &session);
-+  EXPECT_EQ(stats.Today(Clock::GetAbslTime()).conversions, before.conversions);
-+  ConvertAndCommit(Field(commands::Context::NORMAL), "aiueo", &session);
-+  EXPECT_EQ(stats.Today(Clock::GetAbslTime()).conversions,
-+            before.conversions + 1);
-+}
-+
- // Asteria: 間違いの知らせ(#394、docs/adr/0103)が出ている間のキーとクリック。
- class SessionMistakeNoticeTest : public SessionTest {
-  protected:
-@@ -13267,6 +13564,42 @@ TEST_F(SessionMultiTypeTest, TurningOnByHandAllowsJapaneseInCode) {
+@@ -13503,6 +13564,42 @@ TEST_F(SessionMultiTypeTest, TurningOnByHandAllowsJapaneseInCode) {
    EXPECT_TRUE(Takes("a", "code.exe", "let "));
  }
  
@@ -17019,10 +16598,10 @@ index 0573e74..6e46129 100644
    commands::Command command;
    command.mutable_input()->mutable_context()->set_asteria_app("code.exe");
 diff --git a/src/win32/tip/BUILD.bazel b/src/win32/tip/BUILD.bazel
-index 960be11..accd456 100644
+index b3bfcb5..31c25ef 100644
 --- a/src/win32/tip/BUILD.bazel
 +++ b/src/win32/tip/BUILD.bazel
-@@ -781,13 +781,12 @@ mozc_cc_library(
+@@ -799,13 +799,12 @@ mozc_cc_library(
      ],
  )
  
@@ -17038,7 +16617,7 @@ index 960be11..accd456 100644
      deps = ["//protocol:commands_cc_proto"],
  )
  
-@@ -795,8 +794,6 @@ mozc_cc_test(
+@@ -813,8 +812,6 @@ mozc_cc_test(
      name = "asteria_refresh_test",
      size = "small",
      srcs = ["asteria_refresh_test.cc"],

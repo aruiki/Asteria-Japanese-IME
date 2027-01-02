@@ -91,7 +91,8 @@ mod platform {
     use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LoadLibraryExW, SetDllDirectoryW, LOAD_WITH_ALTERED_SEARCH_PATH,
+        GetProcAddress, LoadLibraryExW, SetDllDirectoryW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
 
     type CachedDevs = Vec<(GpuKind, String, usize)>;
@@ -107,9 +108,12 @@ mod platform {
     type FnDevDesc = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type FnBackendLoadAllFromPath = unsafe extern "C" fn(*const c_char);
 
+    /// 依存の DLL は、同じフォルダと System32 だけから探す(カレントディレクトリや PATH は見ない)。
     fn load_dll(path: &Path) -> Option<HMODULE> {
         let wide: Vec<u16> = path
             .to_string_lossy()
+            // この探し方では、フォルダの区切りに / を使えない。
+            .replace('/', "\\")
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -118,7 +122,7 @@ mod platform {
             LoadLibraryExW(
                 wide.as_ptr(),
                 std::ptr::null_mut(),
-                LOAD_WITH_ALTERED_SEARCH_PATH,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
         };
         if h.is_null() {
