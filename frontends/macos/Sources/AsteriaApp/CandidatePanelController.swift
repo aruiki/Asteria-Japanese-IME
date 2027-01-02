@@ -139,7 +139,10 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
         let pageRange = currentPageRange()
         let visibleCount = pageRange.count
         let height = CGFloat(visibleCount) * (tableView.rowHeight + tableView.intercellSpacing.height) + 28
-        let width: CGFloat = 300
+        let width = calculatePanelWidth(for: pageRange, near: caretRect)
+        if let column = tableView.tableColumns.first {
+            column.width = max(120, width - 12)
+        }
 
         let currentPage = (focusedIndex / pageSize) + 1
         let totalPages = max(1, (candidates.count + pageSize - 1) / pageSize)
@@ -158,6 +161,33 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
 
     public func hide() {
         panel.orderOut(nil)
+    }
+
+    private func calculatePanelWidth(for pageRange: Range<Int>, near caretRect: NSRect) -> CGFloat {
+        let minWidth: CGFloat = 260
+        let screenVisibleWidth = (NSScreen.screens.first(where: { $0.frame.contains(caretRect.origin) }) ?? NSScreen.main)?.visibleFrame.width ?? 1024
+        let maxWidth = max(minWidth, min(720, screenVisibleWidth - 24))
+
+        let textAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14)]
+        let noteAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11)]
+
+        // スクロールビュー余白 + 行番号 + 左右パディング
+        let chromeWidth: CGFloat = 6 + 6 + 14 + 4 + 12 + 12
+        var bestWidth = minWidth
+
+        for index in pageRange {
+            let candidate = candidates[index]
+            let textWidth = ceil((candidate.surface as NSString).size(withAttributes: textAttrs).width)
+            let noteWidth: CGFloat
+            if candidate.annotation.isEmpty {
+                noteWidth = 0
+            } else {
+                noteWidth = ceil((candidate.annotation as NSString).size(withAttributes: noteAttrs).width) + 12
+            }
+            bestWidth = max(bestWidth, textWidth + noteWidth + chromeWidth)
+        }
+
+        return min(maxWidth, bestWidth)
     }
 
     private func showPanelWindow() {
@@ -188,8 +218,11 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
         var origin = NSPoint(x: caretRect.minX, y: caretRect.minY - contentSize.height - 6)
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(caretRect.origin) }) ?? NSScreen.main {
             let visible = screen.visibleFrame
-            if origin.x + contentSize.width > visible.maxX {
-                origin.x = max(visible.minX, visible.maxX - contentSize.width)
+            if origin.x + contentSize.width > visible.maxX - 8 {
+                origin.x = visible.maxX - contentSize.width - 8
+            }
+            if origin.x < visible.minX + 8 {
+                origin.x = visible.minX + 8
             }
             if origin.y < visible.minY {
                 // 下に収まらない場合はキャレットの上側に出す。
@@ -231,6 +264,7 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
             indexLabel.textColor = .tertiaryLabelColor
             indexLabel.tag = 1
             indexLabel.translatesAutoresizingMaskIntoConstraints = false
+            indexLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             let textLabel = NSTextField(labelWithString: "")
             textLabel.font = .systemFont(ofSize: 14)
@@ -238,6 +272,7 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
             textLabel.lineBreakMode = .byTruncatingTail
             textLabel.tag = 2
             textLabel.translatesAutoresizingMaskIntoConstraints = false
+            textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let noteLabel = NSTextField(labelWithString: "")
             noteLabel.font = .systemFont(ofSize: 11)
@@ -245,6 +280,7 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
             noteLabel.lineBreakMode = .byTruncatingTail
             noteLabel.tag = 3
             noteLabel.translatesAutoresizingMaskIntoConstraints = false
+            noteLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             v.addSubview(indexLabel)
             v.addSubview(textLabel)
@@ -267,6 +303,7 @@ public final class CandidatePanelController: NSObject, NSTableViewDataSource, NS
         (cell.viewWithTag(1) as? NSTextField)?.stringValue = "\(row + 1)"
         (cell.viewWithTag(2) as? NSTextField)?.stringValue = candidate.surface
         (cell.viewWithTag(3) as? NSTextField)?.stringValue = candidate.annotation
+        cell.toolTip = candidate.surface
         return cell
     }
 }
