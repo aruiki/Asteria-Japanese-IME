@@ -89,7 +89,9 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
             return false
         }
 
-        refreshContext(from: sender)
+        if case .idle = stateMachine.phase {
+            refreshContext(from: sender)
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
         guard let keyEvent = translateKeyEvent(event) else {
@@ -411,28 +413,59 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         let bridge = engineBridge
         let settings = settingsModel.settings
         workerQueue.async { [weak self] in
+            let start = ProcessInfo.processInfo.systemUptime
+            let deadline = start + AsteriaConstants.defaultTimeoutSeconds
             var resultCandidates: [Candidate] = []
             if let bridge {
-                _ = bridge.warmUp(settings: settings)
-                bridge.setThinkPreset(Int32(settings.thinkPreset))
-                do {
-                    let raw = try bridge.choose(
-                        reading: reading,
-                        leftContext: leftContext.isEmpty ? nil : leftContext,
-                        followingContext: nil,
-                        timeoutMs: AsteriaConstants.defaultTimeoutMs
-                    )
-                    resultCandidates = raw.map { entry in
-                        Candidate(
-                            surface: entry.surface,
-                            reading: entry.reading,
-                            source: CandidateSource(rawValue: entry.source) ?? .lattice
-                        )
-                    }
-                } catch {
-                    // エンジン未準備・失敗時は空で返し、状態機械が commitWithoutAI で打鍵を守る。
-                    resultCandidates = []
+                if !bridge.warmUp(settings: settings) {
+                    EngineBridge.log("choose: warmUp returned false (gen=\(generation))")
                 }
+                bridge.setThinkPreset(Int32(settings.thinkPreset))
+
+                // モデル読み込み中 (LOADING / NOT_READY) は期限まで待機して再試行する。
+                while ProcessInfo.processInfo.systemUptime < deadline {
+                    let st = bridge.status
+                    if st == AsteriaEngineABI.statusReady {
+                        break
+                    }
+                    if st == AsteriaEngineABI.statusFailed {
+                        EngineBridge.log("choose: engine status=FAILED (gen=\(generation))")
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+
+                while true {
+                    let remainingMs = UInt32(max(100, Int((deadline - ProcessInfo.processInfo.systemUptime) * 1000)))
+                    do {
+                        let raw = try bridge.choose(
+                            reading: reading,
+                            leftContext: leftContext.isEmpty ? nil : leftContext,
+                            followingContext: nil,
+                            timeoutMs: remainingMs
+                        )
+                        resultCandidates = raw.map { entry in
+                            Candidate(
+                                surface: entry.surface,
+                                reading: entry.reading,
+                                source: CandidateSource(rawValue: entry.source) ?? .lattice
+                            )
+                        }
+                        let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                        EngineBridge.log("choose: OK candidates=\(resultCandidates.count) elapsed_ms=\(elapsedMs) (gen=\(generation))")
+                        break
+                    } catch EngineBridgeError.status(let code) where code == AsteriaEngineABI.notReady && ProcessInfo.processInfo.systemUptime < deadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                        continue
+                    } catch {
+                        let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                        EngineBridge.log("choose: FAILED err=\(error) status=\(bridge.status) elapsed_ms=\(elapsedMs) (gen=\(generation))")
+                        resultCandidates = []
+                        break
+                    }
+                }
+            } else {
+                EngineBridge.log("choose: engineBridge is nil (gen=\(generation))")
             }
             DispatchQueue.main.async {
                 guard let self else { return }

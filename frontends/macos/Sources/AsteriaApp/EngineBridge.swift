@@ -119,9 +119,38 @@ public enum EngineBridgeError: Error, CustomStringConvertible {
 /// `libasteria_engine_ffi.dylib` を動的に読み込んで直接呼ぶブリッジ。
 /// すべての入力クライアントで 1 つのインスタンス (`shared`) を共有する。
 public final class EngineBridge: @unchecked Sendable {
+    /// 入力文字を含めないメタデータ専用の診断ログ (`~/Library/Logs/Asteria.log`)。
+    public static func log(_ message: String) {
+        let logDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs")
+        let logPath = (logDir as NSString).appendingPathComponent("Asteria.log")
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: logDir) {
+            try? fm.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        }
+        if fm.fileExists(atPath: logPath), let handle = FileHandle(forWritingAtPath: logPath) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            handle.closeFile()
+        } else {
+            fm.createFile(atPath: logPath, contents: data)
+        }
+    }
+
     /// 全入力クライアントで共有する単一エンジンインスタンス。
     /// dylib が見つからない環境では `nil` となり、状態機械が ADR 0067 に従いフォールバックする。
-    public static let shared: EngineBridge? = try? EngineBridge()
+    public static let shared: EngineBridge? = {
+        let path = defaultDylibPath()
+        do {
+            let bridge = try EngineBridge(dylibPath: path)
+            log("EngineBridge loaded dylib: \(path)")
+            return bridge
+        } catch {
+            log("EngineBridge FAILED to load dylib (\(path)): \(error)")
+            return nil
+        }
+    }()
 
     private let lock = NSLock()
     private let handle: UnsafeMutableRawPointer
@@ -279,8 +308,10 @@ public final class EngineBridge: @unchecked Sendable {
 
         let paths = EnginePaths.resolve()
         guard FileManager.default.fileExists(atPath: paths.dictPath) else {
+            Self.log("warmUp: dict not found at \(paths.dictPath)")
             return false
         }
+        Self.log("warmUp: opening dict=\(paths.dictPath) modelDir=\(paths.modelDir ?? "nil")")
         do {
             try open(
                 dictPath: paths.dictPath,
@@ -295,8 +326,10 @@ public final class EngineBridge: @unchecked Sendable {
             if settings.idleUnloadSeconds > 0 {
                 setIdleUnload(seconds: Int32(settings.idleUnloadSeconds))
             }
+            Self.log("warmUp: opened engine, status=\(status)")
             return true
         } catch {
+            Self.log("warmUp: open failed: \(error)")
             return false
         }
     }
