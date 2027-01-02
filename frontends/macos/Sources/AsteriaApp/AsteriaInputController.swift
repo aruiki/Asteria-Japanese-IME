@@ -189,9 +189,12 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
     public func candidatePanel(_ controller: CandidatePanelController, didSelectIndex index: Int) {
         guard currentCandidates.indices.contains(index) else { return }
         let chosen = currentCandidates[index].surface
-        let reading = lastConversionReading
-        let leftContext = lastConversionLeftContext
-        let first = lastFirstCandidate
+        let reading = lastConversionReading.isEmpty ? currentCommittedReading : lastConversionReading
+        let leftContext = lastConversionLeftContext.isEmpty ? stateMachine.leftContext : lastConversionLeftContext
+        let first = lastFirstCandidate.isEmpty ? (currentCandidates.first?.surface ?? "") : lastFirstCandidate
+        cancelPrefetch()
+        prefetchedCache = nil
+        romajiConverter.reset()
         let actions = stateMachine.deactivate()
         apply(actions, client: currentClient)
         if let client = currentClient as? IMKTextInput {
@@ -230,6 +233,10 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         let combined = currentCommittedReading + romajiConverter.pending
         let textClient = sender as? IMKTextInput
         if combined.isEmpty {
+            cancelPrefetch()
+            prefetchedCache = nil
+            currentCandidates = []
+            candidatePanel.hide()
             textClient?.setMarkedText(
                 "",
                 selectionRange: NSRange(location: 0, length: 0),
