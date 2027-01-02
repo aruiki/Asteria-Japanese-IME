@@ -495,6 +495,16 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                         if !candidates.isEmpty {
                             self.prefetchedCache = (reading: reading, leftContext: leftContext, candidates: candidates)
                             EngineBridge.log("prefetch: OK candidates=\(candidates.count) elapsed_ms=\(elapsedMs)")
+                            // スペース押下前に予測候補を表示する (1 番目は Space と同じ答え、ADR 0122)。
+                            if settings.showSuggestions,
+                               self.romajiConverter.pending.isEmpty,
+                               case .composing(let curReading, _) = self.stateMachine.phase,
+                               curReading == reading,
+                               self.stateMachine.leftContext == leftContext,
+                               let rect = self.caretRect(for: self.currentClient as? IMKTextInput) {
+                                self.currentCandidates = candidates
+                                self.candidatePanel.show(candidates: candidates, focusedIndex: 0, near: rect)
+                            }
                         }
                     }
                 } catch {
