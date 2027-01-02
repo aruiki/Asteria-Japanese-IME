@@ -75,7 +75,8 @@ runtime="$src/data/asteria_mac"
 "$py" "$root/mozc/tools/set_msi_version.py" "$src/version.bzl" --version-file "$root/mozc/VERSION"
 
 # --- 2. Mozc の依存 ---
-(cd "$src" && "$py" build_tools/update_deps.py)
+# Android の部品(約 4 GB)は、Mac 版では使わない。
+(cd "$src" && "$py" build_tools/update_deps.py --nondk)
 if xcodebuild -version > /dev/null 2>&1; then
   # 前に作った Qt に、macOS の見た目の部品(パッチの build_qt.py で作る)がなければ、作り直す。
   [ -f "$src/third_party/qt/plugins/styles/libqmacstyle.dylib" ] || (
