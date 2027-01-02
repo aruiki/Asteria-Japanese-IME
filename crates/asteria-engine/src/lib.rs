@@ -27,6 +27,7 @@ mod repeat;
 pub(crate) mod review;
 mod rewrite;
 mod same_run;
+mod sayings;
 mod scorer;
 mod short;
 mod spelling;
