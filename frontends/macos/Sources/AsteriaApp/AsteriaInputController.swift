@@ -270,11 +270,21 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
             return .eisuu
         case 104: // JIS かな
             return .kana
-        default:
-            if let chars = event.characters, !chars.isEmpty {
-                return .character(chars)
-            }
+        case 48, 115, 116, 117, 119, 121, 123, 124:
+            // Tab / Home / PageUp / ForwardDelete / End / PageDown / Left / Right はアプリ側へそのまま渡す。
             return nil
+        default:
+            guard let chars = event.characters, !chars.isEmpty else {
+                return nil
+            }
+            // 制御文字および macOS ファンクションキー領域 (U+F700...U+F8FF) を弾き、文字化けを防ぐ。
+            let isPrintable = chars.unicodeScalars.allSatisfy { scalar in
+                scalar.value >= 0x20 && scalar.value != 0x7F && !(0xF700...0xF8FF).contains(scalar.value)
+            }
+            guard isPrintable else {
+                return nil
+            }
+            return .character(chars)
         }
     }
 
@@ -471,13 +481,14 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                         followingContext: nil,
                         timeoutMs: AsteriaConstants.defaultTimeoutMs
                     )
-                    let candidates = raw.map { entry in
+                    let baseCandidates = raw.map { entry in
                         Candidate(
                             surface: entry.surface,
                             reading: entry.reading,
                             source: CandidateSource(rawValue: entry.source) ?? .lattice
                         )
                     }
+                    let candidates = SymbolSuggestions.append(for: reading, to: baseCandidates)
                     let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                     DispatchQueue.main.async {
                         guard let self, self.prefetchGeneration == gen else { return }
@@ -572,13 +583,14 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                             followingContext: nil,
                             timeoutMs: remainingMs
                         )
-                        resultCandidates = raw.map { entry in
+                        let baseCandidates = raw.map { entry in
                             Candidate(
                                 surface: entry.surface,
                                 reading: entry.reading,
                                 source: CandidateSource(rawValue: entry.source) ?? .lattice
                             )
                         }
+                        resultCandidates = SymbolSuggestions.append(for: reading, to: baseCandidates)
                         let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                         EngineBridge.log("choose: OK candidates=\(resultCandidates.count) elapsed_ms=\(elapsedMs) (gen=\(generation))")
                         break

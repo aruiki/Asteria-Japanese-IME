@@ -119,4 +119,18 @@ final class RomajiConverterTests: XCTestCase {
         XCTAssertEqual(bundledPaths.dictPath, "/Applications/Asteria.app/Contents/Resources/system.dict")
         XCTAssertEqual(bundledPaths.modelDir, "/Applications/Asteria.app/Contents/Resources/models")
     }
+
+    func testSymbolSuggestions() {
+        let base = [Candidate(surface: "左", reading: "ひだり")]
+        let withSymbols = SymbolSuggestions.append(for: "ひだり", to: base)
+        XCTAssertEqual(withSymbols.first?.surface, "左")
+        XCTAssertTrue(withSymbols.contains(where: { $0.surface == "←" }))
+
+        let arrowDedup = SymbolSuggestions.append(
+            for: "やじるし",
+            to: [Candidate(surface: "→", reading: "やじるし")]
+        )
+        XCTAssertEqual(arrowDedup.filter { $0.surface == "→" }.count, 1)
+        XCTAssertTrue(arrowDedup.contains(where: { $0.surface == "←" }))
+    }
 }
