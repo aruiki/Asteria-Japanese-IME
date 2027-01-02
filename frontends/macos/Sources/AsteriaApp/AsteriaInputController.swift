@@ -114,14 +114,20 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         if stateMachine.mode != .direct {
             switch keyEvent {
             case .character(let rawChars):
+                let cgShift = CGEventSource.flagsState(.combinedSessionState).contains(.maskShift)
+                let shiftHeld = flags.contains(.shift) || cgShift
                 let chars: String
-                if flags.contains(.shift),
+                if shiftHeld,
                    rawChars.count == 1,
                    let scalar = rawChars.unicodeScalars.first,
                    (0x61...0x7A).contains(scalar.value) {
                     chars = rawChars.uppercased()
                 } else {
                     chars = rawChars
+                }
+                if shiftHeld {
+                    let isUpper = rawChars.unicodeScalars.first.map { (0x41...0x5A).contains($0.value) } ?? false
+                    EngineBridge.log("key: shiftHeld=true evShift=\(flags.contains(.shift)) cgShift=\(cgShift) rawIsUpper=\(isUpper) outIsUpper=\(chars.unicodeScalars.first.map { (0x41...0x5A).contains($0.value) } ?? false)")
                 }
                 let timeMs = UInt64(max(0, now * 1000))
                 if isIdleOrComposing {
