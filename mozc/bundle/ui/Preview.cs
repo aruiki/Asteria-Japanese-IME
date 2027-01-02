@@ -1,4 +1,4 @@
-// 開発用のプレビュー: 各画面を PNG に描く(インストールの仕組みは通らない)。
+// 開発用のプレビュー: 各画面を、明るい・暗い・ハイコントラスト(今の Windows の配色)で PNG に描く(インストールの仕組みは通らない)。
 //   AsteriaSetupUI.exe --preview <出力フォルダー>
 using System;
 using System.IO;
@@ -16,45 +16,46 @@ namespace Asteria.Setup
             Directory.CreateDirectory(dir);
             var shots = new (string name, Action<SetupModel> set)[]
             {
-                ("1-install-cuda", m => { m.WithCuda = true; m.Page = SetupPage.Install; }),
-                ("2-install-plain", m => { m.WithCuda = false; m.Page = SetupPage.Install; }),
-                ("3-download", m => { m.WithCuda = true; m.Action = LaunchAction.Install; m.Status = "ダウンロードしています"; m.Detail = ProgressText.Bytes(902_000_000, 1_572_483_072); m.DownloadPercent = 57; m.Page = SetupPage.Progress; }),
-                ("3-progress", m => { m.WithCuda = true; m.Action = LaunchAction.Install; m.Status = "ファイルをコピーしています"; m.Detail = "genmai-310M-q8_0.gguf"; m.DownloadPercent = 50; m.DownloadPercent = 100; m.ExecutePercent = 40; m.Page = SetupPage.Progress; }),
-                ("4-success", m => { m.Action = LaunchAction.Install; m.Page = SetupPage.Success; }),
-                ("5-modify", m => { m.Installed = true; m.Page = SetupPage.Modify; }),
-                ("6-arm", m => { m.ErrorText = "この PC では使えません。Asteria は 64 ビット(x64)の Windows 10・11 用で、ARM 版の Windows には対応していません。"; m.Page = SetupPage.Failure; }),
-                ("6-failure", m => { m.ErrorText = "ほかのインストールが動いています。終わってからもう一度試してください。"; m.Page = SetupPage.Failure; }),
+                ("1-install", m => m.Page = SetupPage.Install),
+                ("2-download", m => { m.Status = "ダウンロード中"; m.DownloadPercent = 57; m.Page = SetupPage.Progress; }),
+                ("2-progress", m => { m.Status = "コピー中"; m.DownloadPercent = 50; m.DownloadPercent = 100; m.ExecutePercent = 40; m.Page = SetupPage.Progress; }),
+                ("3-confirm", m => { m.Status = "ダウンロード中"; m.DownloadPercent = 57; m.Page = SetupPage.Progress; }),
+                ("4-success", m => m.Page = SetupPage.Success),
+                ("4-success-restart", m => { m.RestartRequired = true; m.Page = SetupPage.Success; }),
+                ("4-success-uninstall", m => { m.Action = LaunchAction.Uninstall; m.Page = SetupPage.Success; }),
+                ("5-modify", m => m.Page = SetupPage.Modify),
+                ("6-arm", m => { m.ErrorTitle = "この PC では使えません"; m.ErrorText = "64 ビット(x64)の Windows 10・11 用"; m.Page = SetupPage.Failure; }),
+                ("6-canceled", m => { m.ErrorTitle = "インストールを中止"; m.Page = SetupPage.Failure; }),
+                ("6-failure", m => { m.ErrorTitle = "インストール失敗"; m.ErrorText = "別のインストールが実行されています。このインストールを続行する前に、そのインストールを完了してください。"; m.Page = SetupPage.Failure; }),
             };
+            foreach (string look in new[] { "light", "dark", "contrast" })
             foreach (var (name, set) in shots)
             {
-                var model = new SetupModel { Version = "5.4.0" };
+                var model = new SetupModel { Version = "5.22.0" };
                 set(model);
-                var w = new SetupWindow(null, model) { ShowActivated = false, Left = -10000, Top = -10000,
-                                                      PreviewElapsed = TimeSpan.FromSeconds(95) };
-                model.Percent = model.Percent;  // 残り時間をプレビューの経過時間で描き直す
-                w.Refresh();
+                var w = new SetupWindow(null, model, look == "light", look == "contrast")
+                {
+                    ShowActivated = false, Left = -10000, Top = -10000, PreviewElapsed = TimeSpan.FromSeconds(95),
+                };
+                w.Confirm(name == "3-confirm");  // 残り時間も、プレビューの経過時間で描き直す
                 w.Show();
                 w.UpdateLayout();
                 // 切り替えのアニメーションを終えた状態で描く。
-                foreach (UIElement page in new UIElement[] { w.InstallPage, w.ProgressPage, w.SuccessPage, w.ModifyPage, w.FailurePage, w.LoadingPage })
+                foreach (UIElement page in new UIElement[] { w.InstallPage, w.ProgressPage, w.ConfirmPage, w.SuccessPage, w.ModifyPage, w.FailurePage, w.LoadingPage })
                 {
                     page.BeginAnimation(UIElement.OpacityProperty, null);
                     page.Opacity = 1;
                 }
-                w.Bar.BeginAnimation(FrameworkElement.WidthProperty, null);
-                w.Bar.Width = ((FrameworkElement)w.Bar.Parent).ActualWidth * model.Percent / 100.0;
+                w.Bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty, null);
+                w.Bar.Value = model.Percent;
                 w.UpdateLayout();
-                // 影の余白(Margin)ごと、窓全体を描く。
-                var content = (FrameworkElement)w.Content;
-                double width = content.ActualWidth + content.Margin.Left + content.Margin.Right;
-                double height = content.ActualHeight + content.Margin.Top + content.Margin.Bottom;
                 double scale = 2.0;  // 200% の画面と同じ細かさで描く
-                var bmp = new RenderTargetBitmap((int)(width * scale), (int)(height * scale),
+                var bmp = new RenderTargetBitmap((int)(w.Width * scale), (int)(w.Height * scale),
                                                  96 * scale, 96 * scale, PixelFormats.Pbgra32);
                 bmp.Render(w);
                 var enc = new PngBitmapEncoder();
                 enc.Frames.Add(BitmapFrame.Create(bmp));
-                using (var f = File.Create(Path.Combine(dir, name + ".png"))) enc.Save(f);
+                using (var f = File.Create(Path.Combine(dir, $"{name}-{look}.png"))) enc.Save(f);
                 w.Close();
             }
         }
