@@ -274,7 +274,7 @@ Asteria は 1 人で作っています。よければ、[開発を応援する�
 
 完全無料です。有料版も課金もありません。ソースはすべてこのリポジトリにあり、誰でも中身を確かめられます。
 
-Copyright (C) 2026 aruiki, [stemstudio.jp](https://www.stemstudio.jp)。ライセンスは [AGPL-3.0](LICENSE) です。改変したものを配ったり、サービスとして使わせたりするときは、そのソースコードも同じライセンスで公開する必要があります（Mozc の部分は元の BSD-3-Clause のままです）。同梱しているものは [ライセンスの一覧](docs/licenses.md) にあります。
+Copyright (C) 2026 aruiki, [stemstudio.dev](https://stemstudio.dev)。ライセンスは [AGPL-3.0](LICENSE) です。改変したものを配ったり、サービスとして使わせたりするときは、そのソースコードも同じライセンスで公開する必要があります（Mozc の部分は元の BSD-3-Clause のままです）。同梱しているものは [ライセンスの一覧](docs/licenses.md) にあります。
 
 Asteria は Google日本語入力のもとになった Mozc をベースにしていますが、Google の公式製品ではありません。
 

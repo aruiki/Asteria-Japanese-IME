@@ -1,6 +1,10 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **候補・札・更新のお知らせ・インストーラーの窓を、設定画面と同じ見た目と短い言葉にそろえた**([ADR 0140](adr/0140-apple-like-windows.md)、
+  [記録](verification/apple-like-windows-20270102.md))。窓には「出ました」「直しました」のような文を書かない。お知らせの `--change` も「〜を修正」のように短く書く。
+  著作権の表示とリンクは `stemstudio.dev`。発行元の名前(`Manufacturer`、winget)は `stemstudio.jp` のまま。変えるときは、上書きの導入と winget での見分けを確かめる。
+  v5.23.0 を出すとき、README と公式サイトの絵を撮り直し、本物の画面で角の丸みとインストーラーを見る。
 - **前に入力した文を、途中で切らずに全部出すようにした**(#503、[記録](verification/candidate-list-20270102.md))。「。」で終わる文を、それを除いて
   覚える(`user_history_predictor.cc`)。CI で動かない `user_history_predictor_test` は、手元で `--test_tag_filters=` を付けて動かす。
 - **設定画面の表示部品(WebView2)が Microsoft のサーバーにつなぐのを止めた**(#541、[ADR 0137](adr/0137-settings-window-without-network.md)、
