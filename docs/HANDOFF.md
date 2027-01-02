@@ -2,6 +2,8 @@
 
 **次にやること**:
 - **v5.24.0 を出す前の確認**は [記録](verification/release-v5240-20270102.md)。公開したら、公開した版の確認を足し、この一覧から「v5.24.0 で出す」を外す。
+- **打ち始めに、前の文に合う言葉を 3 つまで出すようにした**(#561、[ADR 0145](adr/0145-words-at-the-start.md)、[記録](verification/words-at-the-start-20270102.md))。
+  既定はオン(利用者の決定)。読みが 4 文字までの間だけで、続きの文は作らない。点の付け方は `crates/asteria-engine/src/predict.rs`、窓は `engine/asteria_word_predictor.cc`。v5.24.0 で出す。
 - **ひっかけ文と、続く言葉で決まる同音語を、辞書で直すようにした**(#504、[ADR 0142](adr/0142-sayings-dictionary.md)、[記録](verification/sayings-20270102.md))。一覧は
   `crates/asteria-engine/src/sayings.txt`。「庭には二羽鶏がいる」「李も桃も桃のうち」「木の箸を折る」が出る。足すときは `training/sayings/README.md` の順に確かめる。v5.24.0 で出す。
 - **設定に「変換ウィンドウ」のページを足し、候補番号を出すようにした**(#547、[ADR 0143](adr/0143-candidate-window-look.md)、[記録](verification/candidate-window-look-20270102.md))。
