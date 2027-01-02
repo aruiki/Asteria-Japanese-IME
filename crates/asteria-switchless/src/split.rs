@@ -11,6 +11,7 @@ use asteria_composer::RomajiTable;
 use asteria_dict::Dictionary;
 
 use crate::english::{is_common, opens_sentence, opens_sentence_like_kana, EnglishTable};
+use crate::kana::KanaTyped;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -44,6 +45,16 @@ impl Split {
                 .into_iter()
                 .collect(),
             gain: 0,
+        }
+    }
+
+    fn english(len: usize) -> Self {
+        Self {
+            pieces: vec![Piece {
+                keys: 0..len,
+                lang: Lang::English,
+            }],
+            gain: i32::MAX,
         }
     }
 
@@ -121,6 +132,8 @@ pub struct Weights {
     pub capital_letter: i32,
     /// 英単語と空白に続く、英文でよく使う語。
     pub common_word: i32,
+    /// かな入力で、英単語に続けて打った数字や記号。
+    pub symbol_by_kana: i32,
     /// 打ちかけの子音。
     pub pending: i32,
     /// 打ちかけの語。
@@ -150,11 +163,24 @@ impl Default for Weights {
             letter_word: 4500,
             capital_letter: 3000,
             common_word: 3500,
+            symbol_by_kana: 5000,
             pending: 800,
             unfinished: 3000,
             margin: 1500,
             margin_unfinished: 3000,
             margin_kana: [9000, 0, 3000],
+        }
+    }
+}
+
+impl Weights {
+    /// かな入力。英単語の英字を続けて打っても日本語の言葉になりにくいので、英語とみなしやすくする。
+    pub fn for_kana() -> Self {
+        Self {
+            english_first: 1000,
+            english_after_japanese: 0,
+            japanese_after_english: 0,
+            ..Self::default()
         }
     }
 }
@@ -211,6 +237,8 @@ pub struct Splitter<'a> {
     pub table: &'a Arc<RomajiTable>,
     pub english: &'a EnglishTable,
     pub weights: Weights,
+    /// かな入力で打ったときの、キーとかなの対応。ローマ字入力なら `None`。
+    pub kana: Option<KanaTyped>,
 }
 
 impl Splitter<'_> {
@@ -224,16 +252,13 @@ impl Splitter<'_> {
             return Split::japanese(keys.len());
         }
         if is_address(keys) {
-            let english = Piece {
-                keys: 0..keys.len(),
-                lang: Lang::English,
-            };
-            return Split {
-                pieces: vec![english],
-                gain: i32::MAX,
-            };
+            return Split::english(keys.len());
         }
         let before = Before::of(left);
+        // 英文の途中の数字。かな入力では「3」も「あ」になる。
+        if self.kana.is_some() && matches!(before, Before::English(2..)) && is_number(keys) {
+            return Split::english(keys.len());
+        }
         let japanese = self
             .best(keys, before, finished, Read::Japanese)
             .map(|(_, cost)| cost);
@@ -258,7 +283,7 @@ impl Splitter<'_> {
     /// 行の始めの 1 語は、英文の始まりと分かるときだけ区切りにする。「github」の後は、日本語が続くことが多い(「githubに」)。
     pub fn space_ends_word(&self, keys: &str, left: &str) -> bool {
         let before = Before::of(left);
-        if before == Before::Nothing && opens_sentence_like_kana(keys) {
+        if self.kana.is_none() && before == Before::Nothing && opens_sentence_like_kana(keys) {
             return true;
         }
         let english = match before {
@@ -266,7 +291,8 @@ impl Splitter<'_> {
             Before::English(_) => true,
             Before::Nothing => opens_sentence(keys) || ends_in_english(left),
         };
-        english && (is_number(keys) || self.split(keys, left, true).all_english())
+        let number = self.kana.is_none() && is_number(keys);
+        english && (number || self.split(keys, left, true).all_english())
     }
 
     /// 打ちかけの `keys` を、もう日本語と決めてよいか。英字のまま打ち始めたときに、いつかなに替えるかを決める(docs/adr/0120)。
@@ -360,11 +386,19 @@ impl Splitter<'_> {
         let reading = self.read(keys, at, finished);
         let begin = |s: &State| match (s.lang, before) {
             (None, Before::English(n)) => w.japanese_after_words[usize::from(n.clamp(1, 3)) - 1],
+            // 英文の途中(かな入力で打った「I work 」の後の「works」の「s」は「と」)。
+            (Some(Lang::English), Before::English(2..)) if self.kana.is_some() => {
+                w.japanese_after_words[0]
+            }
             (Some(Lang::English), _) => w.japanese_after_english,
             _ => 0,
         };
+        let spelled_with_c_cost = |to: usize| match self.kana {
+            Some(_) => 0,
+            None => w.spelled_with_c * spelled_with_c(&keys[at..to]),
+        };
         let mut add = |to: usize, left: u16, right: u16, cost: i32| {
-            let cost = cost + w.spelled_with_c * spelled_with_c(&keys[at..to]);
+            let cost = cost + spelled_with_c_cost(to);
             let best = states[at]
                 .iter()
                 .enumerate()
@@ -444,6 +478,9 @@ impl Splitter<'_> {
             shifted: false,
             pending: None,
         };
+        if let Some(typed) = &self.kana {
+            return read_kana(typed, at);
+        }
         let rest = &keys[at..];
         let mut start = at;
         let mut previous = None;
@@ -509,7 +546,13 @@ impl Splitter<'_> {
         };
         if !bytes[at].is_ascii_alphabetic() {
             // 英単語に続く数字や記号(「iphone15」「e-mail」「node.js」「park.」)。
-            let start = |s: &State| (s.lang == Some(Lang::English)).then_some(200);
+            // かな入力では、ほとんどが英単語に続くかな(「URLを」の「を」は 0 のキー)。
+            let cost = if self.kana.is_some() {
+                w.symbol_by_kana
+            } else {
+                200
+            };
+            let start = |s: &State| (s.lang == Some(Lang::English)).then_some(cost);
             if let Some(from) = best(states, &start) {
                 push(states, at + 1, from, 0);
             }
@@ -561,10 +604,9 @@ impl Splitter<'_> {
             // 「か」を「ca」と打ったことになるとき(「can」)も英語。
             let whole = to == keys.len() && !one;
             let ca = matches!(word.as_bytes(), [b'c', b'a' | b'u' | b'o', ..]);
-            let opens = at == 0
-                && before == Before::Nothing
-                && (clean.has_small_vowel(to)
-                    || whole && (capital || finished && (unreadable || ca)));
+            let like_romaji = self.kana.is_none()
+                && (clean.has_small_vowel(to) || whole && finished && (unreadable || ca));
+            let opens = at == 0 && before == Before::Nothing && (like_romaji || whole && capital);
             if (follows || opens) && is_common(word) {
                 let common = w.common_word - if opens { w.english_first } else { 0 };
                 cost = Some(cost.map_or(common, |c| c.min(common)));
@@ -583,6 +625,30 @@ impl Splitter<'_> {
             }
         }
     }
+}
+
+/// かな入力で打った、`at` からのかな。
+fn read_kana(typed: &KanaTyped, at: usize) -> Reading {
+    let mut out = Reading {
+        kana: String::new(),
+        ends: Vec::new(),
+        broken: None,
+        shifted: false,
+        pending: None,
+    };
+    let Some(units) = typed.from(at) else {
+        out.broken = Some(at + 1);
+        return out;
+    };
+    for unit in units {
+        if unit.shifted {
+            (out.broken, out.shifted) = (Some(unit.end), true);
+            break;
+        }
+        out.kana.push(unit.kana);
+        out.ends.push((unit.end, out.kana.len()));
+    }
+    out
 }
 
 /// Web のアドレス。

@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **MultiType を、かな入力でも使えるようにした**(#504、[ADR 0141](adr/0141-multitype-with-kana-input.md)、[記録](verification/multitype-kana-20270102.md))。
+  見分けは `crates/asteria-switchless/src/kana.rs`。かな入力で打った英単語は変換の AI が読まないので、英語の所を英字のまま残して変換する。v5.23.0 で出す。
 - **候補・札・更新のお知らせ・インストーラーの窓を、設定画面と同じ見た目と短い言葉にそろえた**([ADR 0140](adr/0140-apple-like-windows.md)、
   [記録](verification/apple-like-windows-20270102.md))。窓には「出ました」「直しました」のような文を書かない。お知らせの `--change` も「〜を修正」のように短く書く。
   著作権の表示とリンクは `stemstudio.dev`。発行元の名前(`Manufacturer`、winget)は `stemstudio.jp` のまま。変えるときは、上書きの導入と winget での見分けを確かめる。
