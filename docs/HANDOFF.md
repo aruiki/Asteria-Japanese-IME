@@ -1,6 +1,8 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
+- **ひっかけ文と、続く言葉で決まる同音語を、辞書で直すようにした**(#504、[ADR 0142](adr/0142-sayings-dictionary.md)、[記録](verification/sayings-20270102.md))。一覧は
+  `crates/asteria-engine/src/sayings.txt`。「庭には二羽鶏がいる」「李も桃も桃のうち」「木の箸を折る」が出る。足すときは `training/sayings/README.md` の順に確かめる。v5.23.0 で出す。
 - **MultiType を、かな入力でも使えるようにした**(#504、[ADR 0141](adr/0141-multitype-with-kana-input.md)、[記録](verification/multitype-kana-20270102.md))。
   見分けは `crates/asteria-switchless/src/kana.rs`。かな入力で打った英単語は変換の AI が読まないので、英語の所を英字のまま残して変換する。v5.23.0 で出す。
 - **候補・札・更新のお知らせ・インストーラーの窓を、設定画面と同じ見た目と短い言葉にそろえた**([ADR 0140](adr/0140-apple-like-windows.md)、
