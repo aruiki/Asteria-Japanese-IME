@@ -86109,7 +86109,7 @@ index 7abe4099d..b94461c61 100644
           IDI_DIRECT_NT, IDI_DIRECT},
          {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
 diff --git a/src/win32/tip/tip_private_context.cc b/src/win32/tip/tip_private_context.cc
-index 7f4581b20..25955c559 100644
+index 7f4581b20..8084930fe 100644
 --- a/src/win32/tip/tip_private_context.cc
 +++ b/src/win32/tip/tip_private_context.cc
 @@ -32,6 +32,7 @@
@@ -86120,7 +86120,7 @@ index 7f4581b20..25955c559 100644
  
  #include "client/client.h"
  #include "client/client_interface.h"
-@@ -61,6 +62,12 @@ class TipPrivateContext::InternalState {
+@@ -61,6 +62,13 @@ class TipPrivateContext::InternalState {
    commands::Output last_output_;
    VirtualKey last_down_key_;
    InputBehavior input_behavior_;
@@ -86129,11 +86129,12 @@ index 7f4581b20..25955c559 100644
 +  WPARAM kotori_tested_key_ = 0;
 +  std::string asteria_asked_text_;
 +  AsteriaLines asteria_lines_;
++  int asteria_place_tries_ = 0;
 +  AsteriaProofread asteria_proofread_;
    TipUiElementManager ui_element_manager_;
    VKBackBasedDeleter deleter_;
  };
-@@ -134,6 +141,42 @@ InputBehavior* TipPrivateContext::mutable_input_behavior() {
+@@ -134,6 +142,46 @@ InputBehavior* TipPrivateContext::mutable_input_behavior() {
    return &state_->input_behavior_;
  }
  
@@ -86169,6 +86170,10 @@ index 7f4581b20..25955c559 100644
 +  return &state_->asteria_lines_;
 +}
 +
++int* TipPrivateContext::mutable_asteria_place_tries() {
++  return &state_->asteria_place_tries_;
++}
++
 +AsteriaProofread* TipPrivateContext::mutable_asteria_proofread() {
 +  return &state_->asteria_proofread_;
 +}
@@ -86177,7 +86182,7 @@ index 7f4581b20..25955c559 100644
  }  // namespace win32
  }  // namespace mozc
 diff --git a/src/win32/tip/tip_private_context.h b/src/win32/tip/tip_private_context.h
-index 13f3b8d69..46fec0117 100644
+index 13f3b8d69..e7a831964 100644
 --- a/src/win32/tip/tip_private_context.h
 +++ b/src/win32/tip/tip_private_context.h
 @@ -33,6 +33,7 @@
@@ -86196,7 +86201,7 @@ index 13f3b8d69..46fec0117 100644
  
  namespace mozc {
  namespace win32 {
-@@ -68,6 +70,31 @@ class TipPrivateContext {
+@@ -68,6 +70,33 @@ class TipPrivateContext {
    VirtualKey* mutable_last_down_key();
    const InputBehavior& input_behavior() const;
    InputBehavior* mutable_input_behavior();
@@ -86223,6 +86228,8 @@ index 13f3b8d69..46fec0117 100644
 +    POINT word_window = {};  // そのときの、Word の窓の左上
 +  };
 +  AsteriaLines* mutable_asteria_lines();
++  // Asteria: 文字の場所が分からなくて、聞き直した回数。分かったら 0 に戻る。
++  int* mutable_asteria_place_tries();
 +  // Asteria: 書き終えた文章の校正の進み具合(docs/adr/0110)。
 +  AsteriaProofread* mutable_asteria_proofread();
  
@@ -88225,7 +88232,7 @@ index 89a6b8fdc..ca263bc9d 100644
  
  }  // namespace tsf
 diff --git a/src/win32/tip/tip_ui_handler_conventional.cc b/src/win32/tip/tip_ui_handler_conventional.cc
-index abcdf6c03..27f2cef32 100644
+index abcdf6c03..d48016fa5 100644
 --- a/src/win32/tip/tip_ui_handler_conventional.cc
 +++ b/src/win32/tip/tip_ui_handler_conventional.cc
 @@ -29,12 +29,16 @@
@@ -88255,12 +88262,15 @@ index abcdf6c03..27f2cef32 100644
  #include "win32/tip/tip_composition_util.h"
  #include "win32/tip/tip_dll_module.h"
  #include "win32/tip/tip_input_mode_manager.h"
-@@ -59,41 +66,15 @@ namespace win32 {
+@@ -59,41 +66,18 @@ namespace win32 {
  namespace tsf {
  namespace {
  
 +// Asteria: Word が打った文を並べ終えるのを待つ時間(#452)。
 +constexpr uint32_t kAsteriaWordLayoutDelayMs = 150;
++// Asteria: 文字の場所を答えなかったアプリに、聞き直すまでの時間と回数。
++constexpr uint32_t kAsteriaPlaceRetryMs = 100;
++constexpr int kAsteriaPlaceRetries = 5;
 +
  using ::mozc::commands::Preedit;
  using ::mozc::renderer::win32::Win32RendererClient;
@@ -88300,7 +88310,7 @@ index abcdf6c03..27f2cef32 100644
  bool FillVisibility(ITfUIElementMgr* ui_element_manager,
                      TipPrivateContext* private_context,
                      RendererCommand* command) {
-@@ -197,11 +178,259 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
+@@ -197,11 +181,259 @@ wil::com_ptr_nothrow<ITfRange> GetSelectionRange(ITfContext* context,
    return selection_range;
  }
  
@@ -88561,7 +88571,7 @@ index abcdf6c03..27f2cef32 100644
                        TfEditCookie read_cookie, bool has_composition,
                        ApplicationInfo* app_info, bool* no_layout) {
    if (private_context == nullptr) {
-@@ -217,7 +446,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -217,7 +449,8 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      return false;
    }
  
@@ -88571,7 +88581,7 @@ index abcdf6c03..27f2cef32 100644
  
    wil::com_ptr_nothrow<ITfRange> range =
        has_composition ? GetCompositionRange(context, read_cookie)
-@@ -238,13 +468,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -238,13 +471,9 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
    if (FAILED(target_range->Collapse(read_cookie, TF_ANCHOR_START))) {
      return false;
    }
@@ -88588,7 +88598,7 @@ index abcdf6c03..27f2cef32 100644
      return false;
    }
  
-@@ -260,7 +486,7 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -260,7 +489,7 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
  
    RECT text_rect = {};
    bool clipped = false;
@@ -88597,7 +88607,7 @@ index abcdf6c03..27f2cef32 100644
        TipRangeUtil::GetTextExt(context_view.get(), read_cookie,
                                 target_range.get(), &text_rect, &clipped);
    if (hr == TF_E_NOLAYOUT) {
-@@ -268,11 +494,60 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -268,11 +497,60 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      *no_layout = true;
      return true;
    }
@@ -88658,7 +88668,7 @@ index abcdf6c03..27f2cef32 100644
    RendererCommand::CharacterPosition* composition_target =
        app_info->mutable_composition_target();
    composition_target->set_position(0);
-@@ -283,6 +558,17 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
+@@ -283,6 +561,17 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
      composition_target->set_vertical_writing(vertical_writing);
    }
  
@@ -88676,16 +88686,31 @@ index abcdf6c03..27f2cef32 100644
    RendererCommand::Point* point = composition_target->mutable_top_left();
    if (vertical_writing) {
      // [Vertical Writing]
-@@ -345,7 +631,7 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
+@@ -345,10 +634,21 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
    DCHECK(ui_element_manager);
    FillVisibility(ui_element_manager.get(), private_context, command);
    FillWindowHandle(context, app_info);
 -  FillCharPosition(private_context, context, read_cookie,
-+  FillCharPosition(text_service, private_context, context, read_cookie,
-                    command->output().has_preedit(), app_info, no_layout);
+-                   command->output().has_preedit(), app_info, no_layout);
++  const bool placed =
++      FillCharPosition(text_service, private_context, context, read_cookie,
++                       command->output().has_preedit(), app_info, no_layout);
  
    if (private_context != nullptr) {
-@@ -360,6 +646,21 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
++    // Asteria: Firefox は、文を並べ直している間、文字の場所を答えないことがある。出してある候補の窓が消えて、次のキーまで
++    // 戻らないので、並べ終えたころに聞き直す。答えないアプリで続けないように、回数を決めておく。
++    int* tries = private_context->mutable_asteria_place_tries();
++    if (placed && !*no_layout) {
++      *tries = 0;
++    } else if (command->output().has_candidate_window() &&
++               *tries < kAsteriaPlaceRetries) {
++      ++*tries;
++      text_service->AsteriaScheduleUIUpdate(kAsteriaPlaceRetryMs);
++    }
+     const TipInputModeManager* input_mode_manager =
+         text_service->GetThreadContext()->GetInputModeManager();
+     if (private_context->input_behavior().use_mode_indicator &&
+@@ -360,6 +660,21 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
        info->mutable_status()->set_mode(
            input_mode_manager->GetEffectiveConversionMode());
      }
