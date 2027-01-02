@@ -13,7 +13,8 @@ Edge の更新や設定の確認で、入力した文字を送るものではな
 ## 決めたこと
 
 1. 部品を始めるときに、裏の通信(実験の設定など)、部品の更新、代わりの経路(プロキシ)を探すことを止める
-   (`--disable-background-networking --disable-component-update --no-proxy-server`)。
+   (`--disable-background-networking --disable-component-update --no-proxy-server`)。指定を渡すクラスは自分で書く
+   (`kotori_web_settings.cc` の `WebViewOptions`)。SDK のものは clang では組み立てられない。
 2. 落ちたときの記録を Microsoft へ送らない(`IsCustomCrashReportingEnabled`)。開いた所を SmartScreen に問い合わせない
    (`IsReputationCheckingRequired`)。
 3. 画面の名前を `settings.asteria.localhost` にする。`.localhost` は、いつもその PC を指すと決まっている(RFC 6761)。前の `.invalid` は、

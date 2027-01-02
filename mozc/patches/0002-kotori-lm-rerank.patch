@@ -37257,10 +37257,10 @@ index 000000000..c02bbad42
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..dde34c618
+index 000000000..d2922cc2c
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,606 @@
+@@ -0,0 +1,657 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -37289,6 +37289,7 @@ index 000000000..dde34c618
 +#include <memory>
 +#include <sstream>
 +#include <string>
++#include <string_view>
 +#include <utility>
 +
 +#include "absl/log/log.h"
@@ -37309,7 +37310,6 @@ index 000000000..dde34c618
 +#include <wrl.h>
 +
 +#include "WebView2.h"
-+#include "WebView2EnvironmentOptions.h"
 +#include "gui/base/win_util.h"
 +#endif  // _WIN32
 +
@@ -37329,6 +37329,60 @@ index 000000000..dde34c618
 +// 表示部品が自分の状態を覚えるファイル(データの置き場の中)。これが残っていると、次に開いたときから Microsoft の
 +// サーバーへ 1 つつなぐので、開く前に消す。画面が覚えること(前に見ていたページ)は、別のファイルにある。
 +constexpr char kWebViewState[] = "EBWebView/Local State";
++
++// 表示部品の始め方。SDK にも同じ役目のクラス(WebView2EnvironmentOptions.h)があるが、clang では組み立てられない
++// (列挙の範囲の外の値を定数にしている)ので、使う分だけを自分で書く。
++class WebViewOptions
++    : public Microsoft::WRL::RuntimeClass<
++          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
++          ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions3> {
++ public:
++  IFACEMETHODIMP get_AdditionalBrowserArguments(LPWSTR *value) override {
++    return Copy(kNoNetwork, value);
++  }
++  IFACEMETHODIMP get_Language(LPWSTR *value) override {
++    *value = nullptr;
++    return S_OK;
++  }
++  // 使っている SDK(src/MODULE.bazel の com_microsoft_webview2)に合う表示部品の版。SDK を替えるときは、ここも替える。
++  IFACEMETHODIMP get_TargetCompatibleBrowserVersion(LPWSTR *value) override {
++    return Copy(L"135.0.3179.45", value);
++  }
++  IFACEMETHODIMP get_AllowSingleSignOnUsingOSPrimaryAccount(
++      BOOL *allow) override {
++    *allow = FALSE;
++    return S_OK;
++  }
++  // 落ちたときの記録を Microsoft へ送らない。
++  IFACEMETHODIMP get_IsCustomCrashReportingEnabled(BOOL *value) override {
++    *value = TRUE;
++    return S_OK;
++  }
++  IFACEMETHODIMP put_AdditionalBrowserArguments(LPCWSTR) override {
++    return E_NOTIMPL;
++  }
++  IFACEMETHODIMP put_Language(LPCWSTR) override { return E_NOTIMPL; }
++  IFACEMETHODIMP put_TargetCompatibleBrowserVersion(LPCWSTR) override {
++    return E_NOTIMPL;
++  }
++  IFACEMETHODIMP put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override {
++    return E_NOTIMPL;
++  }
++  IFACEMETHODIMP put_IsCustomCrashReportingEnabled(BOOL) override {
++    return E_NOTIMPL;
++  }
++
++ private:
++  // 受け取った側が CoTaskMemFree で放す。
++  static HRESULT Copy(const std::wstring_view text, LPWSTR *value) {
++    *value = static_cast<LPWSTR>(
++        ::CoTaskMemAlloc((text.size() + 1) * sizeof(wchar_t)));
++    if (*value == nullptr) return E_OUTOFMEMORY;
++    text.copy(*value, text.size());
++    (*value)[text.size()] = L'\0';
++    return S_OK;
++  }
++};
 +#endif  // _WIN32
 +// 埋め込んだ HTML などの置き場(kotori_web_settings.qrc)。
 +constexpr char kResourceRoot[] = ":/kotori_settings/";
@@ -37432,10 +37486,7 @@ index 000000000..dde34c618
 +  const QString data = QString::fromStdString(FileUtil::JoinPath(
 +      SystemUtil::GetUserProfileDirectory(), "webview2"));
 +  QFile::remove(QDir(data).filePath(kWebViewState));
-+  const auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
-+  options->put_AdditionalBrowserArguments(kNoNetwork);
-+  // 落ちたときの記録を Microsoft へ送らない。
-+  options->put_IsCustomCrashReportingEnabled(TRUE);
++  const auto options = Microsoft::WRL::Make<WebViewOptions>();
 +  const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
 +      nullptr, Wide(data).c_str(), options.Get(),
 +      Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
