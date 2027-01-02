@@ -21,6 +21,15 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
     private var lastConversionLeftContext: String = ""
     private var lastFirstCandidate: String = ""
     private let workerQueue = DispatchQueue(label: "com.asteria.inputmethod.worker", qos: .userInteractive)
+    private var waitingPanelWorkItem: DispatchWorkItem?
+    private var prefetchWorkItem: DispatchWorkItem?
+    private var prefetchGeneration: UInt64 = 0
+    private var prefetchedCache: (reading: String, leftContext: String, candidates: [Candidate])?
+
+    /// 「思考中...」パネルを出すまでの遅延秒数 (ADR 0122 準拠)。
+    private static let waitingPanelDelaySeconds: TimeInterval = 0.6
+    /// 打鍵が止まった後に裏で先回り変換を開始するまでの待機秒数。
+    private static let prefetchDelaySeconds: TimeInterval = 0.12
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         self.engineBridge = EngineBridge.shared
@@ -32,6 +41,8 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
 
     deinit {
         timeoutTimer?.invalidate()
+        waitingPanelWorkItem?.cancel()
+        prefetchWorkItem?.cancel()
     }
 
     // MARK: - IMKStateSetting
@@ -236,6 +247,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
             selectionRange: NSRange(location: combined.count, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
         )
+        schedulePrefetch()
     }
 
     // MARK: - キー変換
@@ -323,7 +335,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                     )
                 }
                 if isWaitingForAI, let rect = caretRect(for: textClient) {
-                    candidatePanel.showWaiting(near: rect)
+                    scheduleWaitingPanel(near: rect)
                     startTimeoutTimer()
                 }
 
@@ -384,6 +396,18 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         return rect
     }
 
+    private func scheduleWaitingPanel(near rect: NSRect) {
+        waitingPanelWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if case .waitingForAI = self.stateMachine.phase {
+                self.candidatePanel.showWaiting(near: rect)
+            }
+        }
+        waitingPanelWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.waitingPanelDelaySeconds, execute: work)
+    }
+
     private func startTimeoutTimer() {
         timeoutTimer?.invalidate()
         timeoutTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -399,6 +423,76 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
     private func stopTimeoutTimer() {
         timeoutTimer?.invalidate()
         timeoutTimer = nil
+        waitingPanelWorkItem?.cancel()
+        waitingPanelWorkItem = nil
+    }
+
+    private func cancelPrefetch() {
+        prefetchWorkItem?.cancel()
+        prefetchWorkItem = nil
+        prefetchGeneration &+= 1
+    }
+
+    private func schedulePrefetch() {
+        cancelPrefetch()
+        guard let bridge = engineBridge,
+              stateMachine.mode != .direct,
+              romajiConverter.pending.isEmpty,
+              case .composing(let reading, _) = stateMachine.phase,
+              !reading.isEmpty else {
+            return
+        }
+        let leftContext = stateMachine.leftContext
+        if let cached = prefetchedCache,
+           cached.reading == reading,
+           cached.leftContext == leftContext,
+           !cached.candidates.isEmpty {
+            return
+        }
+
+        let gen = prefetchGeneration
+        let settings = settingsModel.settings
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.prefetchGeneration == gen,
+                  case .composing(let curReading, _) = self.stateMachine.phase,
+                  curReading == reading,
+                  self.stateMachine.leftContext == leftContext else {
+                return
+            }
+            self.workerQueue.async { [weak self] in
+                guard bridge.status == AsteriaEngineABI.statusReady else { return }
+                bridge.setThinkPreset(Int32(settings.thinkPreset))
+                do {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    let raw = try bridge.choose(
+                        reading: reading,
+                        leftContext: leftContext.isEmpty ? nil : leftContext,
+                        followingContext: nil,
+                        timeoutMs: AsteriaConstants.defaultTimeoutMs
+                    )
+                    let candidates = raw.map { entry in
+                        Candidate(
+                            surface: entry.surface,
+                            reading: entry.reading,
+                            source: CandidateSource(rawValue: entry.source) ?? .lattice
+                        )
+                    }
+                    let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                    DispatchQueue.main.async {
+                        guard let self, self.prefetchGeneration == gen else { return }
+                        if !candidates.isEmpty {
+                            self.prefetchedCache = (reading: reading, leftContext: leftContext, candidates: candidates)
+                            EngineBridge.log("prefetch: OK candidates=\(candidates.count) elapsed_ms=\(elapsedMs)")
+                        }
+                    }
+                } catch {
+                    // 先回り変換の失敗は無視し、Space 押下時に通常変換へ進む。
+                }
+            }
+        }
+        prefetchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prefetchDelaySeconds, execute: work)
     }
 
     private func clearLearningContext() {
@@ -426,6 +520,24 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
     }
 
     private func dispatchAIConversion(generation: UInt64, reading: String, leftContext: String) {
+        cancelPrefetch()
+        if let cached = prefetchedCache,
+           cached.reading == reading,
+           cached.leftContext == leftContext,
+           !cached.candidates.isEmpty {
+            prefetchedCache = nil
+            EngineBridge.log("choose: HIT cache candidates=\(cached.candidates.count) elapsed_ms=0 (gen=\(generation))")
+            let actions = stateMachine.receiveAIResult(
+                generation: generation,
+                reading: reading,
+                leftContext: leftContext,
+                candidates: cached.candidates
+            )
+            apply(actions, client: currentClient)
+            return
+        }
+        prefetchedCache = nil
+
         let bridge = engineBridge
         let settings = settingsModel.settings
         workerQueue.async { [weak self] in
