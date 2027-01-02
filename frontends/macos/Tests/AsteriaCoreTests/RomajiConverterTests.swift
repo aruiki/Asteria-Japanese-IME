@@ -133,4 +133,14 @@ final class RomajiConverterTests: XCTestCase {
         XCTAssertEqual(arrowDedup.filter { $0.surface == "→" }.count, 1)
         XCTAssertTrue(arrowDedup.contains(where: { $0.surface == "←" }))
     }
+
+    func testUppercaseLettersPassThrough() {
+        var c = RomajiConverter()
+        XCTAssertEqual(c.feed("A"), "A")
+        XCTAssertEqual(c.feed("nihonnoAPI"), "にほんのAPI")
+
+        var n = RomajiConverter()
+        XCTAssertEqual(n.feed("nA"), "んA")
+        XCTAssertEqual(n.pending, "")
+    }
 }

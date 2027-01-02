@@ -113,7 +113,16 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         // かな入力中のローマ字合成は InputStateMachine の前段で即時に処理する。
         if stateMachine.mode != .direct {
             switch keyEvent {
-            case .character(let chars):
+            case .character(let rawChars):
+                let chars: String
+                if flags.contains(.shift),
+                   rawChars.count == 1,
+                   let scalar = rawChars.unicodeScalars.first,
+                   (0x61...0x7A).contains(scalar.value) {
+                    chars = rawChars.uppercased()
+                } else {
+                    chars = rawChars
+                }
                 let timeMs = UInt64(max(0, now * 1000))
                 if isIdleOrComposing {
                     keyStrokes.append(EngineKeyStroke(key: chars, timeMs: timeMs))

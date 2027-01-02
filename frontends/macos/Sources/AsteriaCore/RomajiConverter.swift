@@ -71,6 +71,12 @@ public struct RomajiConverter: Equatable, Sendable {
             return prefix + punct
         }
 
+        // Shift 押下時などの英大文字 (A-Z) はそのまま英字として通す。
+        if rawChar.isASCII && rawChar.isUppercase {
+            let prefix = flush()
+            return prefix + String(rawChar)
+        }
+
         let lower = Character(rawChar.lowercased())
 
         // アポストロフィは `n'` → `ん` の明示区切り。
