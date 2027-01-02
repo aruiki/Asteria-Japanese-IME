@@ -83,7 +83,7 @@ final class RomajiConverterTests: XCTestCase {
         XCTAssertEqual(c.feed("a,i.u-"), "あ、い。うー")
         XCTAssertEqual(c.feed("[nihon]"), "「にほん」")
         var b = RomajiConverter()
-        XCTAssertEqual(b.feed("[test]"), "「てすと」")
+        XCTAssertEqual(b.feed("[tesuto]"), "「てすと」")
     }
 
     func testToKatakana() {
