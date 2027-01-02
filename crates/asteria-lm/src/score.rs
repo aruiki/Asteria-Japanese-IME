@@ -86,6 +86,28 @@ impl<M: Borrow<Model>> Context<M> {
         self.ensure_seq0_prefix(prefix_without_last)
     }
 
+    /// 前置きの次に来るトークンが `tokens` のそれぞれである対数確率。何個でも 1 回の計算で求め、KV は次の呼び出しへ引き継ぐ。
+    pub fn next_token_logprobs(
+        &mut self,
+        prefix: &[i32],
+        tokens: &[i32],
+    ) -> Result<Vec<f32>, LmError> {
+        let (&last, body) = prefix.split_last().ok_or(LmError::EmptyPrefix)?;
+        if prefix.len() > self.n_ctx {
+            return Err(LmError::TooLong);
+        }
+        self.ensure_seq0_prefix(body)?;
+        ffi::seq_cp(self.raw, 0, 1);
+        if ffi::decode(self.raw, &[last], &[body.len() as i32], &[&[1][..]], &[1]) != 0 {
+            self.reset_memory();
+            return Err(LmError::Decode);
+        }
+        let n_vocab = self.model.borrow().n_vocab();
+        let found = ffi::token_logprobs(self.raw, 0, n_vocab, tokens).ok_or(LmError::Decode);
+        let _ = ffi::seq_rm(self.raw, 1, -1, -1);
+        found
+    }
+
     /// 前置きに続く各候補の対数確率。候補が空列なら 0 (KV は毎回リセットし決定性を保つ)。
     pub fn score_candidates(
         &mut self,

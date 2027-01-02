@@ -201,8 +201,9 @@ def main():
                 p.wait(timeout=60)
             except Exception:  # noqa: BLE001
                 p.kill()
-        learned = prof / "asteria_context.tsv"
-        result["learned_entries"] = len(learned.read_text(encoding="utf-8").splitlines()) if learned.exists() else 0
+        # 覚えたことの記録は暗号化してあるので、数えられない。大きさで増え方を見る。
+        learned = prof / "asteria_context.db"
+        result["learned_bytes"] = learned.stat().st_size if learned.exists() else 0
     result["worst"] = [dict(ms=round(ms), at=label) for ms, label in worst]
     Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: result[k] for k in result if k != "crash_logs"}, ensure_ascii=False, indent=1))

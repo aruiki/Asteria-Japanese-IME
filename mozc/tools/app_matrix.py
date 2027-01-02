@@ -2607,8 +2607,7 @@ CASES = [convert, at_once, enter_twice, enter_twice_by_hand, edit_after_commit, 
          proofread_by_app, proofread_by_menu, proofread_whole, proofread_from_off, proofread_fast, proofread_full, proofread_cancel, proofread_type_on,
          proofread_leave, proofread_click_on, proofread_other_box, proofread_part, proofread_lines, proofread_table, proofread_far, proofread_style,
          proofread_mouse, proofread_nothing, proofread_notice, click_back, mode_per_app]
-if os.environ.get("ASTERIA_ENGINE_DLL"):
-    CASES += [proofread_ai, proofread_ai_wait, proofread_ai_later, proofread_ai_long, proofread_ai_stop, proofread_ai_leave, proofread_ai_away]
+AI_CASES = [proofread_ai, proofread_ai_wait, proofread_ai_later, proofread_ai_long, proofread_ai_stop, proofread_ai_leave, proofread_ai_away]  # 代わりのエンジン(--engine)を入れたときだけ試す
 LONG_CASES = [proofread_random]  # 1 つのアプリに 2〜3 分かかるので、--cases で名前を挙げたときだけ試す
 LAST = [window_restart, window_replaced, server_restart, type_over_after_restart, fixed_from_start, killed_while_starting, killed_when_ready]  # 変換サーバーや候補の窓を止めるので、最後に試す
 MULTITYPE_APPS = dict(vscode_program=VSCodeProgram, terminal=Terminal, edge_password=EdgePassword)
@@ -3026,9 +3025,30 @@ def prepare(msi, out):
     run([str(out / "AppHosts.exe"), "activate"])
 
 
+def install_engine(dll):
+    """導入したエンジンを、代わりのエンジン(engine_stub.rs)に替える。変換サーバーは、場所を変える環境変数を使わない。"""
+    folder = next(p.parent for p in (Path(r"C:\Program Files (x86)\Asteria\mozc_server.exe"), Path(r"C:\Program Files\Asteria\mozc_server.exe")) if p.exists())
+    run(["taskkill", "/F", "/IM", "mozc_server.exe"], ok=(0, 128))
+    for wait in range(20):
+        try:
+            shutil.copyfile(dll, folder / "asteria_engine.dll")
+            break
+        except PermissionError:  # 止めたサーバーが、まだ放していない
+            time.sleep(0.5)
+    else:
+        raise RuntimeError("代わりのエンジンを置けない")
+    # GPU のない PC でエンジンを使うかは、mitsume の部品があるかで決まる。代わりのエンジンは中身を読まない。
+    for part in (folder / "mitsume_ggml.dll", folder / "mitsume" / "lexicon.dict"):
+        part.parent.mkdir(exist_ok=True)
+        if not part.exists():
+            part.write_bytes(b"")
+    print(f"代わりのエンジン: {folder / 'asteria_engine.dll'}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--msi", type=Path, nargs="+", default=[], help="順に入れてから試す。付けなければ、入っているものを試す")
+    ap.add_argument("--engine", type=Path, help="AI の代わりに使うエンジン(engine_stub.dll)。校正の AI の項目も試す")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--apps", default=",".join([*(n for n in APPS if n not in MULTITYPE_APPS), *SPECIAL]))
     ap.add_argument("--multitype", action="store_true", help="MultiType をオンにして、その操作も試す")
@@ -3041,12 +3061,14 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     prepare([m.resolve() for m in args.msi], out)
+    if args.engine:
+        install_engine(args.engine.resolve())
     if args.multitype:
         turn_on_multitype()
     desk = Desk()
     shot(out / "desktop.png")
-    named = {c.__name__: c for c in [*CASES, *LAST, *MULTITYPE, *MULTITYPE_ONLY, *LONG_CASES]}
-    cases = [named[n] for n in args.cases.split(",")] if args.cases else [*(MULTITYPE + MULTITYPE_ONLY if args.multitype else []), *CASES, *LAST]  # 同じ操作を並べれば、その回数だけ打つ(まれな外れを探すとき)。
+    named = {c.__name__: c for c in [*CASES, *AI_CASES, *LAST, *MULTITYPE, *MULTITYPE_ONLY, *LONG_CASES]}
+    cases = [named[n] for n in args.cases.split(",")] if args.cases else [*(MULTITYPE + MULTITYPE_ONLY if args.multitype else []), *CASES, *(AI_CASES if args.engine else []), *LAST]  # 同じ操作を並べれば、その回数だけ打つ(まれな外れを探すとき)。
     results = []
     for name in args.apps.split(","):
         started = time.monotonic()

@@ -278,6 +278,13 @@ enum JudgeJob {
         cancel: CancelToken,
         reply: mpsc::Sender<Option<Vec<f32>>>,
     },
+    NextWords {
+        left_context: String,
+        words: Vec<(String, f32)>,
+        keep: usize,
+        cancel: CancelToken,
+        reply: mpsc::Sender<Option<Vec<(usize, f32)>>>,
+    },
     CountTokens {
         candidates: Vec<String>,
         reply: mpsc::Sender<Vec<usize>>,
@@ -363,6 +370,23 @@ impl JudgeWorker {
                         };
                         let _ = reply.send(res);
                     }
+                    JudgeJob::NextWords {
+                        left_context,
+                        words,
+                        keep,
+                        cancel,
+                        reply,
+                    } => {
+                        let res = if cancel.is_cancelled() {
+                            None
+                        } else {
+                            scorer
+                                .next_words(&left_context, &words, keep, Some(&cancel))
+                                .ok()
+                                .flatten()
+                        };
+                        let _ = reply.send(res);
+                    }
                     JudgeJob::CountTokens { candidates, reply } => {
                         let counts = candidates.iter().map(|c| scorer.count_tokens(c)).collect();
                         let _ = reply.send(counts);
@@ -439,6 +463,30 @@ impl JudgeWorker {
             .as_ref()?
             .send(JudgeJob::ScoreIsolated {
                 candidates,
+                cancel,
+                reply,
+            })
+            .ok()?;
+        rx.recv().ok().flatten()
+    }
+
+    fn next_words(
+        &self,
+        left_context: String,
+        words: Vec<(String, f32)>,
+        keep: usize,
+        cancel: CancelToken,
+    ) -> Option<Vec<(usize, f32)>> {
+        if !self.is_ready() || words.is_empty() {
+            return None;
+        }
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .as_ref()?
+            .send(JudgeJob::NextWords {
+                left_context,
+                words,
+                keep,
                 cancel,
                 reply,
             })
@@ -671,6 +719,21 @@ impl Scorer for MultiModelScorer {
             cancel.clone(),
         )?;
         rx.recv().ok().flatten()
+    }
+
+    fn next_words(
+        &mut self,
+        left_context: &str,
+        words: &[(String, f32)],
+        keep: usize,
+        cancel: &CancelToken,
+    ) -> Option<Vec<(usize, f32)>> {
+        self.judge.as_ref()?.next_words(
+            left_context.to_owned(),
+            words.to_vec(),
+            keep,
+            cancel.clone(),
+        )
     }
 
     fn lm_loading(&self) -> bool {

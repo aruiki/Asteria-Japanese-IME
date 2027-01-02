@@ -1,6 +1,6 @@
 //! 辞書のバイト列を組み立てる。同じ入力からは必ず同じバイト列になる(REQ-5-5)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::format::{
     checksum, encode_reading, FORMAT_VERSION, HEADER_SIZE, MAGIC, SECTIONS, SURFACE_IS_HIRAGANA,
@@ -122,6 +122,32 @@ impl DictBuilder {
         self.pos_classes = classes;
     }
 
+    /// 予測に出せる語のうち、その表記の珍しい読みに [`crate::flags::RARE_READING`] を付ける。
+    fn mark_rare_readings(&mut self) {
+        let mut surfaces: HashMap<&str, HashMap<&[u8], i16>> = HashMap::new();
+        for e in self.entries.iter().filter(|e| crate::is_word(e.lid)) {
+            let cost = surfaces
+                .entry(&e.surface)
+                .or_default()
+                .entry(&e.key)
+                .or_insert(e.cost);
+            *cost = e.cost.min(*cost);
+        }
+        let rare: HashSet<(String, Vec<u8>)> = surfaces
+            .iter()
+            .flat_map(|(surface, readings)| {
+                crate::words::rare_readings(surface, readings)
+                    .into_iter()
+                    .map(|key| ((*surface).to_owned(), key.to_vec()))
+            })
+            .collect();
+        for e in &mut self.entries {
+            if crate::is_word(e.lid) && rare.contains(&(e.surface.clone(), e.key.clone())) {
+                e.flags |= crate::flags::RARE_READING as u8;
+            }
+        }
+    }
+
     /// バイト列を作る。エントリは読み・コスト・品詞・表記の順に並べ、完全な重複は除く。
     pub fn build(mut self) -> Result<Vec<u8>, BuildError> {
         let (rows, cols, costs) = self.conn.take().ok_or(BuildError::NoConnection)?;
@@ -130,6 +156,7 @@ impl DictBuilder {
         }
         self.entries.sort();
         self.entries.dedup();
+        self.mark_rare_readings();
 
         let mut groups = Vec::new();
         let mut readings = Vec::new();

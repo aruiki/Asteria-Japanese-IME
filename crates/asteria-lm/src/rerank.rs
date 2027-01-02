@@ -148,6 +148,18 @@ pub trait Scorer: 'static {
         None
     }
 
+    /// 前の文の次に来る言葉として、`words`(言葉, 足す点)を比べ、良い順に (番号, 点) を `keep` 件まで返す。
+    /// LLM がないか、打ち切られたら `None`。
+    fn next_words(
+        &mut self,
+        _left_context: &str,
+        _words: &[(String, f32)],
+        _keep: usize,
+        _cancel: &CancelToken,
+    ) -> Option<Vec<(usize, f32)>> {
+        None
+    }
+
     /// [`Scorer::lm_scores`] に使う LLM を、まだ裏で読み込んでいるか。`true` の間は `lm_scores` が `None` でも、待てば使える。
     fn lm_loading(&self) -> bool {
         false

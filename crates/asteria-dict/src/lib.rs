@@ -8,10 +8,12 @@ pub mod aux_lexicon;
 mod builder;
 mod format;
 mod mmap;
+mod words;
 
 pub use aux_lexicon::{parse_aux_lexicon_tsv, AuxLexiconEntry, CollocationTable, EnglishLexicon};
 pub use builder::{BuildError, DictBuilder};
 pub use format::{decode_reading, encode_reading, FORMAT_VERSION, MAGIC};
+pub use words::is_word;
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -45,6 +47,8 @@ pub mod flags {
     pub const OLD_FORM: u16 = 1 << 2;
     /// 人名。
     pub const PERSON_NAME: u16 = 1 << 3;
+    /// その表記の、珍しい読み(一人=かずと)。辞書を作るときに付ける。
+    pub const RARE_READING: u16 = 1 << 4;
 }
 
 /// 辞書の読み込みエラー。
@@ -285,7 +289,7 @@ impl Dictionary {
             lid: self.u16_at(at + 6),
             rid: self.u16_at(at + 8),
             cost: self.u16_at(at + 10) as i16,
-            flags: u16::from(raw_flags & 0x0F),
+            flags: u16::from(raw_flags & 0x1F),
         }
     }
 

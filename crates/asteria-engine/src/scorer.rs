@@ -166,6 +166,16 @@ impl Scorer for HistoryScorer {
         self.inner.lm_scores(left_context, candidates, cancel)
     }
 
+    fn next_words(
+        &mut self,
+        left_context: &str,
+        words: &[(String, f32)],
+        keep: usize,
+        cancel: &CancelToken,
+    ) -> Option<Vec<(usize, f32)>> {
+        self.inner.next_words(left_context, words, keep, cancel)
+    }
+
     fn lm_loading(&self) -> bool {
         self.inner.lm_loading()
     }

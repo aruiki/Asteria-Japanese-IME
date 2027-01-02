@@ -45,10 +45,10 @@ on:
       - Cargo.lock
       - data/dict-src/**
 
+# 既定は読むだけ。書き込みは、要る仕事にだけ付ける(公開の publish に contents、保存を消す prune-cache に actions)。
+# ビルドとテストの仕事は、外から取ってきた部品を動かすので、リリースや保存に書ける権限を渡さない。
 permissions:
-  contents: write
-  # 古い Bazel の保存を消す(下の「同じ ref の古い Bazel の保存を消す」)。
-  actions: write
+  contents: read
 
 # 組み立て済みのものの公開は、main に次の変更が入っても止めない。
 concurrency:
@@ -66,13 +66,16 @@ jobs:
     if: ${{ inputs.from_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # 組み立ての実行の結果を見る
     outputs:
       tag: ${{ steps.version.outputs.TAG }}
       prerelease: ${{ steps.version.outputs.PRERELEASE }}
       make_latest: ${{ steps.version.outputs.MAKE_LATEST }}
       sha: ${{ steps.version.outputs.SHA }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # 組み立てた後に何が変わったかを見るので、履歴を全部取得する(ファイルの中身は今のものだけ)。
           fetch-depth: 0
@@ -102,11 +105,11 @@ jobs:
     steps:
       # Windows のランナーは既定で改行を CRLF にするので、パッチが当たらなくなる。LF のまま取得する。
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: kotori
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: google/mozc
           ref: ${{ env.MOZC_COMMIT }}
@@ -163,7 +166,7 @@ jobs:
       # MSI に同梱するモデル(docs/adr/0012、パッチ 0003)。変換の手順が同じなら前に作ったものを使う。
       # genmai-310M が変換の中心(全品質、docs/adr/0085)。small は打ち間違いの補正と GPU のない PC の長い読みに使う。
       - id: zenz
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             kotori/target/kotori/zenz-v2.5-small-q8_0.gguf
@@ -175,7 +178,7 @@ jobs:
         working-directory: kotori
         run: |
           git submodule update --init --depth 1 third_party/llama.cpp
-          python -m pip install -q -r third_party/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt
+          python -m pip install -q --require-hashes -r training/requirements-convert.lock.txt
           mkdir -p target/kotori
           bash training/zenz/fetch.sh small
           python training/zenz/convert.py training/zenz/models/zenz-v2.5-small target/kotori/zenz-v2.5-small-q8_0.gguf --outtype q8_0
@@ -183,7 +186,7 @@ jobs:
           python training/genmai/convert.py training/genmai/models/genmai-310M target/kotori/genmai-310M-q8_0.gguf --outtype q8_0
       # 同梱する LLM(docs/adr/0016)。f16 にしてから llama.cpp の公式ビルドの llama-quantize で Q5_K_M にする。
       - id: llm
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: kotori/target/kotori/tinyswallow-1.5b-q5_k_m.gguf
           key: llm-tinyswallow-1.5b-q5_k_m-${{ hashFiles('kotori/training/llm/*') }}
@@ -193,8 +196,9 @@ jobs:
         working-directory: kotori
         run: |
           git submodule update --init --depth 1 third_party/llama.cpp
-          python -m pip install -q -r third_party/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt huggingface_hub
+          python -m pip install -q --require-hashes -r training/requirements-convert.lock.txt
           curl -fsSL -o llama-bin.zip https://github.com/ggml-org/llama.cpp/releases/download/b11259/llama-b11259-bin-win-cpu-x64.zip
+          echo "977c5ddcd24caaaaaf87a9cdcfa46972a1c8ccf2007a013a45c84e8bc31865d9 *llama-bin.zip" | sha256sum -c -
           python -m zipfile -e llama-bin.zip llama-bin
           PYTHON=python bash training/llm/make.sh "$PWD/llama-bin/llama-quantize.exe"
       - name: モデルを置く
@@ -212,10 +216,11 @@ jobs:
           foreach ($name in @('fast_collocations.txt', 'fast_collocations.json', 'NOTICE-fast-collocations.txt')) {
             Copy-Item "target/kotori/fast-collocations-v1/$name" ../mozc-src/src/data/kotori/
           }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: kotori
           # PR ごとの保存が Bazel の保存を押し出したので、main だけで保存する(#264)。
@@ -361,7 +366,7 @@ jobs:
           p.write_text(header + hunk + s[len(header):], encoding='utf-8', newline='\n')
           print(p.read_text(encoding='utf-8'))
           PY
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mozc-src/src/third_party_cache
           key: mozc-update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mozc-src/src/build_tools/update_deps.py') }}
@@ -371,7 +376,7 @@ jobs:
         run: python build_tools/update_deps.py
       # Qt のビルドは約 25 分かかる。Mozc のコミットと手順が同じなら、前に作ったものを使う。
       - id: qt
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mozc-src/src/third_party/qt
           key: mozc-qt-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ hashFiles('mozc-src/src/build_tools/build_qt.py', 'mozc-src/src/build_tools/update_deps.py') }}
@@ -392,7 +397,7 @@ jobs:
       # 保存を押し出していた(2026-12-24)。
       # Rust のキャッシュは main でだけ保存する(ci.yml)。PR ごとの Rust の保存が 10 GB の上限を埋めて、
       # この保存を押し出していた(2026-11-25)。
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\bazel-disk-cache
           key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
@@ -434,7 +439,7 @@ jobs:
         working-directory: .\mozc-src\src
         env:
           ANDROID_NDK_HOME: ""
-        run: bazelisk test //client:client_test //renderer:renderer_client_test //rewriter:kotori_light_lattice_test //converter:immutable_converter_test //converter:nbest_generator_test //request:conversion_request_test //engine:engine_converter_test //engine:engine_output_test //engine:asteria_mistake_notice_test //engine:asteria_sentence_walk_test //engine:asteria_quiet_notices_test //renderer:table_layout_test //renderer/win32:kotori_palette_test //renderer/win32:asteria_window_look_test //rewriter:asteria_wording_test //rewriter:kotori_model_identity_test //rewriter:kotori_nuance_rewriter_test //rewriter:kotori_homophone_hint_rewriter_test //rewriter:kotori_typo_model_test //rewriter:asteria_typed_english_rewriter_test //rewriter:kotori_romaji_english_test //rewriter:rewriter_test //rewriter:lm_rewriter_test //rewriter:kotori_context_history_test //rewriter:kotori_notation_style_test //rewriter:collocation_rewriter_test //rewriter:correction_rewriter_test //rewriter:english_variants_rewriter_test //rewriter:asteria_katakana_english_test //rewriter:language_aware_rewriter_test //rewriter:user_boundary_history_rewriter_test //rewriter:number_rewriter_test //base:kotori_diagnostics_test //base:asteria_background_files_test //session:session_test //session:session_handler_test //session:keymap_test //converter:converter_test //session:key_info_util_test //win32/base:keyevent_handler_test //session:kotori_usage_stats_test //session:kotori_recent_conversions_test //session:session_handler_scenario_test //win32/tip:tip_shared_input_mode_test //win32/tip:tip_input_mode_manager_test //win32/tip:asteria_mistake_text_test //win32/tip:asteria_multi_type_test //win32/tip:asteria_refresh_test //win32/tip:tip_display_attributes_test //win32/tip:tip_enum_display_attributes_test //engine:asteria_miswritten_finder_test //rewriter:asteria_proofread_test //win32/tip:asteria_window_text_test //win32/tip:tip_surrounding_text_test //win32/base:imm_reconvert_string_test --config release_build --disk_cache=D:\bazel-disk-cache --test_output=errors
+        run: bazelisk test //client:client_test //renderer:renderer_client_test //rewriter:kotori_light_lattice_test //converter:immutable_converter_test //converter:nbest_generator_test //request:conversion_request_test //engine:engine_converter_test //engine:engine_output_test //engine:asteria_mistake_notice_test //engine:asteria_sentence_walk_test //engine:asteria_quiet_notices_test //renderer:table_layout_test //renderer/win32:kotori_palette_test //renderer/win32:asteria_window_look_test //rewriter:asteria_wording_test //rewriter:kotori_model_identity_test //rewriter:kotori_nuance_rewriter_test //rewriter:kotori_homophone_hint_rewriter_test //rewriter:kotori_typo_model_test //rewriter:asteria_typed_english_rewriter_test //rewriter:kotori_romaji_english_test //rewriter:rewriter_test //rewriter:lm_rewriter_test //rewriter:kotori_context_history_test //rewriter:kotori_notation_style_test //rewriter:collocation_rewriter_test //rewriter:correction_rewriter_test //rewriter:english_variants_rewriter_test //rewriter:asteria_katakana_english_test //rewriter:language_aware_rewriter_test //rewriter:user_boundary_history_rewriter_test //rewriter:number_rewriter_test //base:kotori_diagnostics_test //base:asteria_background_files_test //session:session_test //session:session_handler_test //session:keymap_test //converter:converter_test //session:key_info_util_test //win32/base:keyevent_handler_test //session:kotori_usage_stats_test //session:kotori_recent_conversions_test //session:session_handler_scenario_test //win32/tip:tip_shared_input_mode_test //win32/tip:tip_input_mode_manager_test //win32/tip:asteria_mistake_text_test //win32/tip:asteria_multi_type_test //win32/tip:asteria_refresh_test //win32/tip:tip_display_attributes_test //win32/tip:tip_enum_display_attributes_test //engine:asteria_miswritten_finder_test //rewriter:asteria_proofread_test //win32/tip:asteria_window_text_test //win32/tip:tip_surrounding_text_test //win32/base:imm_reconvert_string_test //win32/tip:asteria_input_scope_test //base:asteria_environment_test --config release_build --disk_cache=D:\bazel-disk-cache --test_output=errors
       - name: 応援案内の保存と画面を確かめる
         id: last_bazel
         shell: pwsh
@@ -452,12 +457,12 @@ jobs:
         env:
           KOTORI_DISPOSABLE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m pip install playwright==1.58.0
+          python -m pip install --require-hashes -r kotori/mozc/tools/requirements-probe.lock.txt
           if ($LASTEXITCODE -ne 0) { throw 'Browser probe dependency installation failed' }
           python -X utf8 kotori/mozc/tools/installer_smoke.py --before AsteriaModels64.msi --msi Asteria64.msi --out installer-smoke --acceptance --duplicate-stress --browser-duplicate-stress --reinstall
       - name: インストーラーの検証ログを保存する
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installer-smoke
           path: installer-smoke
@@ -472,37 +477,51 @@ jobs:
         run: python -X utf8 kotori/mozc/tools/prune_disk_cache.py D:\bazel-disk-cache --since ${{ steps.start.outputs.epoch }}
       # 後のテストや確認が落ちても、ビルドが通っていれば保存する(直して push したときに作り直さないため)。
       - if: always() && steps.build.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: D:\bazel-disk-cache
           key: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
-      - name: 同じ ref の古い Bazel の保存を消す
-        if: always() && steps.build.outcome == 'success'
-        # 消せなくてもビルドの結果には関係しない(上限に達したら古いものから GitHub が消す)。
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEEP_KEY: mozc-bazel-${{ runner.os }}-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
-        run: |
-          $caches = gh cache list --repo $env:GITHUB_REPOSITORY --key mozc-bazel- --ref $env:GITHUB_REF --limit 100 --json id,key | ConvertFrom-Json
-          foreach ($c in $caches) {
-            if ($c.key -ne $env:KEEP_KEY) {
-              Write-Host "消す: $($c.key)"
-              gh cache delete $c.id --repo $env:GITHUB_REPOSITORY
-            }
-          }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Asteria64.msi
           path: Asteria64.msi
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AsteriaModels64.msi
           path: AsteriaModels64.msi
           if-no-files-found: error
           compression-level: 0
+
+  # 同じ ref の古い Bazel の保存を消す。保存に書ける権限(actions: write)を、外の部品を動かす build に渡さないように分ける。
+  prune-cache:
+    name: 古い Bazel の保存を消す
+    needs: build
+    # build のテストが落ちても、ビルドが通って新しい保存ができていれば消す(下で確かめる)。
+    if: ${{ !cancelled() && !inputs.from_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: 今回の保存だけを残す
+        # 消せなくてもビルドの結果には関係しない(上限に達したら古いものから GitHub が消す)。
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # build の runner.os は Windows。
+          KEEP_KEY: mozc-bazel-Windows-${{ env.MOZC_COMMIT }}-${{ github.run_id }}
+        run: |
+          caches=$(gh cache list --repo "$GITHUB_REPOSITORY" --key mozc-bazel- --ref "$GITHUB_REF" --limit 100 --json id,key)
+          if ! jq -e --arg keep "$KEEP_KEY" 'any(.[]; .key == $keep)' <<< "$caches" > /dev/null; then
+            echo "今回の保存がないので、消さない"
+            exit 0
+          fi
+          jq -r --arg keep "$KEEP_KEY" '.[] | select(.key != $keep) | "\(.id) \(.key)"' <<< "$caches" |
+            while read -r id key; do
+              echo "消す: $key"
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
+            done
 
   # NVIDIA の GPU 向けの追加パッケージ(docs/adr/0088)。llama.cpp の公式 CUDA 版から DLL を取り、版と SHA-256 を
   # 固定して AsteriaCuda64.msi にする。公開のときは下の publish が配布用のリポジトリに置く。
@@ -513,7 +532,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # 材料が変わっていなければ、前に公開した MSI をそのまま使う(mozc/tools/parts.py)。作り直すと製品コードが変わり、
@@ -551,7 +570,7 @@ jobs:
           $stamp = Get-Content (Join-Path $d 'asteria-cuda.txt') -Raw
           if ($stamp -notmatch '(?m)^llama=b11259\r?$') { throw "版の札が違う: $stamp" }
           Get-ChildItem $d | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AsteriaCuda64.msi
           path: AsteriaCuda64.msi
@@ -566,7 +585,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # 材料が変わっていなければ、前に公開した MSI をそのまま使う(mozc/tools/parts.py)。作り直すと製品コードが変わり、
@@ -583,7 +602,7 @@ jobs:
           exit 0
       - id: mitsume
         if: steps.parts.outputs.rebuild == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target/mitsume
           key: mitsume-${{ hashFiles('training/mitsume/*') }}
@@ -595,6 +614,9 @@ jobs:
           mkdir -p target/mitsume
           bash training/mitsume/fetch.sh target/mitsume/mitsume
           bash training/mitsume/build_dll.sh "$RUNNER_TEMP/mitsume-engine" target/mitsume/mitsume_ggml.dll
+          # 依存の版が、固定したコミットの Cargo.lock のとおりだったか(build_dll.sh を変えると材料が変わったことになり、
+          # 使っている人が全員 MSI を受け取り直すので、ここで確かめる)。
+          git -C "$RUNNER_TEMP/mitsume-engine" diff --exit-code -- Cargo.lock
       - name: WiX を入れる
         if: steps.parts.outputs.rebuild == 'true'
         shell: pwsh
@@ -623,7 +645,7 @@ jobs:
           $zmm = (& $dumpbin.FullName /disasm /nologo (Join-Path $d 'mitsume_ggml.dll') | Select-String -SimpleMatch 'zmm').Count
           Write-Host "mitsume_ggml.dll の AVX-512 の命令: $zmm"
           if ($zmm -ne 0) { throw "mitsume_ggml.dll が AVX-512 を使う($zmm か所)。AVX2 向けに作る(training/mitsume/mitsume-engine-windows.patch)" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AsteriaMitsume64.msi
           path: AsteriaMitsume64.msi
@@ -642,13 +664,16 @@ jobs:
       (needs.build.result == 'success' && needs.cuda-addon.result == 'success' && needs.mitsume-addon.result == 'success')) }}
     runs-on: windows-2025
     timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read  # 前の実行(from_run)の MSI を取る
     env:
       TAG: ${{ needs.tested-build.outputs.tag || needs.build.outputs.tag }}
       MSI_RUN: ${{ inputs.from_run || github.run_id }}
       DOWNLOADS_REPO: aruiki/asteria-downloads
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: 配布用のリポジトリに書けるか確かめる
@@ -659,22 +684,22 @@ jobs:
           if (-not $env:GH_TOKEN) { throw 'secret の ASTERIA_DOWNLOADS_TOKEN がない(aruiki/asteria-downloads の Contents を書ける token)' }
           $push = gh api "repos/$env:DOWNLOADS_REPO" --jq .permissions.push
           if ($push -ne 'true') { throw "ASTERIA_DOWNLOADS_TOKEN で $env:DOWNLOADS_REPO に書けない" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: Asteria64.msi
           run-id: ${{ env.MSI_RUN }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: AsteriaModels64.msi
           run-id: ${{ env.MSI_RUN }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: AsteriaCuda64.msi
           run-id: ${{ env.MSI_RUN }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: AsteriaMitsume64.msi
           run-id: ${{ env.MSI_RUN }}
@@ -690,7 +715,7 @@ jobs:
           $hash = (Get-FileHash Asteria-Setup.exe -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path (Get-Location) 'checksums.txt'), "$hash *Asteria-Setup.exe`n", [Text.Encoding]::ASCII)
           Get-Content checksums.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Asteria-Setup.exe
           path: |
@@ -733,7 +758,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'リリース名を決められない' }
           Write-Host "版 $env:TAG、名前 $releaseName"
           [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_NAME=$releaseName`n", [Text.UTF8Encoding]::new($false))
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
           name: ${{ env.RELEASE_NAME }}

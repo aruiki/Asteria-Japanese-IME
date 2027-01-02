@@ -45,22 +45,16 @@ $names = foreach ($m in $Msi) {
   "C:\msi\$leaf"
 }
 
-$setEngine = ''
+$engineArgs = ''
 if ($Engine) {
   Copy-Item (Resolve-Path $Engine).Path "$work\script\engine.dll"
-  # どのアプリから起動した変換サーバーも、代わりのエンジンを使う。mitsume は、エンジンを使うかどうかの見分けにだけ要る。
-  $setEngine = @'
-foreach ($n in 'ASTERIA_ENGINE_DLL', 'ASTERIA_MITSUME_DLL') {
-  [Environment]::SetEnvironmentVariable($n, 'C:\script\engine.dll', 'Machine'); Set-Item "env:$n" 'C:\script\engine.dll'
-}
-'@
+  $engineArgs = ", '--engine', 'C:\script\engine.dll'"
 }
 $list = ($names | ForEach-Object { "'$_'" }) -join ', '
 $caseArgs = if ($Cases) { ", '--cases', '$Cases'" } else { '' }
 @"
 `$env:PYTHONUTF8 = '1'; `$env:PYTHONDONTWRITEBYTECODE = '1'; `$env:PYTHONPATH = 'C:\packages'
-$setEngine
-`$argv = @('-u', 'C:\repo\mozc\tools\app_matrix.py', '--msi', $list, '--out', 'C:\result', '--apps', '$Apps'$caseArgs)
+`$argv = @('-u', 'C:\repo\mozc\tools\app_matrix.py', '--msi', $list, '--out', 'C:\result', '--apps', '$Apps'$caseArgs$engineArgs)
 & C:\python\python.exe @argv 2>&1 | ForEach-Object { "`$_" } | Out-File C:\out\log.txt -Encoding utf8
 "exit=`$LASTEXITCODE" | Out-File C:\out\log.txt -Append -Encoding utf8
 Copy-Item C:\result\* C:\out -Include *.json, *.md, *.png, *.log -ErrorAction SilentlyContinue
