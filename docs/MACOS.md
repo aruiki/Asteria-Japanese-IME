@@ -36,11 +36,19 @@ swift test
 ## インストール
 
 1. `Asteria.app` を `~/Library/Input Methods/` へコピーする(`.dmg` の `Input Methods` ショートカットへドラッグ、または `frontends/macos/scripts/install.sh` を実行)。
-2. 必要に応じてモデルを次のディレクトリへ配置する:
+2. 辞書 (`system.dict`) と AI モデル (GGUF) を用意して `~/Library/Application Support/Asteria/` に配置する:
+   ```bash
+   # 辞書 + モデルを一括取得・変換して配置
+   ./frontends/macos/scripts/setup_models.sh
+
+   # まず辞書だけで動作確認したい場合
+   ./frontends/macos/scripts/setup_models.sh --dict-only
+
+   # 既に変換済み GGUF を持っている場合 (Windows 版などからコピー)
+   ./frontends/macos/scripts/setup_models.sh --models-dir /path/to/models
    ```
-   ~/Library/Application Support/Asteria/models/
-   ```
-   実行時にネットワークから自動ダウンロードしません。Windows 版と同じ GGUF モデル(genmai / TinySwallow 等)と辞書ファイルを利用できます。
+   実行時にネットワークから自動ダウンロードしません。Windows 版と同じ GGUF モデル(genmai / TinySwallow / zenz)と辞書ファイルを利用できます。
+   `subdiox/genmai-310M` の固定リビジョンが 404 の場合は、公開済みビルドの `genmai-310M-q8_0.gguf` を `--models-dir` で指定してください(`docs/HANDOFF.md`)。
 3. **システム設定** → **キーボード** → **入力ソース** → **編集…** → **+** → **日本語** → **Asteria** を追加する。
 4. 初回反映されない場合は、一度ログアウト・ログインするか、アクティビティモニタから `Asteria` を終了して入力ソースを切り替え直す。
 
