@@ -287,10 +287,10 @@ index 3158901..5625f69 100644
  #
 diff --git a/src/data/asteria_mac/BUILD.bazel b/src/data/asteria_mac/BUILD.bazel
 new file mode 100644
-index 0000000..a71931f
+index 0000000..c761ddb
 --- /dev/null
 +++ b/src/data/asteria_mac/BUILD.bazel
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,48 @@
 +# Asteria: Mac 版の Asteria.app/Contents/Resources に入れるもの(docs/adr/0128)。辞書・モデル・dylib はコミットしない。
 +# ビルドの前にここに置く(mozc/tools/mac/setup_mozc_tree.sh)。
 +filegroup(
@@ -305,6 +305,8 @@ index 0000000..a71931f
 +        "NOTICE-third-party.txt",
 +        "asteria_engine.dylib",
 +        "asteria_system.dict",
++        # 新しい版があるかを確かめて知らせる(docs/adr/0144)。受け取りも導入もしない。
++        "asteria_updater",
 +        "libggml.dylib",
 +        "libggml-base.dylib",
 +        "libggml-cpu.dylib",
@@ -1570,10 +1572,10 @@ index cd24a0f..26d50bf 100644
    const QRect draw_rect(std::max(5, width() - image_rect.width() - 15),
 diff --git a/src/gui/asteria_mac/BUILD.bazel b/src/gui/asteria_mac/BUILD.bazel
 new file mode 100644
-index 0000000..ed6dc7c
+index 0000000..6d6d987
 --- /dev/null
 +++ b/src/gui/asteria_mac/BUILD.bazel
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +# Asteria: 設定画面のうち、Mac だけの処理(docs/adr/0128)。Windows と共通の gui/config_dialog からは、ここを呼ぶだけにする。
 +
 +load("//:build_defs.bzl", "mozc_cc_test", "mozc_objc_library")
@@ -1646,6 +1648,7 @@ index 0000000..ed6dc7c
 +    tags = ["manual"],
 +    target_compatible_with = ["@platforms//os:macos"],
 +    deps = [
++        "//base:system_util",
 +        "//client:client_mock",
 +        "//config:config_handler",
 +        "//gui/asteria_mac/settings_ui",
@@ -2105,15 +2108,16 @@ index 0000000..3aa2c7a
 +#endif  // MOZC_GUI_ASTERIA_MAC_SETTINGS_SERVICE_H_
 diff --git a/src/gui/asteria_mac/settings_service_test.cc b/src/gui/asteria_mac/settings_service_test.cc
 new file mode 100644
-index 0000000..a9eb773
+index 0000000..9a81c1a
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_service_test.cc
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,314 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +#include "gui/asteria_mac/settings_service.h"
 +
 +#include <QByteArray>
 +#include <QCoreApplication>
++#include <QFile>
 +#include <QJsonArray>
 +#include <QJsonDocument>
 +#include <QJsonObject>
@@ -2129,6 +2133,7 @@ index 0000000..a9eb773
 +#include <string>
 +#include <utility>
 +
++#include "base/system_util.h"
 +#include "client/client_mock.h"
 +#include "config/config_handler.h"
 +#include "gui/asteria_mac/settings_ui/settings_ui.h"
@@ -2300,7 +2305,13 @@ index 0000000..a9eb773
 +      for (const QString &key : patch.keys()) {
 +        EXPECT_TRUE(keys.contains(key)) << key.toStdString() << " は、この項目の keys にない";
 +      }
-+      const QJsonObject saved = Save(patch);
++      // 変換の設定ではない値は、env に入れて送る(SettingsModel::changeEnvironment と同じ)。
++      const QString environment = item.value("environment").toString();
++      const QJsonObject saved =
++          environment.isEmpty()
++              ? Save(patch)
++              : Call({{"op", "save"},
++                      {"env", QJsonObject{{environment, choice.toObject().value("value").toInt() != 0}}}});
 +      ASSERT_TRUE(saved.value("ok").toBool()) << saved.value("message").toString().toStdString();
 +
 +      const QJsonObject loaded = Load();
@@ -2339,6 +2350,20 @@ index 0000000..a9eb773
 +  EXPECT_EQ(config.value("character_form_rules").toArray(), rules);
 +  EXPECT_EQ(config.value("asteria_key_bindings").toArray(), bindings);
 +  EXPECT_EQ(stored_.custom_keymap_table(), "keep this keymap");
++}
++
++// 更新役(asteria_updater)が読む update.ini に書く。変換の設定は変えない。
++TEST_F(AsteriaSettingsServiceTest, UpdateNoticesAreTurnedOffForTheUpdater) {
++  const std::string before = stored_.SerializeAsString();
++  const QString file = QString::fromStdString(SystemUtil::GetUserProfileDirectory()) + "/update.ini";
++  for (const bool enabled : {false, true}) {
++    ASSERT_TRUE(Call({{"op", "save"}, {"env", QJsonObject{{"autoUpdate", enabled}}}}).value("ok").toBool());
++    EXPECT_EQ(Load().value("env").toObject().value("autoUpdate").toBool(), enabled);
++    QFile written(file);
++    ASSERT_TRUE(written.open(QIODevice::ReadOnly));
++    EXPECT_EQ(written.readAll(), enabled ? "[General]\nenabled=true\n" : "[General]\nenabled=false\n");
++  }
++  EXPECT_EQ(stored_.SerializeAsString(), before);
 +}
 +
 +// 窓を開いた後に、ほかの所で変わった設定を消さない。
@@ -2648,10 +2673,10 @@ index 0000000..55cf7f7
 +}  // namespace mozc::gui
 diff --git a/src/gui/asteria_mac/settings_ui/BUILD.bazel b/src/gui/asteria_mac/settings_ui/BUILD.bazel
 new file mode 100644
-index 0000000..1b2b1d1
+index 0000000..91bcb7d
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/BUILD.bazel
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,43 @@
 +# Asteria: Mac の設定画面(SwiftUI)。C++ とは settings_ui.h の関数だけでやり取りする(docs/adr/0128)。
 +
 +load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library", "swift_test")
@@ -2671,8 +2696,10 @@ index 0000000..1b2b1d1
 +    "SettingsModel.swift",
 +    "SettingsRows.swift",
 +    "SettingsState.swift",
++    "SettingsUpdater.swift",
 +    "SettingsView.swift",
 +    "SettingsWindow.swift",
++    "UpdateNoticeView.swift",
 +]
 +
 +swift_library(
@@ -2695,10 +2722,10 @@ index 0000000..1b2b1d1
 +)
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsDescription.swift b/src/gui/asteria_mac/settings_ui/SettingsDescription.swift
 new file mode 100644
-index 0000000..8b48e38
+index 0000000..f3a1043
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsDescription.swift
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,47 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 画面の項目の表を、C++ のテスト(settings_service_test)が読める形にする(docs/adr/0128)。
 +// bridge の設定が、画面に出ているか、出さないと決めてあるか。選んだ値が、そのとおりに保存されて読み戻せるか。
@@ -2707,7 +2734,7 @@ index 0000000..8b48e38
 +
 +enum SettingsDescription {
 +  /// state は {"config": …, "env": …}。返すのは次の形:
-+  /// {"items": [{"id", "title", "keys", "shown": 今の値, "choices": [{"value", "patch"}]}], "hidden": {設定: 理由},
++  /// {"items": [{"id", "title", "keys", "environment", "shown": 今の値, "choices": [{"value", "patch"}]}], "hidden": {設定: 理由},
 +  ///  "hiddenEnvironment": {名前: 理由}, "usedEnvironment": [名前]}
 +  static func json(state text: String) -> String {
 +    let given = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? JSONObject ?? [:]
@@ -2728,7 +2755,8 @@ index 0000000..8b48e38
 +
 +  private static func describe(_ item: SettingItem, _ state: SettingsState) -> JSONObject {
 +    [
-+      "id": item.id, "title": item.title, "keys": item.keys, "shown": item.get(state),
++      "id": item.id, "title": item.title, "keys": item.keys, "environment": item.environment ?? "",
++      "shown": item.get(state),
 +      "choices": values(item, state).map { ["value": $0, "patch": item.set($0, state)] as JSONObject },
 +    ]
 +  }
@@ -2747,10 +2775,10 @@ index 0000000..8b48e38
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsItems.swift b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
 new file mode 100644
-index 0000000..16145b1
+index 0000000..cb87be4
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,459 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の設定画面の項目の表(docs/adr/0128)。ページの分け方・文言・効く条件は、Windows の画面
 +// (gui/config_dialog/web/settings.js)に合わせる。Mac で効かない項目は出さず、理由を `hiddenOnMac` に書く。
@@ -2794,6 +2822,8 @@ index 0000000..16145b1
 +  var example = ""
 +  /// この項目が書き換える設定。
 +  let keys: [String]
++  /// 変換の設定ではなく、ほかのファイルに持つ値(bridge の env)の名前。
++  var environment: String?
 +  let control: Control
 +  var get: (SettingsState) -> Int = { _ in 0 }
 +  var set: (Int, SettingsState) -> Patch = { _, _ in [:] }
@@ -2804,7 +2834,7 @@ index 0000000..16145b1
 +}
 +
 +enum SettingsAction {
-+  case dictionary, keymap, romanTable, clearHistory, clearPrediction, diagnostics, reset
++  case dictionary, keymap, romanTable, clearHistory, clearPrediction, diagnostics, reset, checkUpdate
 +}
 +
 +struct SettingsSection: Identifiable {
@@ -3161,7 +3191,15 @@ index 0000000..16145b1
 +      title: "アプリ情報",
 +      items: [
 +        SettingItem(
-+          id: "version", title: "Asteria 日本語入力", keys: [], control: .version, keywords: "版 バージョン ビルド")
++          id: "version", title: "Asteria 日本語入力", keys: [], control: .version, keywords: "版 バージョン ビルド"),
++        SettingItem(
++          id: "autoUpdate", title: "アップデート通知",
++          note: { _ in "1 日 1 回、GitHub で新しいバージョンを確認します。入力した文字は送信しません。" },
++          keys: [], environment: "autoUpdate", control: .toggle,
++          get: { $0.env["autoUpdate"] as? Bool == false ? 0 : 1 }, keywords: "自動更新 新しい版 知らせる"),
++        button(
++          "checkUpdate", "アップデート", "今すぐ確認", .checkUpdate,
++          enabled: { !$0.isCheckingUpdate }, keywords: "更新 新しい版 バージョン ダウンロード"),
 +      ]),
 +  ]
 +
@@ -3189,22 +3227,23 @@ index 0000000..16145b1
 +  static let hiddenEnvironmentOnMac: [String: String] = [
 +    "imeHotKeyDisabled": "Ctrl+Shift でのキーボードの切り替え。Windows の設定",
 +    "supportReminder": "使い方のふりかえり。Windows の変換サーバーだけが出す",
-+    "autoUpdate": "新しい版の確認。Windows の asteria_updater.exe だけが行う",
 +    "accent": "Windows のアクセントカラー。Mac では、システムの色を直接使う",
 +    "highContrast": "Windows のハイコントラスト。Mac では、システムの設定に標準の部品が従う",
 +  ]
 +
 +  /// 画面が見ている env の値。
-+  static let usedEnvironment = ["version", "gpu", "keymapCustomized", "romanTableCustomized", "keymapKeys"]
++  static let usedEnvironment = [
++    "version", "gpu", "keymapCustomized", "romanTableCustomized", "keymapKeys", "autoUpdate",
++  ]
 +
 +  static let all: [SettingItem] = SettingsPage.allCases.flatMap(\.sections).flatMap(\.items)
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsModel.swift b/src/gui/asteria_mac/settings_ui/SettingsModel.swift
 new file mode 100644
-index 0000000..6a2ec96
+index 0000000..897135c
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsModel.swift
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,384 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面の状態と、KotoriSettingsBridge とのやり取り(docs/adr/0128)。
 +// 変えたらすぐ保存する。保存できなかったら、画面を元の値に戻して知らせる。
@@ -3255,6 +3294,7 @@ index 0000000..6a2ec96
 +  @Published var message: Message?
 +  @Published var confirmation: Confirmation?
 +  @Published var diagnostics: Diagnostics?
++  @Published var update: UpdateNotice?
 +  /// 新しいものから 5 件と、残してある件数。まだ読んでいなければ空。
 +  @Published private(set) var recentConversions: [RecentConversion]?
 +  @Published private(set) var recentCount = 0
@@ -3263,6 +3303,7 @@ index 0000000..6a2ec96
 +  typealias Reply = @MainActor (JSONObject) -> Void
 +
 +  private let send: Send
++  private let runUpdater: Updater.Run
 +  private var nextRequest: Int64 = 1
 +  private var waiting: [Int64: Reply] = [:]
 +
@@ -3271,14 +3312,17 @@ index 0000000..6a2ec96
 +  /// まだ送っていない変更と、送って返事を待っている変更。
 +  private var pending: Patch = [:]
 +  private var inFlight: Patch?
++  /// 保存の返事を待っている、変換の設定ではない値。
++  private var environmentInFlight: [String: Bool] = [:]
 +  private var saveTimer: Timer?
 +  private var statusTimer: Timer?
 +  /// 窓が見えている間だけ、AI の状態を聞く。
 +  var isWindowVisible: () -> Bool = { true }
 +  var onPageChange: (SettingsPage) -> Void = { _ in }
 +
-+  init(page: SettingsPage, send: @escaping Send) {
++  init(page: SettingsPage, runUpdater: @escaping Updater.Run, send: @escaping Send) {
 +    self.page = page
++    self.runUpdater = runUpdater
 +    self.send = send
 +  }
 +
@@ -3323,6 +3367,7 @@ index 0000000..6a2ec96
 +        state.gpuMemory = (reply["gpuVramGb"] as? NSNumber)?.doubleValue ?? 0
 +      }
 +      refreshStatus()
++      checkUpdate(byHand: false)
 +    }
 +  }
 +
@@ -3338,7 +3383,9 @@ index 0000000..6a2ec96
 +
 +  private func adopt(_ reply: JSONObject) {
 +    if let config = reply["config"] as? JSONObject { saved = config }
-+    if let env = reply["env"] as? JSONObject { state.env = env }
++    if let env = reply["env"] as? JSONObject {
++      state.env = env.merging(environmentInFlight) { _, new in new }
++    }
 +    state.config = saved.merging(inFlight ?? [:]) { _, new in new }.merging(pending) { _, new in new }
 +  }
 +
@@ -3359,7 +3406,20 @@ index 0000000..6a2ec96
 +
 +  func choose(_ value: Int, for item: SettingItem) {
 +    guard value != item.get(state) else { return }
++    if let name = item.environment { return changeEnvironment(name, value != 0) }
 +    change(item.set(value, state), after: item.settles ? 0.25 : 0)
++  }
++
++  private func changeEnvironment(_ name: String, _ value: Bool) {
++    state.env[name] = value
++    environmentInFlight[name] = value
++    call("save", ["env": [name: value]]) { [self] reply in
++      // 待つ間にもう一度変えていたら、その返事まで画面の値を残す。
++      if environmentInFlight[name] == value { environmentInFlight[name] = nil }
++      if succeeded(reply) { return adopt(reply) }
++      if environmentInFlight[name] == nil { state.env[name] = !value }
++      show("設定を保存できませんでした", reply)
++    }
 +  }
 +
 +  private func save() {
@@ -3433,6 +3493,7 @@ index 0000000..6a2ec96
 +        guard succeeded(reply) else { return show("診断情報を作れませんでした", reply) }
 +        diagnostics = Diagnostics(text: reply["text"] as? String ?? "")
 +      }
++    case .checkUpdate: checkUpdate(byHand: true)
 +    case .reset:
 +      confirmation = Confirmation(
 +        title: "設定をリセットしますか?", text: "学習データ・入力履歴・ユーザー辞書は残ります。", button: "リセット"
@@ -3443,6 +3504,24 @@ index 0000000..6a2ec96
 +          }
 +          change(config)
 +        }
++      }
++    }
++  }
++
++  /// 新しい版があるかを見る。画面を開いたときは、あるときだけ知らせる。
++  private func checkUpdate(byHand: Bool) {
++    guard !state.isCheckingUpdate else { return }
++    state.isCheckingUpdate = true
++    runUpdater(["--check", byHand ? "--now" : "--settings"]) { [self] code, text in
++      state.isCheckingUpdate = false
++      if code == UpdaterExit.found, let notice = UpdateNotice(text) {
++        // 待つ間に開いたほかの画面には重ねない。
++        if byHand || (message == nil && confirmation == nil && diagnostics == nil) { update = notice }
++      } else if byHand {
++        message =
++          code == UpdaterExit.upToDate
++          ? Message(title: "最新バージョンです", text: "Asteria \(state.env["version"] as? String ?? "")")
++          : Message(title: "アップデートを確認できませんでした", text: "インターネット接続を確認して、もう一度お試しください。")
 +      }
 +    }
 +  }
@@ -3551,10 +3630,10 @@ index 0000000..6a2ec96
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
 new file mode 100644
-index 0000000..edcf77d
+index 0000000..83f298b
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,222 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面の状態の動き(保存・失敗したときの戻し・検索・キー)。窓は出さない(docs/adr/0128)。
 +
@@ -3564,10 +3643,15 @@ index 0000000..edcf77d
 +final class SettingsModelTest: XCTestCase {
 +  private var requests: [(id: Int64, body: JSONObject)] = []
 +  private var model: SettingsModel!
++  /// 更新役に頼んだことと、答える所。
++  private var updater: [(arguments: [String], finish: @MainActor (Int32?, String) -> Void)] = []
 +
 +  override func setUp() async throws {
 +    requests = []
-+    model = SettingsModel(page: .convert) { [unowned self] id, json in
++    updater = []
++    model = SettingsModel(
++      page: .convert, runUpdater: { [unowned self] in updater.append(($0, $1)) }
++    ) { [unowned self] id, json in
 +      let body = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? JSONObject ?? [:]
 +      requests.append((id, body))
 +    }
@@ -3596,6 +3680,71 @@ index 0000000..edcf77d
 +  }
 +
 +  private func item(_ id: String) -> SettingItem { SettingsItems.all.first { $0.id == id }! }
++
++  private static let notice = """
++    version 5.23.0
++    build 5.23.1.101
++    url https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.23.0/Asteria.pkg
++    notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.23.0
++    change 速くなりました
++    change 直しました
++
++    """
++
++  func testUpdateNoticesAreTurnedOffOutsideTheConfig() {
++    XCTAssertEqual(item("autoUpdate").get(model.state), 1, "はじめはオン")
++    model.choose(0, for: item("autoUpdate"))
++    XCTAssertEqual(requests.last?.body["env"] as? NSDictionary, ["autoUpdate": false])
++    XCTAssertNil(requests.last?.body["config"], "変換の設定は書き換えない")
++    // 返事を待つ間に読み直しても、選んだ値のまま。
++    model.reloadIfIdle()
++    reply("load", ["ok": true, "config": Self.config, "env": ["autoUpdate": true]])
++    XCTAssertEqual(item("autoUpdate").get(model.state), 0)
++    reply("save", ["ok": false, "message": "つながりませんでした。"])
++    XCTAssertEqual(item("autoUpdate").get(model.state), 1)
++    XCTAssertEqual(model.message?.text, "つながりませんでした。")
++    model.choose(0, for: item("autoUpdate"))
++    reply("save", ["ok": true, "config": Self.config, "env": ["autoUpdate": false]])
++    XCTAssertEqual(item("autoUpdate").get(model.state), 0)
++  }
++
++  func testOpeningTheWindowOnlyTellsAboutANewVersion() {
++    XCTAssertEqual(updater.map(\.arguments), [["--check", "--settings"]])
++    for code in [0, 1, 12, nil] as [Int32?] {
++      updater[0].finish(code, "")
++      XCTAssertNil(model.update)
++      XCTAssertNil(model.message)
++    }
++    updater[0].finish(10, Self.notice)
++    XCTAssertEqual(model.update?.version, "5.23.0")
++    XCTAssertEqual(model.update?.changes, ["速くなりました", "直しました"])
++  }
++
++  func testCheckingByHandAlwaysAnswers() {
++    updater.removeFirst().finish(0, "")
++    for (code, title) in [
++      (0, "最新バージョンです"), (1, "アップデートを確認できませんでした"), (nil, "アップデートを確認できませんでした"),
++    ] as [(Int32?, String)] {
++      model.perform(.checkUpdate)
++      model.perform(.checkUpdate)
++      XCTAssertEqual(updater.map(\.arguments), [["--check", "--now"]], "答えを待つ間は、もう一度頼まない")
++      XCTAssertFalse(item("checkUpdate").enabled(model.state))
++      updater.removeFirst().finish(code, "")
++      XCTAssertEqual(model.message?.title, title)
++      XCTAssertTrue(item("checkUpdate").enabled(model.state))
++    }
++    model.perform(.checkUpdate)
++    updater[0].finish(10, Self.notice)
++    XCTAssertEqual(model.update?.url.lastPathComponent, "Asteria.pkg")
++  }
++
++  func testOnlyTheDownloadPageIsOpened() {
++    XCTAssertNotNil(UpdateNotice(Self.notice))
++    XCTAssertNil(UpdateNotice(""))
++    for place in ["https://example.com/", "http://github.com/aruiki/", "https://github.com/someone/"] {
++      XCTAssertNil(UpdateNotice(Self.notice.replacingOccurrences(of: "https://github.com/aruiki/", with: place)))
++    }
++  }
 +
 +  func testSavesOnlyWhatChanged() {
 +    model.choose(1, for: item("incognito_mode"))
@@ -3666,6 +3815,7 @@ index 0000000..edcf77d
 +    for (word, id) in [
 +      ("ショートカット", "keymap"), ("プライバシー", "incognito_mode"), ("ＡＩ 変換", "kotori_lm_enabled"),
 +      ("顔文字", "candidate_kinds"), ("初期化", "reset"), ("マルチタイプ", "asteria_switchless"),
++      ("自動更新", "autoUpdate"), ("アップデート", "checkUpdate"),
 +    ] {
 +      model.query = word
 +      XCTAssertTrue(model.found.flatMap(\.items).contains { $0.id == id }, word)
@@ -4027,10 +4177,10 @@ index 0000000..cd23b97
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsState.swift b/src/gui/asteria_mac/settings_ui/SettingsState.swift
 new file mode 100644
-index 0000000..64b4a56
+index 0000000..3fc7453
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsState.swift
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,120 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面が持つ値。中身は KotoriSettingsBridge が返す JSON のまま(docs/adr/0128)。
 +
@@ -4048,6 +4198,8 @@ index 0000000..64b4a56
 +  var status: JSONObject?
 +  /// AI に使えるメモリ(GiB)。
 +  var gpuMemory: Double = 0
++  /// 新しい版があるかの答えを待っている。
++  var isCheckingUpdate = false
 +
 +  func bool(_ key: String) -> Bool { config[key] as? Bool ?? false }
 +  func int(_ key: String) -> Int { (config[key] as? NSNumber)?.intValue ?? 0 }
@@ -4149,12 +4301,80 @@ index 0000000..64b4a56
 +    }.joined()
 +  }
 +}
+diff --git a/src/gui/asteria_mac/settings_ui/SettingsUpdater.swift b/src/gui/asteria_mac/settings_ui/SettingsUpdater.swift
+new file mode 100644
+index 0000000..137ad67
+--- /dev/null
++++ b/src/gui/asteria_mac/settings_ui/SettingsUpdater.swift
+@@ -0,0 +1,62 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 同梱の更新役(asteria_updater、docs/adr/0145)に、新しい版があるかを尋ねる。画面は通信しない。
++
++import Foundation
++
++/// 更新役が、署名を確かめてから渡す情報。
++struct UpdateNotice: Identifiable, Equatable {
++  let version: String
++  let url: URL
++  let notes: URL
++  let changes: [String]
++  var id: String { version }
++
++  init?(_ text: String) {
++    var values: [String: String] = [:]
++    var changes: [String] = []
++    for line in text.split(separator: "\n") {
++      let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
++      guard parts.count == 2 else { continue }
++      if parts[0] == "change" { changes.append(parts[1]) } else { values[parts[0]] = parts[1] }
++    }
++    // 開くのは、配る場所だけ(Windows の ParseKotoriUpdateNotice と同じ)。
++    func page(_ key: String) -> URL? {
++      values[key].flatMap { $0.hasPrefix("https://github.com/aruiki/") ? URL(string: $0) : nil }
++    }
++    guard let version = values["version"], let url = page("url"), let notes = page("notes") else { return nil }
++    (self.version, self.url, self.notes, self.changes) = (version, url, notes, changes)
++  }
++}
++
++/// 更新役の終了コード(crates/asteria-updater/src/main.rs)のうち、画面が見分けるもの。
++enum UpdaterExit {
++  static let upToDate: Int32 = 0
++  static let found: Int32 = 10
++}
++
++enum Updater {
++  /// 引数と、終わったときに終了コードと出力を受け取る所。動かせなければ nil が届く。
++  typealias Run = ([String], @escaping @MainActor (Int32?, String) -> Void) -> Void
++
++  /// この画面(ConfigDialog.app)と同じ Resources にある。
++  static func run(_ arguments: [String], finished: @escaping @MainActor (Int32?, String) -> Void) {
++    let process = Process()
++    let output = Pipe()
++    process.executableURL = Bundle.main.bundleURL.deletingLastPathComponent()
++      .appendingPathComponent("asteria_updater")
++    process.arguments = arguments
++    process.standardOutput = output
++    process.standardError = FileHandle.nullDevice
++    // 出力は数百バイトなので、終わってから読んでも詰まらない。
++    process.terminationHandler = { process in
++      let code = process.terminationReason == .exit ? process.terminationStatus : 1
++      let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
++      Task { @MainActor in finished(code, text) }
++    }
++    do {
++      try process.run()
++    } catch {
++      Task { @MainActor in finished(nil, "") }
++    }
++  }
++}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsView.swift b/src/gui/asteria_mac/settings_ui/SettingsView.swift
 new file mode 100644
-index 0000000..3e97232
+index 0000000..5a0869e
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsView.swift
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,350 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面。左にページの一覧、右にそのページの項目(docs/adr/0128)。
 +
@@ -4180,6 +4400,9 @@ index 0000000..3e97232
 +      Text($0.text)
 +    }
 +    .sheet(item: $model.diagnostics) { DiagnosticsSheet(diagnostics: $0).environmentObject(model) }
++    .sheet(item: $model.update) { notice in
++      UpdateNoticeView(notice: notice) { model.update = nil }
++    }
 +  }
 +
 +  private func isPresented<Value>(_ value: ReferenceWritableKeyPath<SettingsModel, Value?>) -> Binding<Bool> {
@@ -4504,10 +4727,10 @@ index 0000000..3e97232
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsWindow.swift b/src/gui/asteria_mac/settings_ui/SettingsWindow.swift
 new file mode 100644
-index 0000000..6d29661
+index 0000000..5c3292c
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsWindow.swift
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,257 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: 設定画面の窓とメニュー。Qt のアプリ(ConfigDialog.app)の中で開く。C++ とは、settings_ui.h の
 +// C の関数だけでやり取りする(docs/adr/0128)。
@@ -4696,7 +4919,9 @@ index 0000000..6d29661
 +  nonisolated(unsafe) let context = context
 +  return MainActor.assumeIsolated {
 +    guard controller == nil else { return false }
-+    let model = SettingsModel(page: SettingsWindowController.rememberedPage) { id, json in
++    let model = SettingsModel(
++      page: SettingsWindowController.rememberedPage, runUpdater: Updater.run
++    ) { id, json in
 +      json.withCString { send(context, id, $0) }
 +    }
 +    let opened = SettingsWindowController(model: model) { closed(context) }
@@ -4763,12 +4988,167 @@ index 0000000..6d29661
 +func asteriaSettingsUiDescribe(_ state: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
 +  strdup(SettingsDescription.json(state: String(cString: state)))
 +}
+diff --git a/src/gui/asteria_mac/settings_ui/UpdateNoticeView.swift b/src/gui/asteria_mac/settings_ui/UpdateNoticeView.swift
+new file mode 100644
+index 0000000..7c05916
+--- /dev/null
++++ b/src/gui/asteria_mac/settings_ui/UpdateNoticeView.swift
+@@ -0,0 +1,149 @@
++// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
++// Asteria: 新しい版の知らせ(docs/adr/0145)。設定画面ではシートに、ふだんは画面の右上の小さなパネルに出す。
++// パネルは、打っているアプリから入力を奪わない。全画面のアプリの上には出ない。
++
++import AppKit
++import SwiftUI
++
++struct UpdateNoticeView: View {
++  let notice: UpdateNotice
++  /// 「今後は知らせない」。設定画面のシートでは、すぐ下にスイッチがあるので出さない。
++  var stop: (() -> Void)?
++  let close: () -> Void
++  @Environment(\.openURL) private var openURL
++
++  var body: some View {
++    VStack(alignment: .leading, spacing: 14) {
++      HStack(spacing: 12) {
++        Image(nsImage: NSApplication.shared.applicationIconImage)
++          .resizable()
++          .frame(width: 44, height: 44)
++          .accessibilityHidden(true)
++        VStack(alignment: .leading, spacing: 2) {
++          Text("Asteria \(notice.version)").font(.headline)
++          Text("新しいバージョンがあります").font(.callout).foregroundStyle(.secondary)
++        }
++      }
++      if !notice.changes.isEmpty {
++        VStack(alignment: .leading, spacing: 5) {
++          ForEach(Array(notice.changes.enumerated()), id: \.offset) { _, change in
++            HStack(alignment: .firstTextBaseline, spacing: 7) {
++              Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
++              Text(change).fixedSize(horizontal: false, vertical: true)
++            }
++          }
++        }
++        .font(.callout)
++      }
++      HStack {
++        if let stop {
++          Button("今後は知らせない", action: stop).buttonStyle(.link).font(.callout)
++        } else {
++          Button("閉じる", role: .cancel, action: close).keyboardShortcut(.cancelAction)
++        }
++        Spacer()
++        Button("変更点") { openURL(notice.notes) }
++        Button("ダウンロード") {
++          openURL(notice.url)
++          close()
++        }
++        .keyboardShortcut(.defaultAction)
++      }
++    }
++    .padding(18)
++    .frame(width: 380, alignment: .leading)
++  }
++}
++
++/// 打っているアプリが前のままでも、1 回目のクリックでボタンを押せるようにする。
++private final class NoticeHostingView: NSHostingView<UpdateNoticeView> {
++  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
++}
++
++@MainActor
++private final class UpdateNoticePanel: NSObject, NSWindowDelegate {
++  private static let margin: CGFloat = 14
++  private let panel: NSPanel
++
++  init(notice: UpdateNotice, stop: @escaping () -> Void) {
++    panel = NSPanel(
++      contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
++      backing: .buffered, defer: true)
++    super.init()
++    let panel = panel
++    let view = NoticeHostingView(
++      rootView: UpdateNoticeView(
++        notice: notice,
++        stop: {
++          stop()
++          panel.close()
++        }, close: { panel.close() }))
++    // 閉じるボタンの帯の分も中身に使う(macOS 13.0〜13.2 では、上に余白が残るだけ)。
++    if #available(macOS 13.3, *) { view.safeAreaRegions = [] }
++    panel.title = "Asteria の新しいバージョン"
++    panel.titleVisibility = .hidden
++    panel.titlebarAppearsTransparent = true
++    panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
++    panel.standardWindowButton(.zoomButton)?.isHidden = true
++    panel.contentView = view
++    panel.setContentSize(view.fittingSize)
++    panel.isMovableByWindowBackground = true
++    panel.isReleasedWhenClosed = false
++    panel.hidesOnDeactivate = false
++    panel.becomesKeyOnlyIfNeeded = true
++    panel.level = .floating
++    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenNone]
++    panel.delegate = self
++  }
++
++  func show() {
++    // 知らせは、macOS の通知と同じ右上に出す。
++    let pointer = NSEvent.mouseLocation
++    let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
++    if let area = screen?.visibleFrame {
++      let size = panel.frame.size
++      panel.setFrameOrigin(
++        NSPoint(x: area.maxX - size.width - Self.margin, y: area.maxY - size.height - Self.margin))
++    }
++    panel.orderFrontRegardless()
++    hide(after: 60)
++  }
++
++  /// 何もしなければ消す。見逃しても、設定画面を開いたときに出る。
++  private func hide(after seconds: TimeInterval) {
++    Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
++      MainActor.assumeIsolated {
++        guard let self, self.panel.isVisible else { return }
++        if self.panel.frame.contains(NSEvent.mouseLocation) { self.hide(after: 5) } else { self.panel.close() }
++      }
++    }
++  }
++
++  func windowWillClose(_ notification: Notification) { NSApp.stop(nil); wake() }
++
++  /// stop は、次の出来事を受け取ってから効く。
++  private func wake() {
++    guard
++      let event = NSEvent.otherEvent(
++        with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
++        context: nil, subtype: 0, data1: 0, data2: 0)
++    else { return }
++    NSApp.postEvent(event, atStart: false)
++  }
++}
++
++// MARK: - C++ から呼ぶ関数(宣言は settings_ui.h)
++
++@_cdecl("AsteriaUpdateNoticeRun")
++func asteriaUpdateNoticeRun(_ stop: @escaping @convention(c) () -> Void) -> Bool {
++  let input = (try? FileHandle.standardInput.read(upToCount: 16 * 1024)) ?? nil
++  guard let notice = UpdateNotice(String(decoding: input ?? Data(), as: UTF8.self)) else { return false }
++  return MainActor.assumeIsolated {
++    let app = NSApplication.shared
++    app.setActivationPolicy(.accessory)
++    let panel = UpdateNoticePanel(notice: notice) { stop() }
++    panel.show()
++    app.run()
++    return true
++  }
++}
 diff --git a/src/gui/asteria_mac/settings_ui/settings_ui.h b/src/gui/asteria_mac/settings_ui/settings_ui.h
 new file mode 100644
-index 0000000..116b6a6
+index 0000000..bb2fa71
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/settings_ui.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,45 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の設定画面(SwiftUI)を C++ から使うための関数。中身は SettingsWindow.swift(docs/adr/0128)。
 +// どれもメインスレッドから呼ぶ。文字列は UTF-8 で、呼んでいる間だけ有効であればよい。
@@ -4804,6 +5184,10 @@ index 0000000..116b6a6
 +
 +// 画面の項目の表(テスト用。SettingsDescription.swift)。返した文字列は free で返す。
 +char *AsteriaSettingsUiDescribe(const char *state);
++
++// 標準入力で受け取った新しい版の情報を、画面の右上のパネルに出し、閉じるまで待つ(docs/adr/0145)。「今後は知らせない」を
++// 押されたら stop を呼ぶ。情報が読めなければ、何も出さずに false。
++bool AsteriaUpdateNoticeRun(void (*stop)(void));
 +
 +#ifdef __cplusplus
 +}
@@ -5444,6 +5828,64 @@ index 69aa38b..127bff5 100644
    painter.setPen(topColor);
    painter.drawLine(0, 0, 0, height());
  #endif  // __APPLE__
+diff --git a/src/gui/tool/BUILD.bazel b/src/gui/tool/BUILD.bazel
+index 62d2a3d..66ff50a 100644
+--- a/src/gui/tool/BUILD.bazel
++++ b/src/gui/tool/BUILD.bazel
+@@ -98,6 +98,7 @@ mozc_cc_qt_library(
+             ":prelauncher_lib",
+             "//base:environ",
+             "//base:file_util",
++            "//gui/asteria_mac/settings_ui:settings_ui_header",
+         ],
+         windows = [
+             "//gui/base:win_util",
+diff --git a/src/gui/tool/kotori_update_notice.cc b/src/gui/tool/kotori_update_notice.cc
+index 5b62e70..0470c74 100644
+--- a/src/gui/tool/kotori_update_notice.cc
++++ b/src/gui/tool/kotori_update_notice.cc
+@@ -16,6 +16,9 @@
+ #ifdef _WIN32
+ #include <windows.h>
+ #endif  // _WIN32
++#ifdef __APPLE__
++#include "gui/asteria_mac/settings_ui/settings_ui.h"
++#endif  // __APPLE__
+ 
+ namespace {
+ 
+@@ -35,6 +38,15 @@ QByteArray ReadStandardInput() {
+ }  // namespace
+ 
+ int RunKotoriUpdateNotice(int argc, char *argv[]) {
++#ifdef __APPLE__
++  // Asteria: Mac では、macOS の部品で作ったパネルを出す(docs/adr/0145)。
++  const bool shown = AsteriaUpdateNoticeRun([] {
++    QSettings(QString::fromStdString(mozc::SystemUtil::GetUserProfileDirectory()) + "/update.ini",
++              QSettings::IniFormat)
++        .setValue("enabled", false);
++  });
++  return shown ? 0 : 1;
++#endif  // __APPLE__
+   using mozc::gui::UpdateAction;
+   const mozc::gui::KotoriUpdateNotice notice = mozc::gui::ParseKotoriUpdateNotice(ReadStandardInput());
+   if (!notice.valid()) return 1;
+diff --git a/src/gui/tool/mozc_tool_libmain.cc b/src/gui/tool/mozc_tool_libmain.cc
+index f194ff2..459361f 100644
+--- a/src/gui/tool/mozc_tool_libmain.cc
++++ b/src/gui/tool/mozc_tool_libmain.cc
+@@ -112,7 +112,10 @@ int RunMozcTool(int argc, char *argv[]) {
+   if (binary_name == "AboutDialog") {
+     absl::SetFlag(&FLAGS_mode, "about_dialog");
+   } else if (binary_name == "ConfigDialog") {
+-    absl::SetFlag(&FLAGS_mode, "config_dialog");
++    // Asteria: 更新役(asteria_updater)は、同じアプリに新しい版の知らせを頼む(docs/adr/0145)。
++    if (absl::GetFlag(FLAGS_mode) != "update_notice") {
++      absl::SetFlag(&FLAGS_mode, "config_dialog");
++    }
+   } else if (binary_name == "DictionaryTool") {
+     absl::SetFlag(&FLAGS_mode, "dictionary_tool");
+   } else if (binary_name == "ErrorMessageDialog") {
 diff --git a/src/mac/ActivatePane/ActivatePane.h b/src/mac/ActivatePane/ActivatePane.h
 index a5fef20..1176dce 100644
 --- a/src/mac/ActivatePane/ActivatePane.h
@@ -6299,7 +6741,7 @@ index 3ff05df..bd69dbb 100644
 -CFBundleName = "Mozc の削除";
 +CFBundleName = "Asteria の削除";
 diff --git a/src/mac/Uninstaller/Uninstaller.mm b/src/mac/Uninstaller/Uninstaller.mm
-index 18ca3e8..0fc30ba 100644
+index 18ca3e8..c5f75f9 100644
 --- a/src/mac/Uninstaller/Uninstaller.mm
 +++ b/src/mac/Uninstaller/Uninstaller.mm
 @@ -30,6 +30,8 @@
@@ -6322,7 +6764,7 @@ index 18ca3e8..0fc30ba 100644
    AuthorizationFlags authFlags = kAuthorizationFlagDefaults;
  
    status = AuthorizationCreate(nullptr, kAuthorizationEmptyEnvironment, authFlags, auth);
-@@ -81,10 +83,11 @@ bool DeleteFiles(const AuthorizationRef &auth) {
+@@ -81,10 +83,12 @@ bool DeleteFiles(const AuthorizationRef &auth) {
        "/Applications/GoogleJapaneseInput.localized", nullptr};
  #else   // GOOGLE_JAPANESE_INPUT_BUILD
    const char *kRemovePaths[] = {
@@ -6332,13 +6774,14 @@ index 18ca3e8..0fc30ba 100644
 -      nullptr};
 +      "/Library/Input Methods/Asteria.app",
 +      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.Converter.plist",
-+      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.Renderer.plist", "/Applications/Asteria",
++      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.Renderer.plist",
++      "/Library/LaunchAgents/dev.stemstudio.inputmethod.Asteria.UpdateCheck.plist", "/Applications/Asteria",
 +      // AI のモデル。利用者の設定と学習(~/Library の下)は、ここでは消さない。
 +      "/Library/Application Support/Asteria", nullptr};
  #endif  // GOOGLE_JAPANESE_INPUT_BUILD
    for (int i = 0; kRemovePaths[i] != nullptr; ++i) {
      rmArgs[1] = kRemovePaths[i];
-@@ -98,6 +101,43 @@ bool DeleteFiles(const AuthorizationRef &auth) {
+@@ -98,6 +102,43 @@ bool DeleteFiles(const AuthorizationRef &auth) {
    return true;
  }
  
@@ -6346,7 +6789,7 @@ index 18ca3e8..0fc30ba 100644
 +// Asteria: 動いている変換サーバーと候補の窓を止め、launchd の登録を外す(docs/adr/0128)。登録がなければ失敗するが、
 +// 再起動すれば消えるので、削除は続ける。
 +void UnregisterLaunchAgents() {
-+  for (NSString *name in @[ @"Converter", @"Renderer" ]) {
++  for (NSString *name in @[ @"Converter", @"Renderer", @"UpdateCheck" ]) {
 +    NSTask *task = [[NSTask alloc] init];
 +    task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
 +    task.arguments = @[
@@ -6382,7 +6825,7 @@ index 18ca3e8..0fc30ba 100644
  bool UnregisterKeystoneTicket(const AuthorizationRef &auth) {
    const char *kKsadminPath = "/Library/Google/GoogleSoftwareUpdate/"
                               "GoogleSoftwareUpdate.bundle/Contents/MacOS/ksadmin";
-@@ -125,15 +165,23 @@ bool RunReboot(const AuthorizationRef &auth) {
+@@ -125,15 +166,23 @@ bool RunReboot(const AuthorizationRef &auth) {
  
    AuthorizationRef auth;
  
@@ -10116,10 +10559,10 @@ index a5785ea..d9c80ec 100644
          'scripts/',
          pkg_name,  # pkg_name is configured in distribution.xml.
 diff --git a/src/mac/installer/BUILD.bazel b/src/mac/installer/BUILD.bazel
-index 338b0e5..5089c0a 100644
+index 338b0e5..590646d 100644
 --- a/src/mac/installer/BUILD.bazel
 +++ b/src/mac/installer/BUILD.bazel
-@@ -44,8 +44,8 @@ exports_files(
+@@ -44,8 +44,9 @@ exports_files(
  pkg_zip(
      name = "launch_agents",
      srcs = [
@@ -10127,10 +10570,11 @@ index 338b0e5..5089c0a 100644
 -        "LaunchAgents/org.mozc.inputmethod.Japanese.Renderer.plist",
 +        "LaunchAgents/dev.stemstudio.inputmethod.Asteria.Converter.plist",
 +        "LaunchAgents/dev.stemstudio.inputmethod.Asteria.Renderer.plist",
++        "LaunchAgents/dev.stemstudio.inputmethod.Asteria.UpdateCheck.plist",
      ],
      out = "launch_agents.zip",
      strip_prefix = ".",
-@@ -55,7 +55,17 @@ pkg_zip(
+@@ -55,7 +56,17 @@ pkg_zip(
      name = "resources",
      srcs = [
          "Resources/en.lproj/Localizable.strings",
@@ -10198,6 +10642,33 @@ index 0000000..3eb79dc
 +	<!-- Asteria: 打つ人が待っている処理なので、アプリと同じ優先度にする。書かないと launchd が CPU を絞り、Mac が忙しいときに候補の窓が遅れる。 -->
 +	<key>ProcessType</key>
 +	<string>Interactive</string>
++</dict>
++</plist>
+diff --git a/src/mac/installer/LaunchAgents/dev.stemstudio.inputmethod.Asteria.UpdateCheck.plist b/src/mac/installer/LaunchAgents/dev.stemstudio.inputmethod.Asteria.UpdateCheck.plist
+new file mode 100644
+index 0000000..60b67a2
+--- /dev/null
++++ b/src/mac/installer/LaunchAgents/dev.stemstudio.inputmethod.Asteria.UpdateCheck.plist
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++	<key>Label</key>
++	<string>dev.stemstudio.inputmethod.Asteria.UpdateCheck</string>
++	<key>ProgramArguments</key>
++	<array>
++		<string>/Library/Input Methods/Asteria.app/Contents/Resources/asteria_updater</string>
++		<string>--check</string>
++	</array>
++	<!-- Asteria: 1 時間ごとに起こすが、通信するのは前に確かめてから 20 時間たったときだけ(docs/adr/0145)。ログインの直後は動かさない。 -->
++	<key>StartInterval</key>
++	<integer>3600</integer>
++	<key>ProcessType</key>
++	<string>Background</string>
++	<!-- 知らせるパネルは別のプログラムで、更新役が終わった後も残る。書かないと launchd が一緒に終わらせる。 -->
++	<key>AbandonProcessGroup</key>
++	<true/>
 +</dict>
 +</plist>
 diff --git a/src/mac/installer/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist b/src/mac/installer/LaunchAgents/org.mozc.inputmethod.Japanese.Converter.plist
@@ -10537,10 +11008,10 @@ index 0fa185a..aec2759 100644
 +    <pkg-ref id="dev.stemstudio.pkg.Asteria" version="0" onConclusion="RequireLogout">Asteria.pkg</pkg-ref>
  </installer-gui-script>
 diff --git a/src/mac/installer/postflight_template.sh b/src/mac/installer/postflight_template.sh
-index a85a471..4bbf555 100755
+index a85a471..2e29881 100755
 --- a/src/mac/installer/postflight_template.sh
 +++ b/src/mac/installer/postflight_template.sh
-@@ -1,6 +1,27 @@
+@@ -1,6 +1,28 @@
  #!/bin/sh
 -CONSOLE_USER=`/usr/bin/stat -f%Su /dev/console`
 -/usr/bin/sudo -u $CONSOLE_USER /usr/bin/killall MozcConverter > /dev/null
@@ -10567,6 +11038,7 @@ index a85a471..4bbf555 100755
 +for uid in $(/bin/ps -axo uid=,comm= | /usr/bin/awk '$1 >= 500 && /\/loginwindow$/ { print $1 }' | /usr/bin/sort -u); do
 +  reload_agent "$uid" dev.stemstudio.inputmethod.Asteria.Converter
 +  reload_agent "$uid" dev.stemstudio.inputmethod.Asteria.Renderer
++  reload_agent "$uid" dev.stemstudio.inputmethod.Asteria.UpdateCheck
 +  # 入力部は macOS が起動し直す。
 +  /usr/bin/pkill -x -U "$uid" Asteria
 +  # 入力メニューは、前の版のアイコンを覚えたまま使い続ける。終わらせると、macOS がすぐ起動し直して読み直す。
@@ -13119,7 +13591,7 @@ index d4f4780..809071f 100644
  }  // namespace
  }  // namespace mozc
 diff --git a/src/mac/tweak_installer_files.py b/src/mac/tweak_installer_files.py
-index 02c9775..619a282 100644
+index 02c9775..b1b6ac8 100644
 --- a/src/mac/tweak_installer_files.py
 +++ b/src/mac/tweak_installer_files.py
 @@ -51,6 +51,8 @@ def ParseArguments() -> argparse.Namespace:
@@ -13167,19 +13639,24 @@ index 02c9775..619a282 100644
  
    # codesign libqcocoa.dylib
 -  file_name = 'libqcocoa.dylib'
-+  # Asteria: 同梱の dylib(エンジンと llama.cpp)も、アプリより先に署名する。
++  # Asteria: 同梱の dylib(エンジンと llama.cpp)と更新役も、アプリより先に署名する。
    for cur_dir, _, files in os.walk(top_dir):  # symbolic links are not followed.
 -    if file_name in files:
 +    for file_name in files:
-+      if not file_name.endswith('.dylib'):
++      if not IsProgram(file_name):
 +        continue
        path = os.path.join(cur_dir, file_name)
        codesign = ['/usr/bin/codesign', *args, path]
        util.RunOrDie(codesign)
-@@ -244,6 +248,21 @@ def Codesign(top_dir: str, identity: str) -> None:
+@@ -244,6 +248,26 @@ def Codesign(top_dir: str, identity: str) -> None:
          util.RunOrDie(codesign)
  
  
++def IsProgram(path: str) -> bool:
++  """Asteria: 署名と実行の許可が要る、同梱のファイルか。"""
++  return path.endswith('.dylib') or os.path.basename(path) == 'asteria_updater'
++
++
 +def CopyRuntimeFiles(top_dir: str, files: list[str]) -> None:
 +  """Asteria: 変換サーバーが読むファイルを、アプリの Contents/Resources に入れる。"""
 +  resources = os.path.join(
@@ -13192,13 +13669,13 @@ index 02c9775..619a282 100644
 +    os.makedirs(dst_dir, exist_ok=True)
 +    dst = os.path.join(dst_dir, os.path.basename(src))
 +    shutil.copyfile(src, dst)
-+    os.chmod(dst, 0o755 if src.endswith('.dylib') else 0o644)
++    os.chmod(dst, 0o755 if IsProgram(src) else 0o644)
 +
 +
  def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
    """Tweak the zip file of installer files to optimize the structure."""
    # Remove top_dir if it already exists.
-@@ -261,6 +280,7 @@ def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
+@@ -261,6 +285,7 @@ def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
  
    if args.productbuild:
      TweakForProductbuild(top_dir, tweak_qt, args.oss, args.channel)
@@ -13206,7 +13683,7 @@ index 02c9775..619a282 100644
      Codesign(top_dir, args.codesign_identity)
  
    # Create a zip file with the zip command.
-@@ -269,7 +289,9 @@ def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
+@@ -269,7 +294,9 @@ def TweakInstallerFiles(args: argparse.Namespace, work_dir: str) -> None:
      os.remove(args.output)
    orig_dir = os.getcwd()
    os.chdir(work_dir)
