@@ -12,11 +12,17 @@ Edge の更新や設定の確認で、入力した文字を送るものではな
 
 ## 決めたこと
 
-1. 部品を始めるときに、名前を 1 つも引けないようにし(`--host-resolver-rules="MAP * ~NOTFOUND"`)、代わりの経路(プロキシ)も使わせない。
-   画面は部品の中で渡すので、名前を引けなくても出る。
-2. 裏でする通信(部品の更新、実験の設定、同期、診断)も、それぞれ止める。
-3. 落ちたときの記録を Microsoft へ送らない(`IsCustomCrashReportingEnabled`)。開いた所を SmartScreen に問い合わせない
+1. 部品を始めるときに、裏の通信(実験の設定など)、部品の更新、代わりの経路(プロキシ)を探すことを止める
+   (`--disable-background-networking --disable-component-update --no-proxy-server`)。
+2. 落ちたときの記録を Microsoft へ送らない(`IsCustomCrashReportingEnabled`)。開いた所を SmartScreen に問い合わせない
    (`IsReputationCheckingRequired`)。
+3. 画面の名前を `settings.asteria.localhost` にする。`.localhost` は、いつもその PC を指すと決まっている(RFC 6761)。前の `.invalid` は、
+   部品が DNS サーバーに問い合わせることがあった。画面の中身は部品の中で渡すので、今までどおりサーバーは動かさない。
+4. 部品が自分の状態を覚えるファイル(`webview2\EBWebView\Local State`)を、開く前に消す。残っていると、2 回目から Microsoft の
+   サーバーへ 1 つつなぐ。画面が覚えること(前に見ていたページ)は別のファイルにあるので、そのまま残る。
+
+データを全部消しても通信はなくなるが、遅い PC では開くのに数秒よけいにかかる。
+名前を 1 つも引けなくする指定(`--host-resolver-rules`)も試した。1〜4 で通信がなくなり、ふつうのアプリが使わない指定なので、使わない。
 
 ## 影響
 
