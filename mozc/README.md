@@ -119,7 +119,7 @@ Windows で手元でビルドする: 作業ツリーの `src` で
 | `KOTORI_LM_BATCH_THREADS` | まとめて計算するときのスレッド数(既定は物理コアの数、2〜16。docs/adr/0090) |
 | `KOTORI_LM_DRAFT` | 生成で先に確かめる下書きのトークン数(既定 10、0 で使わない。docs/adr/0090) |
 | `KOTORI_LM_PRESCORE=0` | 生成の間にラティスの文を LLM で先に採点しない(docs/adr/0090) |
-| `KOTORI_LM_FLASH=0`、`KOTORI_LM_KV=q8_0` | Flash Attention を使わない(既定は使う)、KV を q8_0 にする(比べるため) |
+| `KOTORI_LM_FLASH=0`、`KOTORI_LM_KV=q8_0` | Flash Attention を使わない(既定は使う)、KV を q8_0 にする(比べるため。Mac の部品には q8_0 の分が入っていないので、Mac では使えない) |
 | `KOTORI_LM_SKIP_LLM_MARGIN` | zenz の 1 位とラティスの 1 位が同じで、2 位との差がこれ以上なら LLM の採点を省く(既定 0 = 省かない) |
 | `KOTORI_LM_PRECEDING`、`KOTORI_LM_CONTEXT_MAP` | 前の文を差し替える(評価) |
 | `KOTORI_LM_TIME`、`KOTORI_LM_STATS`、`KOTORI_LM_TRACE`、`KOTORI_LM_DEBUG` | 時間の内訳、計算量の累計、1 回ごとの計算、候補と点数を stderr に出す |
