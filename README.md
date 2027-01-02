@@ -27,6 +27,8 @@
   <a href="https://github.com/aruiki/Asteria-Japanese-IME/issues/new/choose">不具合・誤変換の報告</a>
   &nbsp;·&nbsp;
   <a href="https://asteria.stemstudio.dev/support?from=readme">応援する</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/aruiki/Asteria-Japanese-IME/issues/570">Linux 対応</a>
 </p>
 
 > **お詫びとお知らせ（2027年1月2日）**
@@ -168,6 +170,18 @@ Space で変換して、Enter で確定。覚え直すことはありません�
 - ローマ字でも、かな(JIS 配列)でも打てます。設定の「入力」にある「入力方式」で選びます。
 
 くわしくは [使い方ガイド](docs/USER_GUIDE.md) にあります。
+
+<br>
+
+## 対応 OS・開発状況
+
+| OS | 状況 |
+| --- | --- |
+| Windows 10 / 11（64bit） | 公開中 |
+| macOS（Apple シリコン） | ベータ準備中（[#517](https://github.com/aruiki/Asteria-Japanese-IME/issues/517)） |
+| Linux（Fcitx5 / IBus 等） | 未着手・コントリビューター歓迎（[#570](https://github.com/aruiki/Asteria-Japanese-IME/issues/570)） |
+
+<sub>Linux 版は `crates/asteria-engine` / `crates/asteria-engine-ffi` をそのまま利用できる想定です。実装・調査の重複を防ぐため、始める前に [#570](https://github.com/aruiki/Asteria-Japanese-IME/issues/570) へご連絡ください。</sub>
 
 <br>
 
