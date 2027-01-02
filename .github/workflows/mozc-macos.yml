@@ -1,0 +1,141 @@
+# Mac 版の pkg(Asteria.pkg)を作り、試験版として公開する(docs/adr/0144)。Apple シリコンだけ。
+#
+# 手で動かすときだけ動く。2 回に分ける。
+#   1. from_run を空にして動かす: main のコードから pkg を作り、試験をして、実行の結果(Artifacts)に置く。公開はしない。
+#   2. その pkg を確かめた後、実行の番号を from_run に書いて動かす: 作り直さずに、同じ pkg を公開する。
+# 公開は、いつも Pre-release で、Latest にはしない。Windows 版のダウンロードのリンクが Latest を指しているため。タグは mac- で始める。
+#
+# AI のモデルや Bazel の結果は保存しない。Actions の保存は全部で 10 GB までで、Windows 版の組み立ての保存を押し出すため。
+name: Mozc (macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_run:
+        description: '公開する組み立て(実行の番号)。空なら、pkg を作るだけで公開しない'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.from_run && '-publish' || '' }}
+  cancel-in-progress: false
+
+jobs:
+  # 変換の材料が 10 GB 近くになるので、組み立てとは別の実行機で作る。
+  models:
+    name: AI のモデル
+    if: ${{ !inputs.from_run }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: mozc/tools/mac/build_llama.sh
+      - run: mozc/tools/mac/build_models.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-models
+          path: |
+            target/kotori/*.gguf
+            target/kotori/mitsume
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  build:
+    name: Asteria.pkg (arm64)
+    needs: models
+    runs-on: xcode-27
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      # どのコミットから、どのワークフローで作ったかの証明を付ける(gh attestation verify で確かめられる)。
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-models
+          path: target/kotori
+      - name: Mozc の作業ツリーを作る
+        run: |
+          mozc/tools/mac/setup_mozc_tree.sh "$RUNNER_TEMP/mz"
+          # モデルは作業ツリーに写したので、元は要らない。実行機の空きは 14 GB しか約束されていない。
+          rm -rf target/kotori "$RUNNER_TEMP/mz/src/third_party_cache"
+          df -h "$RUNNER_TEMP"
+      - name: pkg を作って試験する
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: mozc/tools/mac/build_pkg.sh --build-add "$RUN_NUMBER" "$RUNNER_TEMP/mz" out
+      - name: 試験の記録を保存する
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-test-logs
+          path: ${{ runner.temp }}/mz/src/bazel-testlogs/**/test.log
+          if-no-files-found: ignore
+          retention-days: 14
+      # fork での試しには付けない(証明は、配る pkg のためのもの)。
+      - if: github.repository == 'aruiki/Asteria-Japanese-IME'
+        uses: actions/attest@v4
+        with:
+          subject-path: out/Asteria.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Asteria.pkg
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: 試験版として公開
+    if: ${{ inputs.from_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FROM_RUN: ${{ inputs.from_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: 公開してよい組み立てか確かめて、タグを決める
+        run: |
+          python3 mozc/tools/tested_build.py "$FROM_RUN" --mac --repo "$GITHUB_REPOSITORY" > out.txt
+          # 版は、今の main ではなく、組み立てたコミットのもの。
+          git show "$(sed -n 's/^SHA=//p' out.txt):mozc/VERSION" > VERSION.built
+          python3 mozc/tools/release_tag.py --mac --version-file VERSION.built --repo "https://github.com/$GITHUB_REPOSITORY" >> out.txt
+          cat out.txt
+          cat out.txt >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: Asteria.pkg
+          path: pkg
+          run-id: ${{ inputs.from_run }}
+          github-token: ${{ github.token }}
+      - name: 公開する
+        run: |
+          (cd pkg && sha256sum --check checksums.txt)
+          gh release create "$TAG" pkg/Asteria.pkg pkg/checksums.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --prerelease --latest=false --title "Asteria Mac 版 ${TAG#mac-}(試験版)" --notes-file docs/release-notes-mac.md

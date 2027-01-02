@@ -16,11 +16,12 @@ AI の変換が Metal で動く Mac 版を作り、手元の Mac で日常の入
    ([記録](../verification/macos-mistake-mark-20270101.md)。点線はテキストエディットで確かめた。Slack では出ない)
    - 校正: 作った([ADR 0128](../adr/0128-macos.md))。テキストエディット・Slack・試験用のアプリで確かめた。ブラウザーでの確認が残り
    - MultiType: 作った([記録](../verification/macos-ime-20270101.md)の「MultiType」)。試験用のアプリで確かめた。かな入力をアプリで打つことと、ブラウザーでの確認が残り
-5. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜4 の後)
+5. 試験版を公開する。pkg は GitHub Actions で作る([ADR 0144](../adr/0144-macos-release.md))
+6. M1 の Mac と、メモリ 8 GB の Mac で確かめ、重ければ軽くする(1〜4 の後)
 
 ## 今回しないこと
 
-更新の知らせ、Intel の Mac、署名と公証、公開。
+更新の知らせ(次の PR)、Intel の Mac、署名と公証。
 
 ## 完了条件
 

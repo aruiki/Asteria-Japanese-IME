@@ -189,6 +189,17 @@ Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を
    `asteria_system.dict` に向ける。`eval_baseline.py` は `KOTORI_LM_PRELOAD=0` を付ける(付けないと AI なしの点になる)。道具は Python 3.12 で動かす。
 6. Mozc の変更は `mozc/tools/mac/make_patch.sh` で 0004 に書き出す。0004 を手で編集しない。
 
+#### pkg を作って公開する(docs/adr/0144)
+
+1. 手元で、GitHub と同じ組み立てと試験をする: `mozc/tools/mac/build_pkg.sh <作業ツリー> <出力>`。上の 3 と 4 に当たることを全部して、できた pkg の中身も確かめる。
+   `BAZEL_DISK_CACHE=$HOME/.cache/asteria-bazel` を付けると、次から早い。
+2. GitHub で作る: `gh workflow run mozc-macos.yml --ref main`。終わると、実行の結果の Artifacts に `Asteria.pkg` ができる。公開はされない。
+3. その pkg を Mac に入れて、AI の変換とアプリでの入力を確かめる。
+4. 確かめた実行の番号で公開する: `gh workflow run mozc-macos.yml --ref main -f from_run=<番号>`。`mac-v<VERSION>-beta.N` の Pre-release ができる。Latest にはならない。
+   本文は `docs/release-notes-mac.md`。公開の前に、その版で変わったことを書いておく。
+
+受け取った pkg がこのリポジトリで作られたかは、`gh attestation verify Asteria.pkg --repo aruiki/Asteria-Japanese-IME` で確かめられる。
+
 Bazel が「macOS 10.11 の SDK がない」「XCTest.h がない」と言うのは、Xcode を入れる前の調査結果が残っているとき。`bazelisk shutdown` の後に
 `bazelisk fetch --configure --force` を実行する。
 

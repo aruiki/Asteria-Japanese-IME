@@ -11,7 +11,12 @@ out="$root/target/kotori"
 venv="$mac/venv"
 mkdir -p "$out" "$mac"
 
-if [ ! -x "$venv/bin/python" ]; then
+# 作るものがあるときだけ、変換の道具(PyTorch など)を入れる。
+missing=0
+for name in zenz-v2.5-small-q8_0 genmai-310M-q8_0 tinyswallow-1.5b-q5_k_m; do
+  [ -f "$out/$name.gguf" ] || missing=1
+done
+if [ "$missing" = 1 ] && [ ! -x "$venv/bin/python" ]; then
   python3.12 -m venv "$venv"
   "$venv/bin/pip" install -q -r "$root/third_party/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt" huggingface_hub
 fi
