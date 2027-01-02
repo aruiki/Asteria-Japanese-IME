@@ -7789,10 +7789,10 @@ index 0000000..d20d0f2
 +#endif  // MOZC_MAC_ASTERIA_PROOFREAD_H_
 diff --git a/src/mac/asteria_proofread.mm b/src/mac/asteria_proofread.mm
 new file mode 100644
-index 0000000..cee1aef
+index 0000000..47a65c8
 --- /dev/null
 +++ b/src/mac/asteria_proofread.mm
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,552 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +#import "mac/asteria_proofread.h"
 +
@@ -7826,8 +7826,9 @@ index 0000000..cee1aef
 +constexpr NSUInteger kMaxWholeLength = 1000;
 +// 次の文を開くまでの時間。アプリが、いまのキーを処理し終えるのを待つ。
 +constexpr NSTimeInterval kOpenDelay = 0.01;
-+// 開いた後で、ほかの字が消えていないかを確かめるまでの時間。
++// 開いた後で、ほかの字が消えていないかを確かめるまでの時間。変換中の字がまだ届いていなければ、倍ずつ延ばして見直す(合わせて 3 秒ほど)。
 +constexpr NSTimeInterval kCheckDelay = 0.05;
++constexpr NSTimeInterval kMaxCheckDelay = 1.6;
 +
 +constexpr NSRange kNowhere = {NSNotFound, 0};
 +
@@ -7941,6 +7942,7 @@ index 0000000..cee1aef
 +  NSRange expected_;
 +  BOOL last_;  // 次の文は開かない
 +  BOOL checks_;  // はじめに開いた文で、ほかの字が消えていないかを、これから確かめる
++  NSTimeInterval checkDelay_;  // 次に確かめるまでの時間
 +}
 +
 +@synthesize active = active_;
@@ -8180,27 +8182,60 @@ index 0000000..cee1aef
 +  checks_ = openedCount_++ == 0 && place_ == AsteriaProofreadSentences;
 +  [host_ asteriaProofreadShow:output at:replaced client:client_];
 +  if (checks_) {
-+    [self performSelector:@selector(checkOthers)
-+               withObject:nil
-+               afterDelay:kCheckDelay
-+                  inModes:@[ NSRunLoopCommonModes ]];
++    checkDelay_ = kCheckDelay;
++    [self scheduleCheck];
 +  }
 +  return YES;
 +}
 +
++- (void)scheduleCheck {
++  [self performSelector:@selector(checkAgain)
++             withObject:nil
++             afterDelay:checkDelay_
++                inModes:@[ NSRunLoopCommonModes ]];
++}
++
++- (void)checkAgain {
++  [self checkOthers];
++  if (!checks_) {
++    return;
++  }
++  checkDelay_ *= 2;
++  if (checkDelay_ > kMaxCheckDelay) {
++    checks_ = NO;  // 変換中の字の場所を答えないアプリなど。確かめようがない。
++    return;
++  }
++  [self scheduleCheck];
++}
++
 +// 場所の指定を無視するアプリでは、選んでいた文章の全部が、開いた言葉だけに置き換わる。そうなっていたら、元に戻して終わる。
++// 書き換えるのが遅いアプリで、変換中の字がまだ届いていなければ、何も決めない(checks_ は YES のまま)。
 +- (void)checkOthers {
-+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
-+  if (!std::exchange(checks_, NO) || !opened_) {
++  if (!checks_ || !opened_) {
 +    return;
 +  }
++  // 候補を選んだ後かもしれないので、いま変換中の字で比べる。
++  NSString *shown = ToNSString(shown_);
 +  const NSRange marked = [client_ markedRange];
-+  if (marked.location != selection_.location || marked.length != expected_.length) {
++  if (marked.location == NSNotFound || marked.length == 0 || marked.length != [shown length]) {
 +    return;
 +  }
-+  NSString *now = [[client_ attributedSubstringFromRange:selection_] string];
-+  if (now == nil || [now isEqualToString:text_]) {
++  if (marked.location != selection_.location) {
++    checks_ = NO;  // 頼んだ場所にある
 +    return;
++  }
++  NSString *wanted = [text_
++      stringByReplacingCharactersInRange:NSMakeRange(expected_.location - selection_.location,
++                                                     expected_.length)
++                              withString:shown];
++  NSString *now = [[client_
++      attributedSubstringFromRange:NSMakeRange(selection_.location, [wanted length])] string];
++  if ([now isEqualToString:wanted]) {
++    checks_ = NO;
++    return;
++  }
++  if (![now hasPrefix:shown]) {
++    return;  // 読めないか、前の候補のまま
 +  }
 +  LOG(ERROR) << "The application ignored the replacement range.";
 +  NSString *text = text_;
@@ -8312,10 +8347,10 @@ index 0000000..cee1aef
 +@end
 diff --git a/src/mac/asteria_proofread_test.mm b/src/mac/asteria_proofread_test.mm
 new file mode 100644
-index 0000000..1f88783
+index 0000000..5f89179
 --- /dev/null
 +++ b/src/mac/asteria_proofread_test.mm
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,1001 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の校正の試験。画面に出さない本物の NSTextView と、本物の変換(小さな辞書)を入力部につなぐ。
 +// どの終わり方でも、文が消えないこと、二重に入らないこと、間違いのほかの字が変わらないことを確かめる。
@@ -8360,6 +8395,7 @@ index 0000000..1f88783
 +@property(nonatomic) BOOL hidesMarkedRange;  // 変換中の字の場所を答えない
 +@property(nonatomic) BOOL ignoresRange;      // 書き換える場所の指定を無視する
 +@property(nonatomic) BOOL losesInsertion;    // 確定した字を受け取らない
++@property(nonatomic) NSTimeInterval delay;   // 字を書き換えるのが、頼まれてからこの秒数だけ遅れる
 +@property(nonatomic) NSUInteger readLimit;   // 1 回に読める字数。0 なら限りがない
 +@property(nonatomic) NSUInteger startedAt;   // 変換を始める前に選んでいた所
 +@end
@@ -8398,9 +8434,29 @@ index 0000000..1f88783
 +  }
 +  return [self.view attributedSubstringForProposedRange:range actualRange:nullptr];
 +}
++// 頼まれた順に、|delay| 秒の後で書き換える。
++- (void)later:(dispatch_block_t)change {
++  if (self.delay == 0) {
++    change();
++    return;
++  }
++  [self performSelector:@selector(run:)
++             withObject:[change copy]
++             afterDelay:self.delay
++                inModes:@[ NSRunLoopCommonModes ]];
++}
++- (void)run:(dispatch_block_t)change {
++  change();
++}
 +- (void)setMarkedText:(id)string
 +       selectionRange:(NSRange)selection
 +     replacementRange:(NSRange)range {
++  id copied = [string copy];
++  [self later:^{
++    [self mark:copied selectionRange:selection replacementRange:range];
++  }];
++}
++- (void)mark:(id)string selectionRange:(NSRange)selection replacementRange:(NSRange)range {
 +  if (self.ignoresRange) {
 +    range = NSMakeRange(NSNotFound, 0);
 +  }
@@ -8411,7 +8467,10 @@ index 0000000..1f88783
 +}
 +- (void)insertText:(id)string replacementRange:(NSRange)range {
 +  if (!self.losesInsertion) {
-+    [self.view insertText:string replacementRange:range];
++    id copied = [string copy];
++    [self later:^{
++      [self.view insertText:copied replacementRange:range];
++    }];
 +  }
 +}
 +- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRange *)actual {
@@ -9049,6 +9108,49 @@ index 0000000..1f88783
 +    EXPECT_TRUE(Document().starts_with("前。明日は来れる。汚名挽回だ。")) << Document();
 +    EXPECT_TRUE(Document().ends_with("後。")) << Document();
 +    EXPECT_EQ(Marked(), "");
++  }
++}
++
++// 場所の指定を無視するうえに、書き換えるのが遅いアプリ。変換中の字が届くまで待って、元に戻す。
++TEST_F(AsteriaProofreadTest, RestoresTheTextWhenASlowAppIgnoresTheRange) {
++  client_.ignoresRange = YES;
++  client_.delay = 0.2;
++  for (const bool presses_key : {false, true}) {
++    SCOPED_TRACE(presses_key);
++    Write(@"前。", @"明日は来れる。汚名挽回だ。", @"後。");
++    [controller_ reconversionClicked:nil];
++    Wait(0.03);
++    EXPECT_EQ(Marked(), "");  // まだ届いていない
++    if (presses_key) {
++      Space();
++    }
++    Wait(1.2);
++    EXPECT_EQ(Notice(), "このアプリでは校正できないので、元に戻しました");
++    EXPECT_EQ(Document(), "前。明日は来れる。汚名挽回だ。後。");
++    EXPECT_EQ(Marked(), "");
++  }
++}
++
++// 書き換えるのが遅いだけのアプリでは、元に戻さない。候補を選んだ後の字が、まだ届いていなくても同じ。
++TEST_F(AsteriaProofreadTest, DoesNotRestoreTheTextInASlowApp) {
++  client_.delay = 0.2;
++  for (const int spaces : {0, 1, 2}) {
++    SCOPED_TRACE(spaces);
++    Write(@"前。", @"汚名挽回だ。明日は来れる。", @"後。");
++    renderer_commands_.clear();
++    [controller_ reconversionClicked:nil];
++    for (int i = 0; i < spaces; ++i) {
++      Wait(0.17);
++      Space();
++    }
++    Wait(1.2);
++    EXPECT_EQ(Notice(), "");
++    EXPECT_NE(Marked(), "");
++    EXPECT_TRUE(Document().starts_with("前。汚名")) << Document();
++    EXPECT_TRUE(Document().ends_with("だ。明日は来れる。後。")) << Document();
++    Escape();
++    Wait(0.5);
++    EXPECT_EQ(Document(), "前。汚名挽回だ。明日は来れる。後。");
 +  }
 +}
 +
