@@ -279,7 +279,7 @@ impl Engine {
         )
     }
 
-    /// 打ち始めの読み `reading` から、前の文 `left_context` に続く言葉を、良い順に `limit` 件まで返す(docs/adr/0145)。
+    /// 打ち始めの読み `reading` から、前の文 `left_context` に続く言葉を、良い順に `limit` 件まで返す(docs/adr/0146)。
     /// LLM のない PC では `learned`(前に確定した言葉)だけから選ぶ。打ち切られたときは `None`。
     pub fn predict(
         &mut self,

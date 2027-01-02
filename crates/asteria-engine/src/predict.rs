@@ -1,4 +1,4 @@
-//! 打ち始めの 1〜数文字から、次に書く言葉を予測する(docs/adr/0145)。
+//! 打ち始めの 1〜数文字から、次に書く言葉を予測する(docs/adr/0146)。
 //!
 //! 辞書にある「読みで始まる言葉」を集め、前の文に続く自然さを LLM に比べさせる。「この辞書を」の後の「さん」なら参照・参考、
 //! 「この神社を」の後なら参拝になる。前に確定した言葉は、確定した回数だけ上げる。
@@ -7,9 +7,8 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
 
-use asteria_dict::Dictionary;
+use asteria_dict::{flags, is_word, Dictionary};
 use asteria_lm::rerank::{CancelToken, Scorer};
 
 use crate::{hira_to_kata, knobs};
@@ -26,41 +25,6 @@ const LEARNED_BONUS: f32 = 4.0;
 const USES_WEIGHT: f32 = 2.0;
 /// 数える回数の上限。毎日使う言葉でも、前の文に合わなければ、合う言葉に譲る。
 const MAX_USES: u32 = 20;
-
-/// 予測に出す語の左文脈 ID(Mozc の id.def)。自立した名詞・副詞と、動詞・形容詞の終止形。活用の途中の形と、接尾語・数・代名詞は
-/// 入れない。
-const WORD_IDS: [RangeInclusive<u16>; 30] = [
-    12..=28,
-    578..=578,
-    590..=591,
-    609..=610,
-    621..=622,
-    633..=633,
-    642..=642,
-    680..=686,
-    713..=713,
-    719..=719,
-    723..=723,
-    731..=731,
-    739..=739,
-    763..=766,
-    791..=791,
-    799..=799,
-    813..=816,
-    837..=837,
-    845..=845,
-    852..=852,
-    855..=855,
-    1841..=1898,
-    1909..=1918,
-    1920..=1935,
-    2042..=2042,
-    2391..=2392,
-    2418..=2419,
-    2425..=2433,
-    2459..=2460,
-    2467..=2467,
-];
 
 /// 前に確定した言葉。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,10 +102,6 @@ fn next_kana(letters: &str) -> Option<&'static str> {
     })
 }
 
-fn is_word(id: u16) -> bool {
-    WORD_IDS.iter().any(|ids| ids.contains(&id))
-}
-
 /// 1 文字の表記は、漢字(傘・本)だけを出す。空白の入る表記は、品物の名前の並びなので出さない。
 fn is_shown(surface: &str) -> bool {
     let mut chars = surface.chars();
@@ -158,7 +118,11 @@ fn dictionary_words(dict: &Dictionary, typed: &Typed) -> Vec<(String, String, i1
     let mut found: HashMap<String, (usize, i16)> = HashMap::new();
     let mut readings: Vec<String> = Vec::new();
     for group in dict.predict(&typed.kana) {
-        let mut entries = group.entries().filter(|e| is_word(e.lid)).peekable();
+        // 表記だけを比べる AI は、「一人」を「かずと」と読むことの珍しさを知らない。
+        let mut entries = group
+            .entries()
+            .filter(|e| is_word(e.lid) && e.flags & flags::RARE_READING == 0)
+            .peekable();
         if entries.peek().is_none() {
             continue;
         }
@@ -270,6 +234,7 @@ mod tests {
 
     const NOUN: u16 = 1851;
     const SUFFIX: u16 = 1940;
+    const GIVEN_NAME: u16 = 1922;
 
     fn dict() -> Dictionary {
         let mut b = DictBuilder::new();
@@ -282,6 +247,10 @@ mod tests {
             ("サンメ", "三目", SUFFIX, 100),
             ("サンポ", "散 歩", NOUN, 100),
             ("サンカクケイ", "三角形", NOUN, 5000),
+            // 「参る」を「さんる」とは、ふつう読まない。人の名は出さない。
+            ("サンル", "参る", NOUN, 6000),
+            ("マイル", "参る", NOUN, 2000),
+            ("サンタ", "三太", GIVEN_NAME, 100),
         ] {
             b.add(reading, surface, id, id, cost, 0).unwrap();
         }
@@ -352,7 +321,7 @@ mod tests {
     fn the_sentence_before_decides_the_word() {
         let mut s = Shrine::default();
         assert_eq!(ask(Some(&mut s), "さん", "この辞書を", &[])[0], "参照");
-        // 同じ長さの語、接尾語、空白の入る表記は比べない。
+        // 同じ長さの語、接尾語、人の名、空白の入る表記、珍しい読みは比べない。
         assert_eq!(s.asked, ["参照", "三角形", "参拝", "酸性", "山椒"]);
         assert_eq!(ask(Some(&mut s), "さん", "この神社を", &[])[0], "参拝");
     }

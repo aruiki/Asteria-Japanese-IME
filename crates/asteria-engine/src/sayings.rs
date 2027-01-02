@@ -211,6 +211,8 @@ mod tests {
             fixed("カキフライ", "柿フライ").as_deref(),
             Some("牡蠣フライ")
         );
+        assert_eq!(fixed("ミシテ", "身して").as_deref(), Some("見して"));
+        assert_eq!(fixed("ミシテイタ", "みしていた"), None);
         // 語の途中から始まる所と、漢字の続きは触らない。
         assert_eq!(fixed("ハナシヲオル", "話を折る"), None);
         assert_eq!(fixed("アカハシヲワタル", "赤端を渡る"), None);
