@@ -110,6 +110,22 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                     }
                     updateComposingPreedit(client: sender)
                     return true
+                } else {
+                    // 変換中・AI待ち中に続けて打った文字(句読点 `.` → `。` や次のローマ字)も
+                    // RomajiConverter を通して確定後に入力する。
+                    romajiConverter.reset()
+                    let emitted = romajiConverter.feed(chars)
+                    if !emitted.isEmpty {
+                        let actions = stateMachine.handle(.character(emitted), now: now)
+                        apply(actions, client: sender)
+                    } else {
+                        let actions = stateMachine.handle(.enter, now: now)
+                        apply(actions, client: sender)
+                    }
+                    if !romajiConverter.pending.isEmpty {
+                        updateComposingPreedit(client: sender)
+                    }
+                    return true
                 }
 
             case .backspace:
