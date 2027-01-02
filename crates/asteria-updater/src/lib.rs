@@ -4,8 +4,11 @@
 //! - [`policy`][]: いつ確かめ、いつ知らせるか。
 //! - [`tasks`][]: タスク スケジューラに登録するタスク。
 //! - `win`: 通信・署名の確認・通知(Windows だけ)。
+//! - `mac`: 通信・署名の確認(Mac だけ。docs/adr/0145)。
 
 pub mod info;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod policy;
 pub mod tasks;
 #[cfg(windows)]

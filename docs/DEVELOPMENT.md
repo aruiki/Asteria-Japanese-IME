@@ -198,6 +198,17 @@ Apple シリコンの Mac だけ。Windows 版と同じ Mozc に 0001〜0003 を
 4. 確かめた実行の番号で公開する: `gh workflow run mozc-macos.yml --ref main -f from_run=<番号>`。`mac-v<VERSION>-beta.N` の Pre-release ができる。Latest にはならない。
    本文は `docs/release-notes-mac.md`。公開の前に、その版で変わったことを書いておく。
 
+#### 新しい版が出たことを知らせる(docs/adr/0145)
+
+公開した後に行う。署名する人(Mac 版を作っている人)と、置く人(メンテナ)は別。
+
+1. 署名する人が、試した pkg で作る: `python3.12 mozc/tools/mac/sign_notice.py make mac-v<VERSION>-beta.N --pkg <試した Asteria.pkg> --key <鍵のファイル> --percent 100 --change "変わったところ"`。
+   公開中の pkg と SHA-256 が違えば止まる。鍵の合い言葉を入れると `mac-notice.txt` ができる。
+2. メンテナが置く: `python mozc/tools/mac/sign_notice.py publish mac-notice.txt`。署名を確かめてから、`aruiki/asteria-downloads` の `update` に置く。ここで知らせ始める。
+3. 不具合が見つかったら `python mozc/tools/mac/sign_notice.py stop`。
+
+通しの試験は `python3.12 mozc/tools/mac/test_update_notice.py`(偽の置き場所と、試しの鍵を使う)。
+
 受け取った pkg がこのリポジトリで作られたかは、`gh attestation verify Asteria.pkg --repo aruiki/Asteria-Japanese-IME` で確かめられる。
 
 Bazel が「macOS 10.11 の SDK がない」「XCTest.h がない」と言うのは、Xcode を入れる前の調査結果が残っているとき。`bazelisk shutdown` の後に
