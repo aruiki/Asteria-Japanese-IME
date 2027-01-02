@@ -36,6 +36,29 @@ patch -d "$work" -p1 --forward < "$build/llama_oom.patch"
 # 終了時に落ちる件の直し(Mac だけ)。
 patch -d "$work" -p1 --forward < "$root/mozc/tools/mac/llama_metal_exit.patch"
 
+# Flash Attention のシェーダーは、製品が使う KV の型(F16)の分だけを残す。macOS は、初めて使うシェーダーをその場で
+# 組み立てる。使わない型の分が 563 個のうち 469 個あり、初めての起動で AI の準備が 10 秒ほど遅れていた
+# (docs/verification/macos-first-start-20270102.md)。
+python3 - "$work/ggml/src/ggml-metal/kernels" <<'PY'
+import pathlib
+import re
+import sys
+
+removed = 0
+for path in pathlib.Path(sys.argv[1]).glob("*.metal"):
+    lines = path.read_text(encoding="utf-8").split("\n")
+    kept = []
+    for line in lines:
+        m = re.search(r'host_name\("kernel_flash_attn_ext_(?:vec_)?(q\w+?|bf16|f32|f16|kv_\w+?)_(?:dk|f16)', line)
+        if m and m[1] != "f16":
+            removed += 1
+        else:
+            kept.append(line)
+    if len(kept) != len(lines):
+        path.write_text("\n".join(kept), encoding="utf-8")
+assert removed == 469, f"省いた関数の数が違う: {removed}。llama.cpp を上げたら、名前の形を確かめる"
+PY
+
 # dylib は互いを同じフォルダから探す(@loader_path)。Metal のシェーダーは dylib の中に入れる。
 # ビルドした人のフォルダの名前を、配る物に残さない。
 map="-ffile-prefix-map=$work=llama.cpp"
