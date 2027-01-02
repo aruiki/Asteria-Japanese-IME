@@ -1,12 +1,10 @@
-//! 通信・署名の確認・通知(Windows)。
+//! 通信・署名の確認・ファイルの版(Windows)。
 #![allow(unsafe_code)]
 
 use crate::info::{self, Build, UpdateInfo};
-use crate::tasks::escape;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Data::Xml::Dom::XmlDocument;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
@@ -22,12 +20,11 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppDataLow, SHGetKnownFolderPath, SHQueryUserNotificationState, KF_FLAG_DEFAULT,
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
 #[cfg(not(feature = "test-source"))]
 mod source {
@@ -73,26 +70,6 @@ mod source {
 /// 新しい版の情報。署名して置いたときに知らせ始める(公開とは別)。`update.txt` は v5.13.0〜v5.15.0 の更新役が読み、
 /// SYSTEM の権限で入れてしまうので、もう使わない(docs/adr/0105)。
 const INFO_PATH: &str = "/aruiki/asteria-downloads/releases/download/update/notice.txt";
-
-/// スタートメニューのショートカットに付いている名前(応援のお願いの通知と同じ)。
-const AUMID: &str = "Aruiki.Asteria.Support";
-/// 通知の中身。「ダウンロード」は、GitHub の `Asteria-Setup.exe` をブラウザーで直接受け取る。受け取ったものを開くのは利用者。
-fn new_version_toast(info: &UpdateInfo) -> String {
-    let (version, url, notes) = (
-        escape(&info.version),
-        escape(&info.url),
-        escape(&info.notes),
-    );
-    format!(
-        "<toast activationType='protocol' launch='{notes}'><visual><binding template='ToastGeneric'>\
-<text>Asteria日本語入力 v{version} が出ました</text>\
-<text>ダウンロードした Asteria-Setup.exe を開くと、今の版の上から入ります。</text>\
-</binding></visual><actions>\
-<action content='ダウンロード' activationType='protocol' arguments='{url}'/>\
-<action content='変わったところ' activationType='protocol' arguments='{notes}'/>\
-</actions><audio silent='true'/></toast>"
-    )
-}
 
 #[derive(Debug)]
 pub enum Error {
@@ -291,26 +268,6 @@ pub fn system_dir() -> Option<PathBuf> {
         .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
 }
 
-/// この PC の時刻(タスクの `StartBoundary` の形)。
-pub fn local_time() -> String {
-    // SAFETY: 値を返すだけの問い合わせ。
-    let t = unsafe { GetLocalTime() };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    )
-}
-
-/// 「新しい版が出ました」の通知。同じ場所に 1 つだけ残る(次の版の通知で置き換わる)。
-pub fn show_new_version_toast(info: &UpdateInfo) -> windows::core::Result<()> {
-    let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(new_version_toast(info)))?;
-    let toast = ToastNotification::CreateToastNotification(&xml)?;
-    toast.SetGroup(&HSTRING::from("asteria"))?;
-    toast.SetTag(&HSTRING::from("update"))?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
-}
-
 /// 全画面のアプリ(ゲーム・動画・発表)が前にあるか。分からなければ、あるとみなす。
 pub fn full_screen() -> bool {
     // SAFETY: 値を返すだけの問い合わせ。
@@ -325,28 +282,6 @@ pub fn full_screen() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Windows が通知として読めて、押した先がどれも署名の中の URL であること。
-    #[test]
-    fn toast_only_opens_the_signed_links() {
-        let page = "https://github.com/aruiki/Asteria-Japanese-IME/releases";
-        let info = UpdateInfo {
-            version: "5.16.0".into(),
-            build: Build([5, 16, 6700, 100]),
-            url: format!("{page}/download/v5.16.0/Asteria-Setup.exe"),
-            notes: format!("{page}/tag/v5.16.0"),
-            percent: 100,
-        };
-        let text = new_version_toast(&info);
-        let read = XmlDocument::new().and_then(|x| x.LoadXml(&HSTRING::from(&text)));
-        assert!(read.is_ok(), "{read:?}");
-        assert!(text.contains(&format!(
-            "content='ダウンロード' activationType='protocol' arguments='{}'",
-            info.url
-        )));
-        assert_eq!(text.matches("https://").count(), 3);
-        assert_eq!(text.matches(page).count(), 3);
-    }
 
     #[test]
     fn hash_matches_the_published_example() {
