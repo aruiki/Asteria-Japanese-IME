@@ -156,6 +156,13 @@ int asteria_switchless_is_japanese(const AsteriaSwitchless* self, const char* ke
 /* Space を、変換ではなく英単語の区切りとみなすなら 1。 */
 int asteria_switchless_space_ends_word(const AsteriaSwitchless* self, const char* keys,
                                        const char* left);
+/* かな入力で打ったときの 2 つ(docs/adr/0141)。kana は、keys を打って画面に出ているかな。打ち終わったかは渡さない。
+ * 後から足した関数なので、呼ぶ側は無くても動くようにする。 */
+size_t asteria_switchless_split_kana(const AsteriaSwitchless* self, const char* keys,
+                                     const char* kana, const char* left, uint32_t* ends,
+                                     uint8_t* english, size_t capacity);
+int asteria_switchless_space_ends_word_kana(const AsteriaSwitchless* self, const char* keys,
+                                            const char* kana, const char* left);
 /* カーソルのある所が、コードやコマンドを書く所なら 1。left は、分からなければ NULL。 */
 int asteria_switchless_is_code(const char* exe, const char* title, const char* left);
 void asteria_switchless_close(AsteriaSwitchless* self);

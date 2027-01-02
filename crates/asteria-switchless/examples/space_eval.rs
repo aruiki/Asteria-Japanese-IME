@@ -26,6 +26,7 @@ fn main() {
         table: &table,
         english: &english,
         weights: Weights::default(),
+        kana: None,
     };
     for path in sets {
         let sentences: Vec<String> = serde_json::from_str(&read(path)).unwrap_or_default();
