@@ -25,6 +25,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
     private var prefetchWorkItem: DispatchWorkItem?
     private var prefetchGeneration: UInt64 = 0
     private var prefetchedCache: (reading: String, leftContext: String, candidates: [Candidate])?
+    private var keyStrokes: [EngineKeyStroke] = []
 
     /// 「思考中...」パネルを出すまでの遅延秒数 (ADR 0122 準拠)。
     private static let waitingPanelDelaySeconds: TimeInterval = 0.6
@@ -113,7 +114,9 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         if stateMachine.mode != .direct {
             switch keyEvent {
             case .character(let chars):
+                let timeMs = UInt64(max(0, now * 1000))
                 if isIdleOrComposing {
+                    keyStrokes.append(EngineKeyStroke(key: chars, timeMs: timeMs))
                     let emitted = romajiConverter.feed(chars)
                     if !emitted.isEmpty {
                         let actions = stateMachine.handle(.character(emitted), now: now)
@@ -125,6 +128,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                     // 変換中・AI待ち中に続けて打った文字(句読点 `.` → `。` や次のローマ字)も
                     // RomajiConverter を通して確定後に入力する。
                     romajiConverter.reset()
+                    keyStrokes = [EngineKeyStroke(key: chars, timeMs: timeMs)]
                     let emitted = romajiConverter.feed(chars)
                     if !emitted.isEmpty {
                         let actions = stateMachine.handle(.character(emitted), now: now)
@@ -140,9 +144,14 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                 }
 
             case .backspace:
-                if isIdleOrComposing && romajiConverter.backspace() {
-                    updateComposingPreedit(client: sender)
-                    return true
+                if isIdleOrComposing {
+                    if !keyStrokes.isEmpty {
+                        keyStrokes.removeLast()
+                    }
+                    if romajiConverter.backspace() {
+                        updateComposingPreedit(client: sender)
+                        return true
+                    }
                 }
 
             case .space, .enter:
@@ -152,6 +161,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
 
             case .escape:
                 romajiConverter.reset()
+                keyStrokes.removeAll()
 
             case .eisuu:
                 flushRomajiIntoStateMachine(client: sender)
@@ -469,6 +479,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
 
         let gen = prefetchGeneration
         let settings = settingsModel.settings
+        let capturedKeys = keyStrokes
         let work = DispatchWorkItem { [weak self] in
             guard let self,
                   self.prefetchGeneration == gen,
@@ -484,6 +495,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                     let start = ProcessInfo.processInfo.systemUptime
                     let raw = try bridge.choose(
                         reading: reading,
+                        keys: capturedKeys,
                         leftContext: leftContext.isEmpty ? nil : leftContext,
                         followingContext: nil,
                         timeoutMs: AsteriaConstants.defaultTimeoutMs
@@ -501,7 +513,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                         guard let self, self.prefetchGeneration == gen else { return }
                         if !candidates.isEmpty {
                             self.prefetchedCache = (reading: reading, leftContext: leftContext, candidates: candidates)
-                            EngineBridge.log("prefetch: OK candidates=\(candidates.count) elapsed_ms=\(elapsedMs)")
+                            EngineBridge.log("prefetch: OK candidates=\(candidates.count) keys=\(capturedKeys.count) elapsed_ms=\(elapsedMs)")
                             // スペース押下前に予測候補を表示する (1 番目は Space と同じ答え、ADR 0122)。
                             if settings.showSuggestions,
                                self.romajiConverter.pending.isEmpty,
@@ -527,6 +539,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
         lastConversionReading = ""
         lastConversionLeftContext = ""
         lastFirstCandidate = ""
+        keyStrokes.removeAll()
     }
 
     private func recordLearning(reading: String, leftContext: String, chosen: String, first: String) {
@@ -568,6 +581,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
 
         let bridge = engineBridge
         let settings = settingsModel.settings
+        let capturedKeys = keyStrokes
         workerQueue.async { [weak self] in
             let start = ProcessInfo.processInfo.systemUptime
             let deadline = start + AsteriaConstants.defaultTimeoutSeconds
@@ -596,6 +610,7 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                     do {
                         let raw = try bridge.choose(
                             reading: reading,
+                            keys: capturedKeys,
                             leftContext: leftContext.isEmpty ? nil : leftContext,
                             followingContext: nil,
                             timeoutMs: remainingMs

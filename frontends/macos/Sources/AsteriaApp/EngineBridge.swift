@@ -80,6 +80,16 @@ public struct EngineCandidate: Equatable, Sendable {
     public let source: Int32
 }
 
+public struct EngineKeyStroke: Equatable, Sendable {
+    public let key: String
+    public let timeMs: UInt64
+
+    public init(key: String, timeMs: UInt64) {
+        self.key = key
+        self.timeMs = timeMs
+    }
+}
+
 public struct LearnSegment: Equatable, Sendable {
     public let reading: String
     public let chosen: String
@@ -407,6 +417,7 @@ public final class EngineBridge: @unchecked Sendable {
 
     public func choose(
         reading: String,
+        keys: [EngineKeyStroke] = [],
         leftContext: String? = nil,
         followingContext: String? = nil,
         timeoutMs: UInt32 = AsteriaConstants.defaultTimeoutMs
@@ -415,11 +426,37 @@ public final class EngineBridge: @unchecked Sendable {
         let eng = engine
         lock.unlock()
         guard let eng else { throw EngineBridgeError.status(AsteriaEngineABI.failed) }
+
+        // 呼び出し中ずっと有効な打鍵キー文字列バッファを保持する (タイポ補正用)。
+        let keyCopies = keys.map { strdup($0.key) }
+        defer {
+            for ptr in keyCopies { if let ptr { free(ptr) } }
+        }
+        let cKeys: [CAsteriaEngineKey] = keys.indices.map { i in
+            CAsteriaEngineKey(
+                key: keyCopies[i].map { UnsafePointer($0) },
+                timeMs: keys[i].timeMs
+            )
+        }
+
         var outPtr: OpaquePointer?
         let rc = reading.withCString { cReading in
             withOptionalCString(leftContext) { cLeft in
                 withOptionalCString(followingContext) { cFollowing in
-                    fnChoose(eng, nil, 0, cReading, cLeft, cFollowing, nil, 0, timeoutMs, &outPtr)
+                    cKeys.withUnsafeBufferPointer { keyBuf in
+                        fnChoose(
+                            eng,
+                            keyBuf.baseAddress.map { UnsafeRawPointer($0) },
+                            keyBuf.count,
+                            cReading,
+                            cLeft,
+                            cFollowing,
+                            nil,
+                            0,
+                            timeoutMs,
+                            &outPtr
+                        )
+                    }
                 }
             }
         }
