@@ -203,7 +203,7 @@ public struct SettingsView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                     Text("\(viewModel.settings.thinkPreset) / 8")
-                        .font(.monospacedDigitSystemFont(ofSize: 13, weight: .regular))
+                        .font(.system(size: 13).monospacedDigit())
                         .foregroundColor(.secondary)
                 }
                 RainbowSlider(
@@ -366,7 +366,7 @@ private struct AsteriaRainbowToggle: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityRole(.switch)
+        .accessibilityAddTraits(.isButton)
         .accessibilityValue(isOn ? "オン" : "オフ")
     }
 }

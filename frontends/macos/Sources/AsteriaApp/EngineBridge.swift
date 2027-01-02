@@ -136,9 +136,9 @@ public final class EngineBridge: @unchecked Sendable {
     ) -> OpaquePointer?
     private let fnStatus: @convention(c) (OpaquePointer?) -> Int32
     private let fnChoose: @convention(c) (
-        OpaquePointer?, UnsafePointer<CAsteriaEngineKey>?, Int,
+        OpaquePointer?, UnsafeRawPointer?, Int,
         UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
-        UnsafePointer<CAsteriaEngineSentence>?, Int, UInt32,
+        UnsafeRawPointer?, Int, UInt32,
         UnsafeMutablePointer<OpaquePointer?>?
     ) -> Int32
     private let fnResultCount: @convention(c) (OpaquePointer?) -> Int
@@ -148,7 +148,7 @@ public final class EngineBridge: @unchecked Sendable {
     private let fnResultFree: @convention(c) (OpaquePointer?) -> Void
     private let fnLearn: @convention(c) (
         OpaquePointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
-        UnsafePointer<CAsteriaEngineLearnSegment>?, Int
+        UnsafeRawPointer?, Int
     ) -> Int32
     private let fnCancel: @convention(c) (OpaquePointer?) -> Void
     private let fnClose: @convention(c) (OpaquePointer?) -> Void
@@ -206,9 +206,9 @@ public final class EngineBridge: @unchecked Sendable {
         ) -> OpaquePointer?).self)
         fnStatus = try loadRequired("asteria_engine_status", as: (@convention(c) (OpaquePointer?) -> Int32).self)
         fnChoose = try loadRequired("asteria_engine_choose", as: (@convention(c) (
-            OpaquePointer?, UnsafePointer<CAsteriaEngineKey>?, Int,
+            OpaquePointer?, UnsafeRawPointer?, Int,
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
-            UnsafePointer<CAsteriaEngineSentence>?, Int, UInt32,
+            UnsafeRawPointer?, Int, UInt32,
             UnsafeMutablePointer<OpaquePointer?>?
         ) -> Int32).self)
         fnResultCount = try loadRequired("asteria_engine_result_count", as: (@convention(c) (OpaquePointer?) -> Int).self)
@@ -218,7 +218,7 @@ public final class EngineBridge: @unchecked Sendable {
         fnResultFree = try loadRequired("asteria_engine_result_free", as: (@convention(c) (OpaquePointer?) -> Void).self)
         fnLearn = try loadRequired("asteria_engine_learn", as: (@convention(c) (
             OpaquePointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
-            UnsafePointer<CAsteriaEngineLearnSegment>?, Int
+            UnsafeRawPointer?, Int
         ) -> Int32).self)
         fnCancel = try loadRequired("asteria_engine_cancel", as: (@convention(c) (OpaquePointer?) -> Void).self)
         fnClose = try loadRequired("asteria_engine_close", as: (@convention(c) (OpaquePointer?) -> Void).self)
@@ -440,7 +440,7 @@ public final class EngineBridge: @unchecked Sendable {
         let rc = reading.withCString { cReading in
             withOptionalCString(leftContext) { cLeft in
                 cSegments.withUnsafeBufferPointer { buf in
-                    fnLearn(eng, cReading, cLeft, buf.baseAddress, buf.count)
+                    fnLearn(eng, cReading, cLeft, buf.baseAddress.map { UnsafeRawPointer($0) }, buf.count)
                 }
             }
         }
