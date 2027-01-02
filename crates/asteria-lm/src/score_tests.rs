@@ -34,6 +34,32 @@ pub(crate) mod tempdir {
 }
 
 #[test]
+fn branching_rows_match_short_serial_paths() {
+    let (_d, model) = tiny();
+    let mut ctx = Context::new(&model, 256, 8, 2).unwrap();
+    let prefix = [model.bos(), 50];
+    // 一括時は 5 行、単独なら 3 行以下。葉、重複、別候補の接頭辞を混在させる。
+    let candidates = [
+        vec![10, 11, 12],
+        vec![10],
+        vec![30, 31, 32],
+        vec![10, 11, 13],
+        vec![],
+        vec![10, 11, 12],
+    ];
+    let batch = ctx.score_candidates(&prefix, &candidates).unwrap();
+    assert_eq!(batch.len(), candidates.len());
+    assert_eq!(batch[0], batch[5]);
+    assert_eq!(batch[4], 0.0);
+    for (candidate, score) in candidates.iter().zip(batch) {
+        let single = ctx
+            .score_candidates(&prefix, std::slice::from_ref(candidate))
+            .unwrap()[0];
+        assert!((score - single).abs() < 1e-3);
+    }
+}
+
+#[test]
 fn tiny_model_loads() {
     let (_d, model) = tiny();
     assert_eq!(model.n_vocab(), tiny_model::N_VOCAB as usize);

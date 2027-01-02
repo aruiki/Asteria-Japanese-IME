@@ -61,6 +61,14 @@ extern "C" {
     ) -> i32;
     #[allow(dead_code)]
     fn asteria_lm_logits(ctx: *mut LlamaContext, i: i32) -> *const f32;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn asteria_lm_normalize_rows(
+        ctx: *mut LlamaContext,
+        vocab: i32,
+        n: usize,
+        logits: *mut *const f32,
+        lse: *mut f32,
+    ) -> i32;
     fn asteria_lm_token_logprobs(
         ctx: *mut LlamaContext,
         batch_idx: i32,
@@ -322,6 +330,44 @@ pub fn decode(
             want_logits.as_ptr(),
         )
     }
+}
+
+/// 葉を除いたバッチの全行を正規化し、候補の順に元の加算順で集計する。
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn score_rows(
+    ctx: NonNull<LlamaContext>,
+    vocab: usize,
+    n: usize,
+    candidates: &[Vec<i32>],
+    paths: &[Vec<usize>],
+    row_of: &[usize],
+) -> Option<Vec<f32>> {
+    let nv = i32::try_from(vocab).ok()?;
+    let mut logits = vec![std::ptr::null(); n];
+    let mut lse = vec![0.0; n];
+    // SAFETY: 出力はどちらも n 要素。全ワーカーが終了してから戻る。
+    if unsafe {
+        asteria_lm_normalize_rows(ctx.as_ptr(), nv, n, logits.as_mut_ptr(), lse.as_mut_ptr())
+    } != 0
+    {
+        return None;
+    }
+    let mut scores = Vec::with_capacity(candidates.len());
+    for (candidate, path) in candidates.iter().zip(paths) {
+        let mut row = 0;
+        let mut score = 0.0;
+        for (&token, &node) in candidate.iter().zip(path) {
+            let token = usize::try_from(token).ok()?;
+            if token >= vocab {
+                return None;
+            }
+            // SAFETY: 成功時は各行が vocab 要素を持ち、次の decode まで有効。
+            score += unsafe { *logits[row].add(token) } - lse[row];
+            row = row_of[node];
+        }
+        scores.push(score);
+    }
+    Some(scores)
 }
 
 /// 指定した候補トークン群の log P(t | batch_idx) のみを高速に計算する。

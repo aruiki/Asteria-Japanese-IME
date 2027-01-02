@@ -6,6 +6,12 @@
  * libllama.dylib / libggml*.dylib (Metal) が存在する場合は動的ロードへ切り替え、
  * 無い環境(単体テスト・CI)では静的リンクの llama.cpp へ自動フォールバックする。
  */
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <arm_neon.h>
+#include <dispatch/dispatch.h>
+#include <Accelerate/Accelerate.h>
+#endif
+
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -808,6 +814,27 @@ const float * asteria_lm_logits(struct llama_context * ctx, int32_t i) {
 }
 
 static float asteria_lse_fast(const float * l, int32_t n_vocab) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    // ほとんどの語は最大値から 20 以上離れる。16 語まとめて対象外と
+    // 判定できるときだけ飛ばし、残りの exp と加算順は変えない。
+    float max_val;
+    vDSP_maxv(l, 1, &max_val, n_vocab);
+    const float cut = max_val - 20.0f;
+    double sum = 0.0;
+    int32_t i = 0;
+    for (; i <= n_vocab - 16; i += 16) {
+        float32x4x4_t v = vld1q_f32_x4(l + i);
+        float32x4_t a = vmaxq_f32(v.val[0], v.val[1]);
+        float32x4_t b = vmaxq_f32(v.val[2], v.val[3]);
+        if (vmaxvq_f32(vmaxq_f32(a, b)) <= cut) continue;
+        for (int j = 0; j < 16; ++j) {
+            if (l[i + j] > cut) sum += exp((double) (l[i + j] - max_val));
+        }
+    }
+    for (; i < n_vocab; ++i) {
+        if (l[i] > cut) sum += exp((double) (l[i] - max_val));
+    }
+#else
     float max_val = l[0];
     for (int32_t i = 1; i < n_vocab; i++) {
         if (l[i] > max_val) max_val = l[i];
@@ -817,8 +844,35 @@ static float asteria_lse_fast(const float * l, int32_t n_vocab) {
     for (int32_t i = 0; i < n_vocab; i++) {
         if (l[i] > cut) sum += exp((double) (l[i] - max_val));
     }
+#endif
     return max_val + (float) log(sum);
 }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+struct score_rows {
+    const float ** logits;
+    float * lse;
+    int32_t vocab;
+};
+
+static void normalize_row(void * data, size_t i) {
+    struct score_rows * rows = data;
+    rows->lse[i] = asteria_lse_fast(rows->logits[i], rows->vocab);
+}
+
+// llama_context は呼び出し元でのみ操作。同期済みの各行を読み取り専用で共有する。
+int32_t asteria_lm_normalize_rows(struct llama_context * ctx, int32_t vocab, size_t n,
+                                   const float ** logits, float * lse) {
+    if (vocab <= 0 || n > INT32_MAX) return -1;
+    for (size_t i = 0; i < n; ++i) {
+        logits[i] = asteria_lm_logits(ctx, (int32_t)i);
+        if (!logits[i]) return -1;
+    }
+    struct score_rows rows = { logits, lse, vocab };
+    dispatch_apply_f(n, DISPATCH_APPLY_AUTO, &rows, normalize_row);
+    return 0;
+}
+#endif
 
 int32_t asteria_lm_token_logprobs(struct llama_context * ctx, int32_t batch_idx, int32_t n_vocab,
                                   const int32_t * tokens, int32_t n_tokens, float * out_logp) {
