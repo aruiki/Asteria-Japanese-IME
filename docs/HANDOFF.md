@@ -1,37 +1,37 @@
 # 現在の引き継ぎ(2027-01-01、公開版は v5.22.0)
 
 **次にやること**:
-- **v5.23.0 を出す前の確認**は [記録](verification/release-v5230-20270102.md)。公開したら、公開した版の確認を足し、この一覧から「v5.23.0 で出す」を外す。
+- **v5.24.0 を出す前の確認**は [記録](verification/release-v5240-20270102.md)。公開したら、公開した版の確認を足し、この一覧から「v5.24.0 で出す」を外す。
 - **ひっかけ文と、続く言葉で決まる同音語を、辞書で直すようにした**(#504、[ADR 0142](adr/0142-sayings-dictionary.md)、[記録](verification/sayings-20270102.md))。一覧は
-  `crates/asteria-engine/src/sayings.txt`。「庭には二羽鶏がいる」「李も桃も桃のうち」「木の箸を折る」が出る。足すときは `training/sayings/README.md` の順に確かめる。v5.23.0 で出す。
+  `crates/asteria-engine/src/sayings.txt`。「庭には二羽鶏がいる」「李も桃も桃のうち」「木の箸を折る」が出る。足すときは `training/sayings/README.md` の順に確かめる。v5.24.0 で出す。
 - **設定に「変換ウィンドウ」のページを足し、候補番号を出すようにした**(#547、[ADR 0143](adr/0143-candidate-window-look.md)、[記録](verification/candidate-window-look-20270102.md))。
-  設定の言葉も、名詞とカタカナ語でそろえた。新しい項目を足すときは、この調子に合わせ、例は `settings.js` の `HELP`(「？」)に書く。名前を変えるときは `was` に前の名前を残す。v5.23.0 で出す。
+  設定の言葉も、名詞とカタカナ語でそろえた。新しい項目を足すときは、この調子に合わせ、例は `settings.js` の `HELP`(「？」)に書く。名前を変えるときは `was` に前の名前を残す。v5.24.0 で出す。
 - **MultiType を、かな入力でも使えるようにした**(#504、[ADR 0141](adr/0141-multitype-with-kana-input.md)、[記録](verification/multitype-kana-20270102.md))。
-  見分けは `crates/asteria-switchless/src/kana.rs`。かな入力で打った英単語は変換の AI が読まないので、英語の所を英字のまま残して変換する。v5.23.0 で出す。
+  見分けは `crates/asteria-switchless/src/kana.rs`。かな入力で打った英単語は変換の AI が読まないので、英語の所を英字のまま残して変換する。v5.24.0 で出す。
 - **候補・札・更新のお知らせ・インストーラーの窓を、設定画面と同じ見た目と短い言葉にそろえた**([ADR 0140](adr/0140-apple-like-windows.md)、
   [記録](verification/apple-like-windows-20270102.md))。窓には「出ました」「直しました」のような文を書かない。お知らせの `--change` も「〜を修正」のように短く書く。
   著作権の表示とリンクは `stemstudio.dev`。発行元の名前(`Manufacturer`、winget)は `stemstudio.jp` のまま。変えるときは、上書きの導入と winget での見分けを確かめる。
-  v5.23.0 を出すとき、README と公式サイトの絵を撮り直し、本物の画面で角の丸みとインストーラーを見る。
+  v5.24.0 を出すとき、README と公式サイトの絵を撮り直し、本物の画面で角の丸みとインストーラーを見る。
 - **前に入力した文を、途中で切らずに全部出すようにした**(#503、[記録](verification/candidate-list-20270102.md))。「。」で終わる文を、それを除いて
   覚える(`user_history_predictor.cc`)。CI で動かない `user_history_predictor_test` は、手元で `--test_tag_filters=` を付けて動かす。
 - **設定画面の表示部品(WebView2)が Microsoft のサーバーにつなぐのを止めた**(#541、[ADR 0137](adr/0137-settings-window-without-network.md)、
-  [記録](verification/settings-no-network-20270102.md))。つないでいたのは SmartScreen と Edge の更新の確認で、入力した文字は送っていない。v5.23.0 で出す。
+  [記録](verification/settings-no-network-20270102.md))。つないでいたのは SmartScreen と Edge の更新の確認で、入力した文字は送っていない。v5.24.0 で出す。
 - **ライブ変換が替わるまでの時間を選べるようにし、年から曜日までの日付の候補を足した**(#535・#536、[ADR 0136](adr/0136-live-conversion-delay.md)、
-  [記録](verification/live-delay-and-dates-20270102.md))。短いかなは、ライブ変換ではひらがなのまま出す。v5.23.0 で出す。
+  [記録](verification/live-delay-and-dates-20270102.md))。短いかなは、ライブ変換ではひらがなのまま出す。v5.24.0 で出す。
 - **新しい版のお知らせを、変更点の入った Asteria の窓に変えた**([ADR 0134](adr/0134-update-window-with-changes.md)、[記録](verification/update-window-20270102.md))。
   設定画面を開いたときと、サインインの 2 分後(版ごとに 1 回、全画面のアプリが前にあれば出さない)に知らせる。公開するときは
   `sign_update.py make … --change "変更点"` を 3 つまで付ける。窓は `mozc_tool.exe --mode=update_notice`。
 - **AI を動かす GPU を設定で選べるようにした**(#506、[ADR 0133](adr/0133-choose-the-gpu.md)、[記録](verification/choose-gpu-20270102.md))。使える専用 GPU が 2 つ以上ある PC だけに出る。
-  名前で覚え、なくなったら自動に戻る。GPU が 2 枚ある本物の PC では試していない。v5.23.0 で出す。
+  名前で覚え、なくなったら自動に戻る。GPU が 2 枚ある本物の PC では試していない。v5.24.0 で出す。
 - **設定「前に入力した文を先に出す」を足し、外来語の一覧のいらない候補を減らした**([503 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/503)・
   [528 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/528)、[ADR 0131](adr/0131-past-inputs-while-typing.md)、[記録](verification/candidate-list-20270102.md))。
-  オンにすると、1 文字目から、前に確定した文が変換の結果の上に出る(既定はオフ)。「ＬＯＶＥアンドピース」「栗エイト」のような候補は出さない。v5.23.0 で出す。
+  オンにすると、1 文字目から、前に確定した文が変換の結果の上に出る(既定はオフ)。「ＬＯＶＥアンドピース」「栗エイト」のような候補は出さない。v5.24.0 で出す。
 - **1 つの文の 2〜3 か所の打ち間違いも直すようにした**(#504、[ADR 0138](adr/0138-several-typos-in-one-sentence.md)、
-  [記録](verification/several-typos-20270102.md))。1 か所ずつの直し方を場所ごとに集めて組み合わせる(`typo.rs` の `several_fixes`)。v5.23.0 で出す。
+  [記録](verification/several-typos-20270102.md))。1 か所ずつの直し方を場所ごとに集めて組み合わせる(`typo.rs` の `several_fixes`)。v5.24.0 で出す。
 - **winget に載せる情報を作れるようにした**(#509、[ADR 0139](adr/0139-winget.md)、`mozc/tools/winget.py`)。v5.22.0 で作ったものは `winget validate` を通る。
   microsoft/winget-pkgs への提出は、メンテナが認めてから。
 - **決まり文句は、2〜3 か所の打ち間違いも直すようにした**([516 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/516)、[ADR 0132](adr/0132-typos-in-set-phrases.md)、
-  [記録](verification/set-phrase-typos-20270102.md))。自分たちで書いた 263 句の一覧に近い打ち方だけを見る。v5.23.0 で出す。
+  [記録](verification/set-phrase-typos-20270102.md))。自分たちで書いた 263 句の一覧に近い打ち方だけを見る。v5.24.0 で出す。
 - **入力中の窓の 1 番目を、いつも Space で出る文にし、カタカナ語の英語を 2 番目から出すようにした**([481 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/481)・
   [482 番](https://github.com/aruiki/Asteria-Japanese-IME/issues/482)、[ADR 0122](adr/0122-first-row-is-the-answer.md)、[記録](verification/first-row-and-english-20261231.md))。
   窓は、手が止まって答えが決まったときだけ出す(利用者の選択、1/1)。手が止まった後も Space の後も、0.6 秒たっても決まらなければ「思考中...」と出す。
