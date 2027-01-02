@@ -522,6 +522,73 @@ const char * asteria_lm_gpu_name(void) {
     return g_dyn.active ? g_dyn.gpu_name : "";
 }
 
+#ifdef _WIN32
+/* GPU weights are immutable. Contexts, KV and scratch stay private to each caller.
+ * All pool operations run under g_lm_lifecycle_lock, including the first load.
+ * No reference is held by the pool itself (idle unload must still work). */
+typedef struct {
+    struct llama_model * model;
+    ggml_backend_dev_t device;
+    BY_HANDLE_FILE_INFORMATION file;
+    unsigned refs;
+} shared_weights;
+static shared_weights weights[8];
+
+static int same_file(const BY_HANDLE_FILE_INFORMATION * a, const BY_HANDLE_FILE_INFORMATION * b) {
+    return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+           a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow &&
+           a->nFileSizeHigh == b->nFileSizeHigh && a->nFileSizeLow == b->nFileSizeLow &&
+           CompareFileTime(&a->ftLastWriteTime, &b->ftLastWriteTime) == 0;
+}
+
+static struct llama_model * pooled_load(const char * path, struct llama_model_params params) {
+    wchar_t name[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, name, 1024)) return NULL;
+    HANDLE h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    shared_weights * slot = NULL;
+    if (GetFileInformationByHandle(h, &info) && (info.nFileIndexHigh || info.nFileIndexLow)) {
+        for (size_t i = 0; i < sizeof(weights)/sizeof(weights[0]); i++) {
+            shared_weights * w = &weights[i];
+            if (!w->model) slot = w;
+            else if (w->device == params.devices[0] && same_file(&w->file, &info)) {
+                w->refs++;
+                CloseHandle(h);
+                return w->model;
+            }
+        }
+    }
+    struct llama_model * model = slot ? g_dyn.p_model_load_from_file(path, params) : NULL;
+    if (model) {
+        slot->model = model;
+        slot->device = params.devices[0];
+        slot->file = info;
+        slot->refs = 1;
+    }
+    CloseHandle(h);
+    return model;
+}
+
+/* Optional ABI for Mozc. Reject different llama DLLs/devices and older clients. */
+__declspec(dllexport) struct llama_model * asteria_gpu_acquire_v1(
+        const char * path, ggml_backend_dev_t device, fn_llama_model_load_from_file loader) {
+    struct llama_model * model = NULL;
+    lm_lifecycle_lock();
+    if (path && device && g_dyn.active && g_dyn.use_gpu && device == g_dyn.gpu_dev &&
+            loader == g_dyn.p_model_load_from_file) {
+        struct llama_model_params params = g_dyn.p_model_default_params();
+        ggml_backend_dev_t devs[] = { device, NULL };
+        params.devices = devs;
+        params.n_gpu_layers = 999;
+        params.load_mode = LLAMA_LOAD_MODE_NONE;
+        model = pooled_load(path, params);
+    }
+    lm_lifecycle_unlock();
+    return model;
+}
+#endif
+
 struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
     lm_lifecycle_lock();
     struct llama_model * model = NULL;
@@ -538,7 +605,10 @@ struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
         } else {
             params.n_gpu_layers = 0;
         }
-        model = g_dyn.p_model_load_from_file(path, params);
+#ifdef _WIN32
+        if (params.n_gpu_layers == 999 && !params.vocab_only) model = pooled_load(path, params);
+#endif
+        if (!model) model = g_dyn.p_model_load_from_file(path, params);
     } else {
         struct llama_model_params params = llama_model_default_params();
         params.vocab_only = vocab_only != 0;
@@ -553,12 +623,29 @@ void asteria_lm_free(struct llama_model * model) {
     if (!model) return;
     lm_lifecycle_lock();
     if (g_dyn.active) {
+#ifdef _WIN32
+        for (size_t i = 0; i < sizeof(weights)/sizeof(weights[0]); i++) {
+            if (weights[i].model != model) continue;
+            if (--weights[i].refs) {
+                lm_lifecycle_unlock();
+                return;
+            }
+            weights[i].model = NULL;
+            break;
+        }
+#endif
         g_dyn.p_model_free(model);
     } else {
         llama_model_free(model);
     }
     lm_lifecycle_unlock();
 }
+
+#ifdef _WIN32
+__declspec(dllexport) void asteria_gpu_release_v1(struct llama_model * model) {
+    asteria_lm_free(model);
+}
+#endif
 
 int32_t asteria_lm_n_vocab(const struct llama_model * model) {
     if (g_dyn.active) {
