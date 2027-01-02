@@ -149,7 +149,13 @@ impl<M: Borrow<Model>> Context<M> {
             seqs.push(&last_seq_slice);
             want.push(1i8);
 
+            // 葉の確率は親の出力から取れる。Metal では葉の KV も作らず、
+            // 子を持つ節だけを元の順に詰める。長い入力の分割処理は従来どおり。
+            let trim_leaves = cfg!(all(target_os = "macos", target_arch = "aarch64"));
             for node in &trie.nodes {
+                if trim_leaves && !node.has_child {
+                    continue;
+                }
                 tokens.push(node.token);
                 pos.push((prefix.len() + node.depth) as i32);
                 seqs.push(node.seqs.as_slice());
@@ -163,6 +169,31 @@ impl<M: Borrow<Model>> Context<M> {
             let mut scores = vec![0.0f32; n_cand];
             if n_cand == 0 {
                 return Ok(scores);
+            }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if tokens.len() >= 4 {
+                // 0 は前置き末尾。子がある節だけに decode と同じ順で行を割り当てる。
+                let mut row = 0;
+                let row_of: Vec<_> = trie
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        row += usize::from(node.has_child);
+                        row
+                    })
+                    .collect();
+                let result = ffi::score_rows(
+                    self.raw,
+                    n_vocab,
+                    tokens.len(),
+                    candidates,
+                    &trie.paths,
+                    &row_of,
+                );
+                for s in 1..=n_cand {
+                    let _ = ffi::seq_rm(self.raw, s as i32, -1, -1);
+                }
+                return result.ok_or(LmError::Decode);
             }
             // batch index 0 = prefix 末尾 -> 各候補の先頭トークンを採点
             let first_toks: Vec<i32> = candidates
@@ -186,12 +217,19 @@ impl<M: Borrow<Model>> Context<M> {
                     children_of[path[j - 1]].push((cand_idx, cand[j]));
                 }
             }
+            let mut row = 0;
             for (node_idx, pairs) in children_of.iter().enumerate() {
                 if pairs.is_empty() {
                     continue;
                 }
                 let child_toks: Vec<i32> = pairs.iter().map(|&(_, t)| t).collect();
-                let lps = ffi::token_logprobs(self.raw, node_idx as i32 + 1, n_vocab, &child_toks)
+                row += 1;
+                let batch_idx = if trim_leaves {
+                    row
+                } else {
+                    node_idx as i32 + 1
+                };
+                let lps = ffi::token_logprobs(self.raw, batch_idx, n_vocab, &child_toks)
                     .ok_or(LmError::Decode)?;
                 for ((cand_idx, _), lp) in pairs.iter().zip(lps) {
                     scores[*cand_idx] += lp;

@@ -84,7 +84,11 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=stdc++");
             println!("cargo:rustc-link-lib=dylib=m");
         }
-        "macos" => println!("cargo:rustc-link-lib=dylib=c++"),
+        "macos" => {
+            println!("cargo:rustc-link-lib=dylib=c++");
+            // 採点の計算(csrc/shim.c の vDSP)で使う。
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+        }
         // ggml-cpu が CPU の情報をレジストリから読む。
         "windows" => println!("cargo:rustc-link-lib=dylib=advapi32"),
         _ => {}
