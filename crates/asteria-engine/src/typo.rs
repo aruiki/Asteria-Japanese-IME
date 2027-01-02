@@ -82,6 +82,11 @@ const CONVERT_OTHER_GAP: f64 = 4.0;
 /// 変わる文は 7 → 8、変換し直す文は 25 文に 1 つ(docs/verification/cpu-accuracy-20270101.md)。
 const DOUBTFUL_RATING: f64 = 1.5;
 const DOUBTFUL_MARGIN: f64 = 20.0;
+/// 2〜3 か所の打ち間違いを直すとき: 同じ所とみなすキーの隔たり、調べる所の数、所ごとの直し方の数、一度に直す数の上限。
+const SAME_PLACE: usize = 3;
+const PLACES: usize = 4;
+const FIXES_PER_PLACE: usize = 4;
+const MOST_FIXES: usize = 3;
 /// 変換し直す時間がないとき、辞書だけで直してよい良さ(自然対数。約 3,000 倍)。
 const SURE_RATING: f64 = 8.0;
 /// 同じく、いつもそう打つもの(英単語を混ぜる・「ん」の後ろを n 2 つで打つ)に要る良さ。1 度きりの打ち間違い(起こりやすさは約
@@ -232,39 +237,12 @@ impl TypoFixer {
                 *e = e.max(channel);
             }
         };
-        let bytes = typed.as_bytes();
         // わざと伸ばした音を縮めた読み。かなの重ね打ちとしても試さない。
-        let mut shortened = HashSet::new();
-        let editable = |key: u8| key.is_ascii_lowercase() || key == b'-';
-        for (i, &key) in bytes.iter().enumerate() {
-            if !editable(key) {
-                continue;
-            }
-            // 余分に打った(消す)。
-            if is_stretched(bytes, i) {
-                shortened.insert(crate::hira_to_kata(&trace.replaced(i, i + 1, &[])));
-            } else {
-                attempt(i, i + 1, &[]);
-            }
-            // 隣どうしの入れ替え。
-            if let Some(&next) = bytes.get(i + 1) {
-                if editable(next) && next != key {
-                    attempt(i, i + 2, &[next, key]);
-                }
-            }
-            // 別のキーを打った(置き換え)。
-            if key != b'-' {
-                for c in (b'a'..=b'z').filter(|c| *c != key) {
-                    attempt(i, i + 1, &[c]);
-                }
-            }
-        }
-        // 打ち抜けた(足す)。
-        for i in 0..=bytes.len() {
-            for c in (b'a'..=b'z').chain(*b"-") {
-                attempt(i, i, &[c]);
-            }
-        }
+        let shortened: HashSet<String> = (0..typed.len())
+            .filter(|i| is_stretched(typed.as_bytes(), *i))
+            .map(|i| crate::hira_to_kata(&trace.replaced(i, i + 1, &[])))
+            .collect();
+        each_edit(typed.as_bytes(), &mut attempt);
         // 「ん」の後ろのな行を、いつも n 2 つで打つ癖(「minnagaannai」→「みんなが案内」)。何か所あっても 1 回と数える。
         for fixed in triple_n(typed) {
             let reading = crate::hira_to_kata(KanaTrace::new(&self.table, &fixed).kana());
@@ -275,6 +253,101 @@ impl TypoFixer {
         }
         self.add_kana_slips(typed_reading, &shortened, &mut best);
         in_order(best)
+    }
+
+    /// 離れた 2〜3 か所の打ち間違いを直した読み。1 か所ずつ直したもののうち、まわりだけを辞書で見てはっきり良くなるものを
+    /// 所ごとに集め、組み合わせる。どの 2 か所かを全部試すと 400 万通りになる。
+    fn several_fixes(
+        &self,
+        typed: &str,
+        typed_reading: &str,
+        rater: &mut Rater,
+    ) -> Vec<Hypothesis> {
+        let trace = KanaTrace::new(&self.table, typed);
+        let mut scorer = TypoScorer::new(self.channel);
+        let marks = style_marks(typed_reading);
+        // 直した読みに残ってよい子音の数。もう 1 か所の打ち間違いの分は、残っていてよい。
+        let letters = |reading: &str| reading.bytes().filter(u8::is_ascii_alphabetic).count();
+        let left = letters(trace.kana());
+        let with_edit = |keys: &str, edit: &Edit| {
+            let mut out = keys[..edit.from].to_owned();
+            out.extend(edit.with().iter().copied().map(char::from));
+            out.push_str(&keys[edit.to..]);
+            out
+        };
+        let mut good: Vec<(f64, Edit)> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        each_edit(typed.as_bytes(), &mut |from, to, with| {
+            let edit = Edit::new(from, to, with);
+            let chars: Vec<char> = with.iter().copied().map(char::from).collect();
+            let reading = trace.replaced(from, to, &chars);
+            if reading.is_empty()
+                || reading == typed_reading
+                || letters(&reading) > left
+                || style_marks(&reading) > marks
+            {
+                return;
+            }
+            let channel = scorer.log_ratio(typed, &with_edit(typed, &edit));
+            let hypothesis = Hypothesis {
+                reading,
+                channel,
+                ..Hypothesis::default()
+            };
+            let Some(rating) = (channel.is_finite().then(|| rater.beside(&hypothesis, NEAR)))
+                .flatten()
+                .filter(|rating| *rating > 0.0)
+            else {
+                return;
+            };
+            match seen.entry(hypothesis.reading) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    let old = &mut good[*at.get()];
+                    if old.0 < rating {
+                        *old = (rating, edit);
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(at) => {
+                    at.insert(good.len());
+                    good.push((rating, edit));
+                }
+            }
+        });
+        good.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // 所ごとにまとめる。
+        let mut places: Vec<Vec<Edit>> = Vec::new();
+        for (_, edit) in good {
+            let same = |p: &Vec<Edit>| p[0].from.abs_diff(edit.from) <= SAME_PLACE;
+            match places.iter().position(same) {
+                Some(at) if places[at].len() < FIXES_PER_PLACE => places[at].push(edit),
+                None if places.len() < PLACES => places.push(vec![edit]),
+                _ => {}
+            }
+        }
+        // 1 か所も直さないものから始めて、所ごとに、直さないか、どれかで直す。
+        let mut sets: Vec<Vec<&Edit>> = vec![Vec::new()];
+        for place in &places {
+            let more: Vec<Vec<&Edit>> = (sets.iter().filter(|set| set.len() < MOST_FIXES))
+                .flat_map(|set| place.iter().map(|edit| [&set[..], &[edit]].concat()))
+                .collect();
+            sets.extend(more);
+        }
+        (sets.into_iter().filter(|set| set.len() > 1))
+            .filter_map(|mut set| {
+                set.sort_by_key(|edit| std::cmp::Reverse(edit.from));
+                if set.windows(2).any(|w| w[1].to > w[0].from) {
+                    return None;
+                }
+                let keys = (set.iter()).fold(typed.to_owned(), |keys, e| with_edit(&keys, e));
+                let reading = self.reading_of(&keys)?;
+                let channel = scorer.log_ratio(typed, &keys);
+                (reading != typed_reading && channel.is_finite()).then(|| Hypothesis {
+                    reading,
+                    channel,
+                    ..Hypothesis::default()
+                })
+            })
+            .collect()
     }
 
     /// かなの単位の打ち間違い(同じかなを 2 度打つ・隣どうしのかなの入れ替え・濁点や「ゃゅょ」の抜け)を `best` に足す。ローマ字の
@@ -384,6 +457,9 @@ impl TypoFixer {
         let slips = self.hypotheses(typed, typed_reading);
         let mut few = mixed;
         few.extend(self.phrase_hypotheses(typed, typed_reading));
+        if !knobs::is_off("ASTERIA_ENGINE_SEVERAL_FIXES") {
+            few.extend(self.several_fixes(typed, typed_reading, &mut rater));
+        }
         self.plan(
             rater,
             (typed, typed_reading),
@@ -699,6 +775,65 @@ impl TypoFixer {
         };
         let (hypothesis, surface) = best.or_else(|| if converted { None } else { sure() })?;
         (surface != typed_surface).then(|| self.fixed(dict, &plan, hypothesis, surface))
+    }
+}
+
+/// キーの並びの、1 か所の直し方: `from..to` 番目のキーを、0〜2 個のキーに替える。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Edit {
+    from: usize,
+    to: usize,
+    keys: [u8; 2],
+    len: usize,
+}
+
+impl Edit {
+    fn new(from: usize, to: usize, with: &[u8]) -> Self {
+        let mut keys = [0; 2];
+        keys[..with.len()].copy_from_slice(with);
+        Self {
+            from,
+            to,
+            keys,
+            len: with.len(),
+        }
+    }
+
+    fn with(&self) -> &[u8] {
+        &self.keys[..self.len]
+    }
+}
+
+/// 1 か所だけ手を入れる直し方を、全部試す(`from..to` 番目のキーを、渡したキーに替える)。手を入れるのは英字と、伸ばす音の `-` だけ
+/// (足すのはどこにでも)。
+fn each_edit(typed: &[u8], attempt: &mut impl FnMut(usize, usize, &[u8])) {
+    let editable = |key: u8| key.is_ascii_lowercase() || key == b'-';
+    for (i, &key) in typed.iter().enumerate() {
+        if !editable(key) {
+            continue;
+        }
+        // 余分に打った(消す)。わざと伸ばした音は縮めない。
+        if !is_stretched(typed, i) {
+            attempt(i, i + 1, &[]);
+        }
+        // 隣どうしの入れ替え。
+        if let Some(&next) = typed.get(i + 1) {
+            if editable(next) && next != key {
+                attempt(i, i + 2, &[next, key]);
+            }
+        }
+        // 別のキーを打った(置き換え)。
+        if key != b'-' {
+            for c in (b'a'..=b'z').filter(|c| *c != key) {
+                attempt(i, i + 1, &[c]);
+            }
+        }
+    }
+    // 打ち抜けた(足す)。
+    for i in 0..=typed.len() {
+        for c in (b'a'..=b'z').chain(*b"-") {
+            attempt(i, i, &[c]);
+        }
     }
 }
 

@@ -230,6 +230,9 @@ static void try_load_cuda_addon(const char * dir, const wchar_t * wdir) {
 }
 #endif
 
+/* 使ってほしい GPU(名前。空なら自動)。select_best_gpu が見る。lm_lifecycle_lock の中で触る。 */
+static char g_wanted_gpu[256];
+
 #ifdef ASTERIA_LM_DYNAMIC
 static int is_cuda_name(const char * name) {
     return name != NULL && strncmp(name, "CUDA", 4) == 0;
@@ -303,6 +306,31 @@ static int resolve_runtime(lm_module llama, lm_module ggml, lm_module base) {
     return 1;
 }
 
+/* 機器 index の名前が want か。同じ GPU が 2 枚あるときは、2 枚目からを「名前 (2)」と呼ぶ
+ * (rewriter/llama_runtime.cc の GpuLabel と同じ決め方)。 */
+static int gpu_is_named(size_t index, const char * want) {
+    if (!g_dyn.p_dev_desc) return 0;
+    ggml_backend_dev_t dev = g_dyn.p_dev_get(index);
+    const char * desc = g_dyn.p_dev_desc(dev);
+    if (!desc) return 0;
+    const int cuda = is_cuda_name(g_dyn.p_dev_name ? g_dyn.p_dev_name(dev) : NULL);
+    int nth = 1;
+    for (size_t i = 0; i < index; i++) {
+        ggml_backend_dev_t other = g_dyn.p_dev_get(i);
+        if (g_dyn.p_dev_type(other) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        if (is_cuda_name(g_dyn.p_dev_name ? g_dyn.p_dev_name(other) : NULL) != cuda) continue;
+        const char * same = g_dyn.p_dev_desc(other);
+        if (same && strcmp(same, desc) == 0) nth++;
+    }
+    char label[256];
+    if (nth == 1) {
+        snprintf(label, sizeof(label), "%s", desc);
+    } else {
+        snprintf(label, sizeof(label), "%s (%d)", desc, nth);
+    }
+    return strcmp(label, want) == 0;
+}
+
 static void select_best_gpu(int use_gpu, int allow_integrated) {
     g_dyn.use_gpu = use_gpu;
     g_dyn.allow_integrated = allow_integrated;
@@ -331,6 +359,7 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
     size_t best_mem = 0;
     int best_is_cuda = 0;
     int picked_igpu = 0;
+    int best_wanted = 0;
 
     for (size_t i = 0; i < count; i++) {
         ggml_backend_dev_t dev = g_dyn.p_dev_get(i);
@@ -341,9 +370,11 @@ static void select_best_gpu(int use_gpu, int allow_integrated) {
         const char * dev_name = g_dyn.p_dev_name ? g_dyn.p_dev_name(dev) : NULL;
         int cur_cuda = is_cuda_name(dev_name);
         size_t rank = total_b + (cur_cuda ? cuda_pref : 0);
-        /* 同じ専用 GPU が CUDA と Vulkan で見えた場合は CUDA を優先 (ADR 0088) */
-        if (!best || rank > best_rank) {
+        /* 利用者が選んだ GPU が先。同じ専用 GPU が CUDA と Vulkan で見えた場合は CUDA を優先 (ADR 0088) */
+        const int wanted = g_wanted_gpu[0] != '\0' && gpu_is_named(i, g_wanted_gpu);
+        if (!best || wanted > best_wanted || (wanted == best_wanted && rank > best_rank)) {
             best = dev;
+            best_wanted = wanted;
             best_rank = rank;
             best_mem = total_b;
             best_is_cuda = cur_cuda;
@@ -446,6 +477,12 @@ static int32_t asteria_lm_init_runtime_locked(const char * dir, int use_gpu, int
     return 0;
 }
 
+void asteria_lm_want_gpu(const char * name) {
+    lm_lifecycle_lock();
+    snprintf(g_wanted_gpu, sizeof(g_wanted_gpu), "%s", name ? name : "");
+    lm_lifecycle_unlock();
+}
+
 int32_t asteria_lm_init_runtime(const char * dir, int use_gpu, int allow_integrated) {
     lm_lifecycle_lock();
     int32_t rc = asteria_lm_init_runtime_locked(dir, use_gpu, allow_integrated);
@@ -485,6 +522,73 @@ const char * asteria_lm_gpu_name(void) {
     return g_dyn.active ? g_dyn.gpu_name : "";
 }
 
+#ifdef _WIN32
+/* GPU weights are immutable. Contexts, KV and scratch stay private to each caller.
+ * All pool operations run under g_lm_lifecycle_lock, including the first load.
+ * No reference is held by the pool itself (idle unload must still work). */
+typedef struct {
+    struct llama_model * model;
+    ggml_backend_dev_t device;
+    BY_HANDLE_FILE_INFORMATION file;
+    unsigned refs;
+} shared_weights;
+static shared_weights weights[8];
+
+static int same_file(const BY_HANDLE_FILE_INFORMATION * a, const BY_HANDLE_FILE_INFORMATION * b) {
+    return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+           a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow &&
+           a->nFileSizeHigh == b->nFileSizeHigh && a->nFileSizeLow == b->nFileSizeLow &&
+           CompareFileTime(&a->ftLastWriteTime, &b->ftLastWriteTime) == 0;
+}
+
+static struct llama_model * pooled_load(const char * path, struct llama_model_params params) {
+    wchar_t name[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, name, 1024)) return NULL;
+    HANDLE h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    shared_weights * slot = NULL;
+    if (GetFileInformationByHandle(h, &info) && (info.nFileIndexHigh || info.nFileIndexLow)) {
+        for (size_t i = 0; i < sizeof(weights)/sizeof(weights[0]); i++) {
+            shared_weights * w = &weights[i];
+            if (!w->model) slot = w;
+            else if (w->device == params.devices[0] && same_file(&w->file, &info)) {
+                w->refs++;
+                CloseHandle(h);
+                return w->model;
+            }
+        }
+    }
+    struct llama_model * model = slot ? g_dyn.p_model_load_from_file(path, params) : NULL;
+    if (model) {
+        slot->model = model;
+        slot->device = params.devices[0];
+        slot->file = info;
+        slot->refs = 1;
+    }
+    CloseHandle(h);
+    return model;
+}
+
+/* Optional ABI for Mozc. Reject different llama DLLs/devices and older clients. */
+__declspec(dllexport) struct llama_model * asteria_gpu_acquire_v1(
+        const char * path, ggml_backend_dev_t device, fn_llama_model_load_from_file loader) {
+    struct llama_model * model = NULL;
+    lm_lifecycle_lock();
+    if (path && device && g_dyn.active && g_dyn.use_gpu && device == g_dyn.gpu_dev &&
+            loader == g_dyn.p_model_load_from_file) {
+        struct llama_model_params params = g_dyn.p_model_default_params();
+        ggml_backend_dev_t devs[] = { device, NULL };
+        params.devices = devs;
+        params.n_gpu_layers = 999;
+        params.load_mode = LLAMA_LOAD_MODE_NONE;
+        model = pooled_load(path, params);
+    }
+    lm_lifecycle_unlock();
+    return model;
+}
+#endif
+
 struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
     lm_lifecycle_lock();
     struct llama_model * model = NULL;
@@ -501,7 +605,10 @@ struct llama_model * asteria_lm_load(const char * path, int vocab_only) {
         } else {
             params.n_gpu_layers = 0;
         }
-        model = g_dyn.p_model_load_from_file(path, params);
+#ifdef _WIN32
+        if (params.n_gpu_layers == 999 && !params.vocab_only) model = pooled_load(path, params);
+#endif
+        if (!model) model = g_dyn.p_model_load_from_file(path, params);
     } else {
         struct llama_model_params params = llama_model_default_params();
         params.vocab_only = vocab_only != 0;
@@ -516,12 +623,29 @@ void asteria_lm_free(struct llama_model * model) {
     if (!model) return;
     lm_lifecycle_lock();
     if (g_dyn.active) {
+#ifdef _WIN32
+        for (size_t i = 0; i < sizeof(weights)/sizeof(weights[0]); i++) {
+            if (weights[i].model != model) continue;
+            if (--weights[i].refs) {
+                lm_lifecycle_unlock();
+                return;
+            }
+            weights[i].model = NULL;
+            break;
+        }
+#endif
         g_dyn.p_model_free(model);
     } else {
         llama_model_free(model);
     }
     lm_lifecycle_unlock();
 }
+
+#ifdef _WIN32
+__declspec(dllexport) void asteria_gpu_release_v1(struct llama_model * model) {
+    asteria_lm_free(model);
+}
+#endif
 
 int32_t asteria_lm_n_vocab(const struct llama_model * model) {
     if (g_dyn.active) {

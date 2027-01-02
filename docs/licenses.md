@@ -7,7 +7,7 @@
 
 | 構成要素 | ライセンス | 備考 |
 | --- | --- | --- |
-| Asteria のソースコード(Mozc への変更 `mozc/patches`、`crates`、道具) | AGPL-3.0-only | Copyright (C) 2026 aruiki, stemstudio.jp。`LICENSE`。2026-12-02 から(それより前に公開した版は Apache-2.0 OR MIT のまま) |
+| Asteria のソースコード(Mozc への変更 `mozc/patches`、`crates`、道具) | AGPL-3.0-only | Copyright (C) 2026 aruiki, stemstudio.dev。`LICENSE`。2026-12-02 から(それより前に公開した版は Apache-2.0 OR MIT のまま)。Mac 版は、全文をアプリの `Contents/Resources/LICENSE` に入れ、インストーラーの使用許諾の画面でも見せる |
 | キーマップ・ローマ字表(`data/keymaps`、`data/romaji/ms-ime.tsv`) | AGPL-3.0-only | 本プロジェクトで作成 |
 | Mozc のローマ字表にだけある打ち方(`data/romaji/mozc-extra.tsv`) | BSD-3-Clause(Copyright Google Inc.) | google/mozc の `data/preedit/romanji-hiragana.tsv` から、MS-IME の表と違うものだけを抜き出した。著作権の表示は Mozc と同じ |
 | Mozc の元のコード | BSD-3-Clause(Google) | Asteria の変更を当てても、Mozc の部分は元のライセンスのまま |
@@ -27,15 +27,19 @@
 | 新しい固有名詞の辞書(name_lexicon.tsv) | CC BY-SA(Wikipedia日本語版の執筆者) | utuhiro78/mozcdic-ut-jawiki、コミット cd3c637e で固定(`mozc/tools/stage_ut_lexicon.py` が SHA-256 を確かめる) | Mozc の辞書と短文の追加語彙にない(読み, 表記)だけを選び、品詞(固有名詞・一般)と固定のコストを付けて同梱。加工した辞書も CC BY-SA |
 | 単漢字の追加分(single_kanji_extra.tsv、variant_rule.txt の後半) | Unicode License v3(Copyright 1991-2026 Unicode, Inc.) | Unicode 17.0.0 の Unihan.zip(`mozc/tools/gen_single_kanji_extra.py` が SHA-256 を確かめる) | 元の一覧にない字の読みと異体字の関係。全文は `NOTICE-third-party.txt` |
 | Qt 6.9.1 | LGPL-3.0 | Mozc のビルド手順(`build_qt.py`) | 動的リンク(Qt6*.dll)。差し替えられる。差し替え方とソースの入手先は `NOTICE-third-party.txt`、LGPL-3.0 が取り込む GPL-3.0 の全文は `LICENSE-GPL-3.0.txt`(Qt のソースの `LICENSES/GPL-3.0-only.txt`) |
+| Qt 6.9.1(Mac 版) | LGPL-3.0 | Mozc のビルド手順(`build_qt.py`) | 動的リンク(framework と dylib)。`qyieldcpu.h` に macOS の SDK でビルドできるようにする修正(QTBUG-145239)を加える。差し替え方(署名し直す)とソースの入手先は、Mac 用の `NOTICE-third-party.txt`(`mozc/patches/mac` の `src/data/asteria_mac`) |
 | Llama-3.1-Swallow-8B-v0.5 Q4_K_M・Q3_K_M(Unreal・High の判定役) | Llama 3.1 Community License・Gemma Terms of Use(tokyotech-llm。「Built with Llama」) | Hugging Face の aruiki/Llama-3.1-Swallow-8B-v0.5-GGUF@a6258e14(元の規約の文面を同じ場所に置いた。版と SHA-256 を `rewriter/asteria_model_catalog.cc` で固定) | MSI に同梱しない。設定画面から利用者が受け取る(docs/adr/0086、カード 90) |
 | Qwen3-4B・Qwen3-8B(試して採らなかった追加の AI) | Apache-2.0(Qwen) | 表に載せない | 配らない |
 | Microsoft Edge WebView2 SDK 1.0.3179.45 | BSD-3-Clause 相当(Copyright Microsoft Corporation) | NuGet `Microsoft.Web.WebView2`(Mozc パッチの `MODULE.bazel` で SHA-256 固定) | `WebView2LoaderStatic.lib` を `mozc_tool.exe` に静的リンク(HTML の設定画面、docs/adr/0084)。WebView2 の実行環境は同梱しない。全文は `NOTICE-third-party.txt` |
 | llama.cpp / ggml | MIT | Windowsビルドb11259(Vulkan、固定SHA)。ggml-base.dllだけ同じ固定ソースにメモリ確保失敗の修正を加えてBazelで再構築 | 実行時に読み込むDLL。変更はMozcパッチ内`src/bazel/llama_oom.patch`。`ggml-rpc.dll`は入れない(REQ-15-1、作業カード41)。`ggml-cpu-sapphirerapids.dll`も入れない(モデルを片付けるたびに落ちるため、docs/adr/0123) |
+| llama.cpp / ggml(Mac 版) | MIT | `third_party/llama.cpp`(b11259)を `mozc/tools/mac/build_llama.sh` で作る(Metal と CPU) | 実行時に読み込む dylib。変更は `llama_oom.patch` と `mozc/tools/mac/llama_metal_exit.patch`。全文は `LICENSE-llama.cpp.txt` |
+| Rust のライブラリ(Mac 版のエンジン) | MIT、Apache-2.0、Unicode-3.0、ISC、Unlicense、Zlib | `Cargo.lock` | `asteria_engine.dylib` に静的リンク。一覧と全文は、エンジンを作るときに `mozc/tools/mac/make_rust_licenses.py` が `LICENSE-rust-crates.txt` にまとめる(全文がないものがあれば止まる) |
 | LLVM OpenMP ランタイム(`libomp.dll`) | Apache-2.0 WITH LLVM-exception | llama.cpp の公式 Windows ビルドに含まれる | 全文は `LICENSE-llvm-openmp.txt`(llvm-project llvmorg-20.1.0 の `openmp/LICENSE.TXT`) |
 | zenz-v2.5-small | CC BY-SA 4.0(Keita Miwa。元は ku-nlp/gpt2-small-japanese-char) | `training/zenz/fetch.sh`(版と SHA-256 を固定) | q8_0 に量子化して同梱。`NOTICE-zenz.txt` |
 | genmai-310M | CC BY-SA 4.0(subdiox。zenz-v2.5-medium © Keita Miwa の追加学習。元は ku-nlp/gpt2-medium-japanese-char) | `training/genmai/fetch.sh`(版 143e574c と SHA-256 を固定)、`training/genmai/convert.py` | q8_0 に量子化して同梱。変換の中心(docs/adr/0085)。`NOTICE-zenz.txt` |
 | zenz-v2.5-native-generator-20261017 | CC BY-SA 4.0 | zenz-v2.5-smallを追加学習。training/contrastive/native_generator.jsonでSHAを固定 | Q8_0、追加候補生成専用。NOTICE-zenz.txtに元モデル・変更点を表示 |
 | mitsume-v1-medium・mitsume-engine | Apache-2.0(sizumita)。`lexicon.dict` は Mozc(BSD-3-Clause)と SudachiDict(Apache-2.0)から作られたもの。DLL は ggml(MIT)を含む | `training/mitsume/fetch.sh`(版 45bda2ec と SHA-256 を固定)、`training/mitsume/build_dll.sh`(コミット 2eb50237 を固定。Windows で advapi32 をつなぐ修正を当てる) | GPU のない PC の変換(docs/adr/0096)。追加パッケージ `AsteriaMitsume64.msi`(どの PC にも入る。GPU のある PC では設定の Eco で使う)に `mitsume_ggml.dll` と `mitsume` フォルダ(元の LICENSE・README と NOTICE-mitsume.txt)を入れる。`NOTICE-third-party.txt` |
+| mitsume-v1-medium の `english.dat`(Mac 版) | Apache-2.0(sizumita) | `mozc/tools/mac/build_models.sh`(版と SHA-256 は `training/mitsume/` と同じ) | 変換には使わず、英単語の出やすさの表だけを変えずに同梱する(docs/adr/0128)。元の LICENSE と `NOTICE-mitsume.txt` を同じフォルダに入れる |
 | TinySwallow-1.5B | Apache-2.0(Sakana AI) | `training/llm/make.sh`(版を固定) | Q5_K_M に量子化して同梱。`NOTICE-tinyswallow.txt` |
 | カタカナ語英字辞典 / Asteriaカタカナ英語辞書 | CC-BY-SA-3.0 | KEINOS/google-ime-user-dictionary-ja-en、7d241dafcf6ee1f9eafefc0ae7a929c095860246。Mozc MODULE.bazelで各ファイルのSHA-256を固定 | カタカナ語英字辞典コミュニティ・KEINOS・EDICT/EDRDGへ帰属。正規化・読み検査・説明部分除去・重複除去・表記補完・最大4表記へ加工。MSIにAsteriaEnglish.tsv、AsteriaEnglish-source.json、NOTICE-katakana-english.txtを同梱。加工後もCC-BY-SA-3.0 |
 | Microsoft Visual C++ ランタイム | Visual Studio のライセンス | MSVC | 再配布が認められたもの |

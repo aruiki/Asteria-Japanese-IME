@@ -20,6 +20,7 @@ pub struct LlamaContext {
 extern "C" {
     fn asteria_lm_init();
     fn asteria_lm_init_runtime(dir: *const c_char, use_gpu: c_int, allow_integrated: c_int) -> i32;
+    fn asteria_lm_want_gpu(name: *const c_char);
     fn asteria_lm_using_dynamic() -> i32;
     fn asteria_lm_has_gpu() -> i32;
     fn asteria_lm_gpu_is_integrated() -> i32;
@@ -104,6 +105,11 @@ pub fn init_runtime(dir: Option<&CStr>, use_gpu: bool, allow_integrated: bool) -
     let p = dir.map_or(std::ptr::null(), CStr::as_ptr);
     // SAFETY: dir が Some の場合は NUL 終端文字列であり呼び出し中有効。
     unsafe { asteria_lm_init_runtime(p, c_int::from(use_gpu), c_int::from(allow_integrated)) != 0 }
+}
+
+pub fn want_gpu(name: &CStr) {
+    // SAFETY: name は NUL 終端文字列で、C 側は呼び出しの中で写し終える。
+    unsafe { asteria_lm_want_gpu(name.as_ptr()) }
 }
 
 pub fn using_dynamic() -> bool {

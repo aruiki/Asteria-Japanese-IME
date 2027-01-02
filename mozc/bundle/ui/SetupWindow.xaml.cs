@@ -3,7 +3,10 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Navigation;
 using WixToolset.BootstrapperApplicationApi;
@@ -14,15 +17,18 @@ namespace Asteria.Setup
     {
         private readonly AsteriaBA _ba;
         private readonly SetupModel _m;
+        private bool _confirming;  // 「中止しますか?」を出している
+        private bool _canceling;   // 中止を頼んだ。戻し終えるまで待つ
 
-        public SetupWindow(AsteriaBA ba) : this(ba, ba.Model) { }
+        public SetupWindow(AsteriaBA ba) : this(ba, ba.Model, SetupTheme.WindowsIsLight(), SystemParameters.HighContrast) { }
 
         // プレビュー(Preview.cs)は ba なしで作る。
-        internal SetupWindow(AsteriaBA ba, SetupModel model)
+        internal SetupWindow(AsteriaBA ba, SetupModel model, bool light, bool highContrast)
         {
             _ba = ba;
             _m = model;
             InitializeComponent();
+            SetupTheme.Apply(Resources, light, highContrast);
             _m.PropertyChanged += OnModelChanged;
             Refresh();
         }
@@ -39,30 +45,34 @@ namespace Asteria.Setup
 
         internal void Refresh()
         {
-            VersionRun.Text = string.IsNullOrEmpty(_m.Version) ? "" : $"{_m.Version}";
-            DetectText.Text = _m.DetectText;
-            // NVIDIA の高速化は黙って入れる(利用者の依頼、2026-11-25: 表示しなくてよい)。
-            DetectChip.Visibility = Visibility.Collapsed;
-            ProgressTitle.Text = _m.ProgressTitle;
-            StatusText.Text = _m.Status;
-            PercentText.Text = $"{Math.Max(0, Math.Min(100, _m.Percent))}%";
-            DetailText.Text = _m.Detail;
+            bool running = _m.Page == SetupPage.Progress;
+            if (!running) _confirming = false;  // 確かめている間に終わったら、結果を出す
+
+            VersionText.Text = $"日本語入力 {_m.Version}".TrimEnd();
+            StatusText.Text = _canceling ? "中止中" : _m.Status;
             UpdateRemaining();
             SuccessTitle.Text = _m.SuccessTitle;
-            SuccessText.Text = _m.SuccessText;
-            RestartText.Visibility = _m.RestartRequired ? Visibility.Visible : Visibility.Collapsed;
-            ErrorText.Text = _m.ErrorText;
+            SetText(SuccessText, _m.SuccessText);
+            ErrorTitle.Text = _m.ErrorTitle;
+            SetText(ErrorText, _m.ErrorText);
             SetBar(_m.Percent);
 
             Show(LoadingPage, _m.Page == SetupPage.Loading);
             Show(InstallPage, _m.Page == SetupPage.Install);
             Show(ModifyPage, _m.Page == SetupPage.Modify);
-            Show(ProgressPage, _m.Page == SetupPage.Progress);
+            Show(ProgressPage, running && !_confirming);
+            Show(ConfirmPage, running && _confirming);
             Show(SuccessPage, _m.Page == SetupPage.Success);
             Show(FailurePage, _m.Page == SetupPage.Failure);
-            CloseButton.Visibility = _m.Page == SetupPage.Progress ? Visibility.Hidden : Visibility.Visible;
-            if (_m.Page == SetupPage.Progress && !_tips.IsEnabled) StartTips();
-            if (_m.Page != SetupPage.Progress) _tips.Stop();
+            CloseButton.Visibility = running ? Visibility.Hidden : Visibility.Visible;
+            CancelButton.IsEnabled = !_canceling;
+        }
+
+        // 文が空なら、行ごと詰める。
+        private static void SetText(TextBlock block, string text)
+        {
+            block.Text = text;
+            block.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         // 残り時間は、受け取り始めてからの経過時間と受け取った割合から見積もる(1 秒ごとに書き直す)。
@@ -73,12 +83,13 @@ namespace Asteria.Setup
 
         private void UpdateRemaining()
         {
-            if (_m.Page != SetupPage.Progress || _m.DownloadPercent < 0 || _m.DownloadPercent >= 100)
+            bool running = _m.Page == SetupPage.Progress && !_canceling;
+            if (!running || _m.DownloadPercent < 0 || _m.DownloadPercent >= 100)
             {
                 _clock.Stop();
                 _progressStart = null;
                 // 入れている間は、Windows がファイルを確かめ終えるまで、進み具合が動かないことがある(#509)。
-                RemainingText.Text = _m.Page == SetupPage.Progress && _m.DownloadPercent >= 100 ? "数分かかることがあります" : "";
+                RemainingText.Text = running && _m.DownloadPercent >= 100 ? "残り数分" : "";
                 return;
             }
             if (_progressStart == null)
@@ -94,30 +105,9 @@ namespace Asteria.Setup
 
         private void OnClock(object sender, EventArgs e) => UpdateRemaining();
 
-        private readonly System.Windows.Threading.DispatcherTimer _tips =
-            new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-        private int _tip = new Random().Next(SetupModel.Tips.Length);
-
-        // ヒントを 6 秒ごとに入れ替える(消えて、次がふわっと出る)。
-        private void StartTips()
-        {
-            TipText.Text = SetupModel.Tips[_tip];
-            _tips.Tick -= OnTip;
-            _tips.Tick += OnTip;
-            _tips.Start();
-        }
-
-        private void OnTip(object sender, EventArgs e)
-        {
-            var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
-            fadeOut.Completed += (s, a) =>
-            {
-                _tip = (_tip + 1) % SetupModel.Tips.Length;
-                TipText.Text = SetupModel.Tips[_tip];
-                TipText.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
-            };
-            TipText.BeginAnimation(OpacityProperty, fadeOut);
-        }
+        // Windows の設定で動きを切っている人には、動かさない。
+        private static Duration Motion(int milliseconds) =>
+            TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? milliseconds : 0);
 
         // 画面を切り替えるときは、ふわっと出す(0.18 秒)。
         private static void Show(UIElement page, bool visible)
@@ -126,18 +116,25 @@ namespace Asteria.Setup
             page.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (visible)
             {
-                page.BeginAnimation(OpacityProperty,
-                    new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = new QuadraticEase() });
+                page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, Motion(180)) { EasingFunction = new QuadraticEase() });
             }
         }
 
-        private void SetBar(int percent)
+        private void SetBar(int percent) =>
+            Bar.BeginAnimation(RangeBase.ValueProperty,
+                new DoubleAnimation(Math.Max(0, Math.Min(100, percent)), Motion(250)) { EasingFunction = new QuadraticEase() });
+
+        // いちばん押してほしいボタンは、指すと虹が少し流れる(設定画面のボタンと同じ)。
+        private void OnGoEnter(object sender, MouseEventArgs e) => Flow((Button)sender, SetupTheme.GoHoverStart, SetupTheme.GoHoverEnd);
+        private void OnGoLeave(object sender, MouseEventArgs e) => Flow((Button)sender, SetupTheme.GoStart, SetupTheme.GoEnd);
+
+        private static void Flow(Button button, Point start, Point end)
         {
-            double total = ((FrameworkElement)Bar.Parent).ActualWidth;
-            if (total <= 0) total = 360;
-            double target = total * Math.Max(0, Math.Min(100, percent)) / 100.0;
-            Bar.BeginAnimation(WidthProperty,
-                new DoubleAnimation(target, TimeSpan.FromMilliseconds(250)) { EasingFunction = new QuadraticEase() });
+            if (!(button.Background is LinearGradientBrush brush)) return;  // ハイコントラスト
+            if (brush.IsFrozen) button.Background = brush = brush.Clone();
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            brush.BeginAnimation(LinearGradientBrush.StartPointProperty, new PointAnimation(start, Motion(500)) { EasingFunction = ease });
+            brush.BeginAnimation(LinearGradientBrush.EndPointProperty, new PointAnimation(end, Motion(500)) { EasingFunction = ease });
         }
 
         private void OnDrag(object sender, MouseButtonEventArgs e)
@@ -151,17 +148,28 @@ namespace Asteria.Setup
 
         private void OnCancel(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, "セットアップをやめますか?", "Asteria日本語入力",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            {
-                _ba.Cancel();
-                CancelButton.IsEnabled = false;
-            }
+            Confirm(true);
+            ContinueButton.Focus();
+        }
+
+        private void OnContinue(object sender, RoutedEventArgs e) => Confirm(false);
+
+        private void OnConfirmCancel(object sender, RoutedEventArgs e)
+        {
+            _ba.Cancel();
+            _canceling = true;
+            Confirm(false);
+        }
+
+        internal void Confirm(bool confirming)
+        {
+            _confirming = confirming;
+            Refresh();
         }
 
         private void OnClose(object sender, RoutedEventArgs e) => Close();
 
-        private void OnLicense(object sender, RequestNavigateEventArgs e)
+        private void OnLink(object sender, RequestNavigateEventArgs e)
         {
             Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
             e.Handled = true;

@@ -9,7 +9,7 @@
 ふだんの鍵(既定の --key pc)は、公開に使う PC の TPM の中にだけある。取り出せないので、写しも盗み出しもできず、署名できるのは
 その PC のその利用者だけ。PC が壊れたときのために、合い言葉を付けた予備の鍵(PEM)を別の場所に置く。
 
-  python mozc/tools/sign_update.py make v5.13.0 --percent 10 --msi <確かめた Asteria64.msi> --out notice.txt
+  python mozc/tools/sign_update.py make v5.24.0 --percent 10 --msi <確かめた Asteria64.msi> --change "変更点" --change "変更点" --out notice.txt
   python mozc/tools/sign_update.py publish notice.txt    # ここで知らせ始める。1 日待って報告がなければ --percent 100 でもう一度
   python mozc/tools/sign_update.py stop                  # まだ知らせていない人へ知らせるのを止める
 
@@ -67,13 +67,24 @@ if ($env:ASTERIA_KEY_ACTION -eq 'sign') {
 """
 
 
-def body(version: str, build: str, percent: int = 100) -> bytes:
+# 知らせる窓に出す変更点の数と長さの上限(crates/asteria-updater/src/info.rs と同じ)。
+MAX_CHANGES = 3
+MAX_CHANGE_CHARS = 40
+
+
+def body(version: str, build: str, percent: int = 100, changes: list[str] | None = None) -> bytes:
     if not 1 <= percent <= 100:
         raise ValueError("割合は 1〜100")
+    changes = changes or []
+    if len(changes) > MAX_CHANGES:
+        raise ValueError(f"変更点は {MAX_CHANGES} つまで")
+    for change in changes:
+        if change != change.strip() or not 1 <= len(change) <= MAX_CHANGE_CHARS or not change.isprintable():
+            raise ValueError(f"変更点は 1 行 {MAX_CHANGE_CHARS} 文字まで: {change!r}")
     base = f"https://github.com/{REPO}/releases"
     lines = ["asteria-update 2", f"version {version}", f"build {build}", f"url {base}/download/v{version}/{SETUP}",
-             f"notes {base}/tag/v{version}", f"percent {percent}"]
-    return ("\n".join(lines) + "\n").encode("ascii")
+             f"notes {base}/tag/v{version}", f"percent {percent}", *(f"change {c}" for c in changes)]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def raw_signature(der: bytes) -> bytes:
@@ -161,15 +172,15 @@ def public_key(key: pathlib.Path | str) -> str:
     return der[-64:].hex()
 
 
-def make(tag: str, msi: pathlib.Path, key: pathlib.Path | str, out: pathlib.Path, percent: int) -> None:
+def make(tag: str, msi: pathlib.Path, key: pathlib.Path | str, out: pathlib.Path, percent: int, changes: list[str]) -> None:
     release = json.loads(check_release.run(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"]))
     if release["draft"] or release["prerelease"]:
         raise SystemExit(f"{tag} は正式版ではない")
     if SETUP not in [a["name"] for a in release["assets"]]:
         raise SystemExit(f"{tag} に {SETUP} がない")
-    data = body(tag.removeprefix("v"), check_release.msi_version(msi), percent)
+    data = body(tag.removeprefix("v"), check_release.msi_version(msi), percent, changes)
     out.write_bytes(signed(data, key))
-    print(out.read_text(encoding="ascii"))
+    print(out.read_text(encoding="utf-8"))
 
 
 def publish(file: pathlib.Path) -> None:
@@ -193,6 +204,7 @@ def main() -> int:
     m.add_argument("tag")
     m.add_argument("--percent", type=int, required=True, help="知らせる PC の割合。はじめは 10、報告がなければ 100")
     m.add_argument("--msi", type=pathlib.Path, required=True)
+    m.add_argument("--change", action="append", default=[], help=f"知らせる窓に出す変更点(1 つ {MAX_CHANGE_CHARS} 文字まで、{MAX_CHANGES} つまで)")
     m.add_argument("--key", default=PC_KEY, help="秘密鍵の PEM。既定の pc は、この PC の TPM の中の鍵")
     m.add_argument("--out", type=pathlib.Path, default=pathlib.Path(NOTICE))
     p = sub.add_parser("publish")
@@ -204,7 +216,7 @@ def main() -> int:
     args = ap.parse_args()
     downloads = check_release.DOWNLOADS_REPO
     if args.command == "make":
-        make(args.tag, args.msi, args.key, args.out, args.percent)
+        make(args.tag, args.msi, args.key, args.out, args.percent, args.change)
     elif args.command == "publish":
         publish(args.file)
         print("知らせ始めた")

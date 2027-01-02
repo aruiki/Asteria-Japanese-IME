@@ -45,9 +45,6 @@ namespace Asteria.Setup
 
     public sealed class AsteriaBA : BootstrapperApplication
     {
-        // NVIDIA の高速化を入れる条件(AsteriaSetup.wxs の InstallCondition と同じ)。
-        public const string CudaCondition = "NvCudaVersion >= v32.0.15.8000";
-
         private IEngine _engine;
         private IBootstrapperCommand _command;
         private Dispatcher _dispatcher;
@@ -136,20 +133,18 @@ namespace Asteria.Setup
         protected override void OnDetectComplete(DetectCompleteEventArgs args)
         {
             base.OnDetectComplete(args);
-            bool cuda = _engine.EvaluateCondition(CudaCondition);
             _dispatcher.Invoke(() =>
             {
-                Model.WithCuda = cuda;
                 Model.Installed = _installed;
                 if (args.Status < 0)
                 {
-                    Fail(args.Status, null);
+                    Fail(args.Status);
                     return;
                 }
                 // ARM 版の Windows では動かない。1 GB 以上を受け取ってから MSI に断られる前に、ここで知らせる(#509)。
                 if (_command.Action != LaunchAction.Uninstall && !_installed && !Supported())
                 {
-                    Fail(unchecked((int)0x80070661), "この PC では使えません。Asteria は 64 ビット(x64)の Windows 10・11 用で、ARM 版の Windows には対応していません。");
+                    Fail(unchecked((int)0x80070661), "この PC では使えません", "64 ビット(x64)の Windows 10・11 用");
                     return;
                 }
                 // 対話でないとき、またはアンインストールを頼まれたときは、そのまま進める。
@@ -173,7 +168,7 @@ namespace Asteria.Setup
             base.OnPlanComplete(args);
             if (args.Status < 0)
             {
-                _dispatcher.Invoke(() => Fail(args.Status, null));
+                _dispatcher.Invoke(() => Fail(args.Status));
                 return;
             }
             IntPtr hwnd = IntPtr.Zero;
@@ -189,15 +184,14 @@ namespace Asteria.Setup
         {
             base.OnExecutePackageBegin(args);
             // 高速化(AsteriaCuda)も本体と同じ言い方にする(NVIDIA の話は出さない。利用者の依頼、2026-11-25)。
-            string text = _planned == LaunchAction.Uninstall ? "アンインストールしています" : "インストールしています";
             _dispatcher.Invoke(() =>
             {
                 Model.DownloadPercent = 100;  // もう受け取り終えている。残り時間は出さない
-                Model.Status = text;
+                Model.Status = Model.ActionName + "中";
             });
         }
 
-        // --- いま何をしているか(段階と、扱っているファイル) ---
+        // --- いま何をしているか ---
 
         // MSI はインストールのときに受け取る(docs/adr/0092)。受け取っている間は大きさの進み具合を出す。
         private readonly PackageSizes _sizes = PackageSizes.Load();
@@ -208,7 +202,7 @@ namespace Asteria.Setup
         {
             base.OnCacheAcquireBegin(args);
             _downloading = args.Action == CacheOperation.Download;
-            Phase(_downloading ? "ダウンロードしています" : "準備しています", "");
+            Phase(_downloading ? "ダウンロード中" : "準備中");
         }
 
         // 受け取るかどうかは、手元にファイルがあるかを調べた後に決まる。Begin のときは、まだ決まっていない(#509)。
@@ -216,7 +210,7 @@ namespace Asteria.Setup
         {
             base.OnCacheAcquireResolving(args);
             _downloading = args.Action == CacheResolveOperation.Download;
-            if (_downloading) Phase("ダウンロードしています", "");
+            if (_downloading) Phase("ダウンロード中");
         }
 
         protected override void OnCacheAcquireProgress(CacheAcquireProgressEventArgs args)
@@ -226,13 +220,8 @@ namespace Asteria.Setup
             {
                 long done = args.Progress, total = args.Total;
                 _sizes.Report(args.PackageOrContainerId, ref done, ref total);
-                string detail = ProgressText.Bytes(done, total);
                 int percent = (int)Math.Min(99, done * 100 / total);
-                _dispatcher.BeginInvoke(new Action(() =>
-                {
-                    Model.Detail = detail;
-                    Model.DownloadPercent = percent;
-                }));
+                _dispatcher.BeginInvoke(new Action(() => Model.DownloadPercent = percent));
             }
             if (_canceled) args.Cancel = true;
         }
@@ -247,7 +236,7 @@ namespace Asteria.Setup
         protected override void OnCacheVerifyBegin(CacheVerifyBeginEventArgs args)
         {
             base.OnCacheVerifyBegin(args);
-            Phase(_downloading ? "受け取ったファイルを確かめています" : "ファイルを確かめています", "");
+            Phase("確認中");
         }
 
         protected override void OnExecuteMsiMessage(ExecuteMsiMessageEventArgs args)
@@ -256,23 +245,11 @@ namespace Asteria.Setup
             if (args.MessageType == InstallMessage.ActionStart)
             {
                 string phase = ProgressText.ForAction(args.Message, _planned == LaunchAction.Uninstall);
-                if (phase != null) Phase(phase, "");
-            }
-            else if (args.MessageType == InstallMessage.ActionData)
-            {
-                string file = ProgressText.FileIn(args.Message);
-                if (file != null) _dispatcher.BeginInvoke(new Action(() => Model.Detail = file));
+                if (phase != null) Phase(phase);
             }
         }
 
-        private void Phase(string status, string detail)
-        {
-            _dispatcher.BeginInvoke(new Action(() =>
-            {
-                Model.Status = status;
-                Model.Detail = detail;
-            }));
-        }
+        private void Phase(string status) => _dispatcher.BeginInvoke(new Action(() => Model.Status = status));
 
         protected override void OnProgress(ProgressEventArgs args)
         {
@@ -306,10 +283,9 @@ namespace Asteria.Setup
                 Model.RestartRequired = args.Restart == ApplyRestart.RestartRequired;
                 if (args.Status < 0)
                 {
-                    string message = _canceled ? "セットアップをやめました。"
-                        : _downloadFailed ? "ダウンロードできませんでした。インターネットにつながっているか確かめて、もう一度お試しください。"
-                        : null;
-                    Fail(args.Status, message);
+                    if (_canceled || Canceled(args.Status)) Fail(args.Status, Model.ActionName + "を中止", "");
+                    else if (_downloadFailed) Fail(args.Status, "ダウンロード失敗", "インターネット接続を確認");
+                    else Fail(args.Status);
                     return;
                 }
                 _exitCode = 0;
@@ -346,10 +322,16 @@ namespace Asteria.Setup
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
 
-        private void Fail(int status, string message)
+        /// <summary>利用者がやめたか(「いいえ」を選んだ管理者の確認と、Windows Installer の画面での中止)。</summary>
+        private static bool Canceled(int status) => status == unchecked((int)0x800704C7) || status == unchecked((int)0x80070642);
+
+        // 原因が分からないときは、調べられるようにエラーの番号を出す。
+        private void Fail(int status, string title = null, string text = null)
         {
             _exitCode = status;
-            if (message != null) Model.ErrorText = message;
+            Model.ErrorTitle = title ?? Model.ActionName + "失敗";
+            if (text != null) Model.ErrorText = text;
+            else if (Model.ErrorText == "") Model.ErrorText = $"エラー 0x{status:X8}";
             Model.Page = SetupPage.Failure;
             if (!Interactive) _dispatcher.InvokeShutdown();
         }
