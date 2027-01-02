@@ -55,6 +55,11 @@ mkdir -p \
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 cp "$MACOS_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+for lproj in "$MACOS_DIR/Resources/"*.lproj; do
+  if [[ -d "$lproj" ]]; then
+    cp -R "$lproj" "$APP_BUNDLE/Contents/Resources/"
+  fi
+done
 
 # Rust 成果物 (スタンドアロン単一プロセス構成: libasteria_engine_ffi.dylib と任意の asteria-dictc)
 RUST_RELEASE_DIR="${RUST_RELEASE_DIR:-$REPO_ROOT/target/release}"

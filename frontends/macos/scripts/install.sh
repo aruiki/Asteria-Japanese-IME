@@ -20,6 +20,13 @@ mkdir -p "$INSTALL_DIR"
 rm -rf "$INSTALL_DIR/Asteria.app"
 cp -R "$APP_BUNDLE" "$INSTALL_DIR/Asteria.app"
 
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREGISTER" ]]; then
+  echo "==> LaunchServices の登録を更新中..."
+  "$LSREGISTER" -u "$APP_BUNDLE" >/dev/null 2>&1 || true
+  "$LSREGISTER" -f "$INSTALL_DIR/Asteria.app" >/dev/null 2>&1 || true
+fi
+
 echo "==> 既存の Asteria プロセスを再起動中..."
 pkill -x "Asteria" >/dev/null 2>&1 || true
 
