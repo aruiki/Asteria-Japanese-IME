@@ -75,7 +75,8 @@ runtime="$src/data/asteria_mac"
 "$py" "$root/mozc/tools/set_msi_version.py" "$src/version.bzl" --version-file "$root/mozc/VERSION"
 
 # --- 2. Mozc の依存 ---
-(cd "$src" && "$py" build_tools/update_deps.py)
+# Android の部品(約 4 GB)は、Mac 版では使わない。
+(cd "$src" && "$py" build_tools/update_deps.py --nondk)
 if xcodebuild -version > /dev/null 2>&1; then
   # 前に作った Qt に、macOS の見た目の部品(パッチの build_qt.py で作る)がなければ、作り直す。
   [ -f "$src/third_party/qt/plugins/styles/libqmacstyle.dylib" ] || (
@@ -106,11 +107,12 @@ fi
 mozc/tools/mac/build_llama.sh
 mozc/tools/mac/build_models.sh
 mozc/tools/mac/build_engine.sh
+mozc/tools/mac/build_updater.sh
 bash data/dict-src/fetch.sh
 cp "$data/short_lexicon.tsv" "$data/name_lexicon.tsv" data/dict-src/mozc/
 cargo run --release --locked -p asteria-dictc -- data/dict-src/mozc target/asteria/system.dict
 
-cp target/mac/runtime/*.dylib target/mac/runtime/LICENSE-{llama.cpp,rust-crates}.txt "$runtime/"
+cp target/mac/runtime/*.dylib target/mac/runtime/LICENSE-{llama.cpp,rust-crates}.txt target/mac/runtime/asteria_updater "$runtime/"
 cp target/kotori/{zenz-v2.5-small-q8_0,genmai-310M-q8_0,tinyswallow-1.5b-q5_k_m}.gguf "$runtime/"
 cp LICENSE "$runtime/LICENSE"  # Asteria 本体の使用許諾(AGPL-3.0)。アプリと、インストーラーの最初の画面に入る
 mkdir -p "$runtime/mitsume"

@@ -8,6 +8,8 @@
 v<VERSION>(正式版)が既にあれば、どの段階も失敗させる(同じ VERSION で出すと版が戻るため。
 次は mozc/VERSION を上げる)。
 
+Mac 版(--mac、docs/adr/0144)は mac-v<VERSION>-beta.N。いつもプレリリースで、Latest にしない。Windows 版の版とは関係なく出せる。
+
 使い方(ワークフローから): python mozc/tools/release_tag.py --channel rc [--repo URL] [--notes FILE]
   標準出力に TAG=…、PRERELEASE=…、MAKE_LATEST=… を書く($GITHUB_ENV にそのまま足せる)。
 """
@@ -39,6 +41,15 @@ def next_release(base: str, channel: str, tags: list[str]) -> dict:
     }
 
 
+def next_mac_beta(base: str, tags: list[str]) -> dict:
+    """Mac 版の試験版。Windows 版のリンクは Latest を指しているので、Latest には決してしない。"""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", base):
+        raise ValueError(f"mozc/VERSION は X.Y.Z の形にする: {base}")
+    pattern = re.compile(rf"mac-v{re.escape(base)}-beta\.(\d+)")
+    nums = [int(m.group(1)) for t in tags if (m := pattern.fullmatch(t))]
+    return {"TAG": f"mac-v{base}-beta.{max(nums, default=0) + 1}", "PRERELEASE": "true", "MAKE_LATEST": "false"}
+
+
 def check_notes(channel: str, notes: str) -> None:
     """正式版のリリースノートに、ベータ版の案内や、前の版の変更が残っていないか。"""
     if channel == "stable" and "ベータ版" in notes:
@@ -63,11 +74,16 @@ def main() -> int:
     ap.add_argument("--channel", default="beta", choices=CHANNELS)
     ap.add_argument("--repo", default="https://github.com/aruiki/Asteria-Japanese-IME")
     ap.add_argument("--notes", default=str(root / "mozc" / "release-notes.md"))
+    ap.add_argument("--mac", action="store_true", help="Mac 版の試験版(--channel と --notes は使わない)")
+    ap.add_argument("--version-file", type=pathlib.Path, default=root / "mozc" / "VERSION")
     args = ap.parse_args()
-    base = (root / "mozc" / "VERSION").read_text(encoding="utf-8").strip()
+    base = args.version_file.read_text(encoding="utf-8").strip()
     try:
-        check_notes(args.channel, pathlib.Path(args.notes).read_text(encoding="utf-8"))
-        rel = next_release(base, args.channel, remote_tags(args.repo))
+        if args.mac:
+            rel = next_mac_beta(base, remote_tags(args.repo))
+        else:
+            check_notes(args.channel, pathlib.Path(args.notes).read_text(encoding="utf-8"))
+            rel = next_release(base, args.channel, remote_tags(args.repo))
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1

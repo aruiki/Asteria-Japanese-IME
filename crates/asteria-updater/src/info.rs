@@ -19,6 +19,25 @@
 
 /// 1 行目。形を変えるときは数を上げる(古い版は知らない形を無視する)。
 const HEADER: &str = "asteria-update 2";
+/// Mac の情報(`mac-notice.txt`)の 1 行目。中身の形は同じで、`url` は pkg を指す(docs/adr/0145)。
+/// Windows の情報と取り違えないように、1 行目を変える。
+const MAC_HEADER: &str = "asteria-mac-update 2";
+/// 署名を確かめる公開鍵(P-256 の X と Y)。どれか 1 つで確かめられればよい(2 つ目は予備の鍵)。
+/// 1 つ目は公開に使う PC の TPM の中の鍵(2026-12-24 に作った。`sign_update.py public-key` で出る)。
+pub const PUBLIC_KEYS: &[[u8; 64]] = &[[
+    0xc9, 0x7c, 0x9b, 0x05, 0x70, 0x21, 0x15, 0xf5, 0xa5, 0xa9, 0x10, 0x3b, 0x8b, 0x1c, 0xd0, 0xa9,
+    0xe3, 0x9c, 0xf9, 0x75, 0xee, 0x24, 0x85, 0x2c, 0x3f, 0x17, 0xf3, 0xe9, 0x62, 0xd7, 0xf1, 0x64,
+    0x44, 0x59, 0x37, 0xcf, 0xbe, 0x20, 0xa5, 0x27, 0xe4, 0x3a, 0x53, 0x07, 0xba, 0x2e, 0xf4, 0xbb,
+    0x5f, 0xb3, 0xb2, 0x30, 0x04, 0x34, 0xd0, 0xc9, 0x97, 0xe6, 0xc0, 0x02, 0x62, 0xcc, 0x76, 0xd7,
+]];
+/// Mac の情報の署名を確かめる公開鍵。Windows とは別の、Mac 版を作っている人の鍵(docs/adr/0145)。
+/// `mozc/tools/mac/sign_notice.py new-key` で出る。
+pub const MAC_PUBLIC_KEYS: &[[u8; 64]] = &[[
+    0x51, 0x03, 0x14, 0xc3, 0xcc, 0xed, 0x2c, 0x93, 0x88, 0xbf, 0x76, 0xfb, 0x1a, 0xaf, 0x0d, 0xa8,
+    0x75, 0x70, 0x9e, 0x80, 0xc7, 0x41, 0x68, 0xca, 0x4d, 0x09, 0x52, 0x4a, 0x33, 0x93, 0xa0, 0x25,
+    0xc3, 0x10, 0xac, 0x03, 0x68, 0x06, 0x4b, 0x4f, 0xfd, 0x84, 0x69, 0x1f, 0x19, 0x4b, 0x62, 0x88,
+    0xc3, 0x04, 0x9d, 0xca, 0x7d, 0xa6, 0x38, 0xf8, 0xe9, 0x8f, 0x41, 0x18, 0xa0, 0xc4, 0x9d, 0xea,
+]];
 /// 情報のファイルの大きさの上限。これより大きいものは読まない。
 pub const MAX_INFO_BYTES: usize = 16 * 1024;
 /// Setup と説明を置く場所。署名の中の URL でも、ここ以外なら使わない。
@@ -98,9 +117,18 @@ pub fn split_signature(file: &[u8]) -> Option<(&[u8], [u8; 64])> {
 
 /// 署名を確かめた後の本文を読む。知らない形・足りない項目・決めた場所以外の URL なら `None`。
 pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
+    parse_with(HEADER, body)
+}
+
+/// Mac の情報を読む。
+pub fn parse_mac_body(body: &[u8]) -> Option<UpdateInfo> {
+    parse_with(MAC_HEADER, body).filter(|info| info.url.ends_with(".pkg"))
+}
+
+fn parse_with(header: &str, body: &[u8]) -> Option<UpdateInfo> {
     let text = std::str::from_utf8(body).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != HEADER {
+    if lines.next()? != header {
         return None;
     }
     let (mut version, mut build, mut url, mut notes, mut percent) = (None, None, None, None, None);
@@ -149,7 +177,7 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
         && info
             .version
             .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'.');
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b));
     (version_ok && trusted_url(&info.url) && trusted_url(&info.notes)).then_some(info)
 }
 
@@ -217,6 +245,28 @@ mod tests {
         for (i, edit) in broken.iter().enumerate() {
             assert_eq!(parse_body(&body(edit)), None, "{i} 番目");
         }
+    }
+
+    #[test]
+    fn mac_and_windows_notices_are_not_mixed_up() {
+        let mac = |t: &str| t.replace("asteria-update 2", "asteria-mac-update 2");
+        let pkg = |t: &str| mac(t).replace("Asteria-Setup.exe", "Asteria.pkg");
+        let info = parse_mac_body(&body(pkg));
+        assert!(info.is_some_and(|i| i.url.ends_with("/v5.13.0/Asteria.pkg")));
+        assert_eq!(parse_body(&body(pkg)), None);
+        assert_eq!(parse_mac_body(&body(str::to_owned)), None);
+        assert_eq!(parse_mac_body(&body(mac)), None);
+        // Mac は試験版も知らせる。
+        let beta = parse_mac_body(&body(|t| {
+            pkg(t).replace("version 5.13.0", "version 5.13.0-beta.2")
+        }));
+        assert_eq!(beta.map(|i| i.version).as_deref(), Some("5.13.0-beta.2"));
+    }
+
+    #[test]
+    fn mac_notices_have_their_own_keys() {
+        assert!(!MAC_PUBLIC_KEYS.is_empty(), "Mac 用の公開鍵がない");
+        assert!(MAC_PUBLIC_KEYS.iter().all(|k| !PUBLIC_KEYS.contains(k)));
     }
 
     #[test]
