@@ -7789,10 +7789,10 @@ index 0000000..d20d0f2
 +#endif  // MOZC_MAC_ASTERIA_PROOFREAD_H_
 diff --git a/src/mac/asteria_proofread.mm b/src/mac/asteria_proofread.mm
 new file mode 100644
-index 0000000..47a65c8
+index 0000000..04e0206
 --- /dev/null
 +++ b/src/mac/asteria_proofread.mm
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,559 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +#import "mac/asteria_proofread.h"
 +
@@ -8234,6 +8234,13 @@ index 0000000..47a65c8
 +    checks_ = NO;
 +    return;
 +  }
++  if (now == nil) {
++    // 文が消えて文書が短くなると、前の長さでは読めないアプリがある。変換中の字のすぐ後ろで文書が終わっていれば、消えている。
++    const NSRange range = NSMakeRange(selection_.location, [shown length]);
++    if ([client_ length] == static_cast<NSInteger>(NSMaxRange(range))) {
++      now = Read(client_, range);
++    }
++  }
 +  if (![now hasPrefix:shown]) {
 +    return;  // 読めないか、前の候補のまま
 +  }
@@ -8347,10 +8354,10 @@ index 0000000..47a65c8
 +@end
 diff --git a/src/mac/asteria_proofread_test.mm b/src/mac/asteria_proofread_test.mm
 new file mode 100644
-index 0000000..5f89179
+index 0000000..a6e32eb
 --- /dev/null
 +++ b/src/mac/asteria_proofread_test.mm
-@@ -0,0 +1,1001 @@
+@@ -0,0 +1,1040 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の校正の試験。画面に出さない本物の NSTextView と、本物の変換(小さな辞書)を入力部につなぐ。
 +// どの終わり方でも、文が消えないこと、二重に入らないこと、間違いのほかの字が変わらないことを確かめる。
@@ -8380,6 +8387,7 @@ index 0000000..5f89179
 +#include "protocol/config.pb.h"
 +#include "protocol/renderer_command.pb.h"
 +#include "renderer/renderer_interface.h"
++#include "absl/strings/str_cat.h"
 +#include "session/session_handler.h"
 +#include "testing/gmock.h"
 +#include "testing/gunit.h"
@@ -8395,6 +8403,7 @@ index 0000000..5f89179
 +@property(nonatomic) BOOL hidesMarkedRange;  // 変換中の字の場所を答えない
 +@property(nonatomic) BOOL ignoresRange;      // 書き換える場所の指定を無視する
 +@property(nonatomic) BOOL losesInsertion;    // 確定した字を受け取らない
++@property(nonatomic) BOOL refusesOutside;    // 文書の終わりより先まで聞かれたら、答えない
 +@property(nonatomic) NSTimeInterval delay;   // 字を書き換えるのが、頼まれてからこの秒数だけ遅れる
 +@property(nonatomic) NSUInteger readLimit;   // 1 回に読める字数。0 なら限りがない
 +@property(nonatomic) NSUInteger startedAt;   // 変換を始める前に選んでいた所
@@ -8429,6 +8438,9 @@ index 0000000..5f89179
 +  return self.view.string.length;
 +}
 +- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
++  if (self.refusesOutside && NSMaxRange(range) > self.view.string.length) {
++    return nil;
++  }
 +  if (self.readLimit > 0 && range.length > self.readLimit) {
 +    range.length = self.readLimit;
 +  }
@@ -9128,6 +9140,40 @@ index 0000000..5f89179
 +    EXPECT_EQ(Notice(), "このアプリでは校正できないので、元に戻しました");
 +    EXPECT_EQ(Document(), "前。明日は来れる。汚名挽回だ。後。");
 +    EXPECT_EQ(Marked(), "");
++  }
++}
++
++// 選んだ文が文書の最後にあると、消えた後の文書は、前の長さでは読めない。答えを返さないアプリでも気づいて、元に戻す。
++TEST_F(AsteriaProofreadTest, RestoresTheTextAtTheEndOfTheDocument) {
++  client_.ignoresRange = YES;
++  for (const bool refuses : {false, true}) {
++    for (NSString *text in @[ @"明日は来れる。汚名挽回だ。", @"汚名挽回だ。", @"明日は来れる" ]) {
++      SCOPED_TRACE(absl::StrCat(refuses, " ", text.UTF8String));
++      client_.refusesOutside = refuses;
++      Write(@"前。", text, @"");
++      renderer_commands_.clear();
++      Start();
++      EXPECT_EQ(Notice(), "このアプリでは校正できないので、元に戻しました");
++      EXPECT_EQ(Document(), std::string("前。") + text.UTF8String);
++      EXPECT_EQ(Marked(), "");
++    }
++  }
++}
++
++// 正しく動くアプリなら、文書の最後でも元に戻さない。
++TEST_F(AsteriaProofreadTest, DoesNotRestoreTheTextAtTheEndOfTheDocument) {
++  client_.refusesOutside = YES;
++  for (NSString *text in @[ @"明日は来れる。汚名挽回だ。", @"汚名挽回だ。", @"汚名挽回" ]) {
++    SCOPED_TRACE(text.UTF8String);
++    Write(@"前。", text, @"");
++    renderer_commands_.clear();
++    Start();
++    Wait(0.3);
++    EXPECT_EQ(Notice(), "");
++    EXPECT_NE(Marked(), "");
++    EXPECT_EQ(Document(), std::string("前。") + text.UTF8String);
++    Escape();
++    EXPECT_EQ(Document(), std::string("前。") + text.UTF8String);
 +  }
 +}
 +
