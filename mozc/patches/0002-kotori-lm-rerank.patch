@@ -37143,10 +37143,10 @@ index 000000000..c02bbad42
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..5e8530cbf
+index 000000000..feab6adbc
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
-@@ -0,0 +1,597 @@
+@@ -0,0 +1,600 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +
@@ -37203,16 +37203,18 @@ index 000000000..5e8530cbf
 +namespace gui {
 +namespace {
 +
-+// 設定画面だけに使う名前(.invalid は実在しない名前と決まっている。外へは問い合わせない)。
-+constexpr char kOrigin[] = "https://settings.asteria.invalid";
-+constexpr char kStartPage[] = "https://settings.asteria.invalid/index.html";
++// 設定画面だけに使う名前(.localhost は、いつもこの PC を指すと決まっている。外へは問い合わせない)。
++constexpr char kOrigin[] = "https://settings.asteria.localhost";
++constexpr char kStartPage[] = "https://settings.asteria.localhost/index.html";
 +#ifdef _WIN32
 +// Asteria: 画面はすべて mozc_tool の中のファイルで、外から取る物はない。表示部品が自分のためにする通信(部品の更新、
-+// 実験の設定、診断)もさせないよう、名前を引けなくし、裏の通信を切る(#541、docs/adr/0137)。
++// 実験の設定、代わりの経路を探すこと)もさせない(#541、docs/adr/0137)。
 +constexpr wchar_t kNoNetwork[] =
-+    L"--host-resolver-rules=\"MAP * ~NOTFOUND\" --proxy-server=direct:// "
 +    L"--disable-background-networking --disable-component-update "
-+    L"--disable-domain-reliability --disable-sync --no-pings";
++    L"--no-proxy-server";
++// 表示部品が自分の状態を覚えるファイル(データの置き場の中)。これが残っていると、次に開いたときから Microsoft の
++// サーバーへ 1 つつなぐので、開く前に消す。画面が覚えること(前に見ていたページ)は、別のファイルにある。
++constexpr char kWebViewState[] = "EBWebView/Local State";
 +#endif  // _WIN32
 +// 埋め込んだ HTML などの置き場(kotori_web_settings.qrc)。
 +constexpr char kResourceRoot[] = ":/kotori_settings/";
@@ -37315,6 +37317,7 @@ index 000000000..5e8530cbf
 +  const HWND hwnd = reinterpret_cast<HWND>(winId());
 +  const QString data = QString::fromStdString(FileUtil::JoinPath(
 +      SystemUtil::GetUserProfileDirectory(), "webview2"));
++  QFile::remove(QDir(data).filePath(kWebViewState));
 +  const auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
 +  options->put_AdditionalBrowserArguments(kNoNetwork);
 +  // 落ちたときの記録を Microsoft へ送らない。
@@ -37746,14 +37749,14 @@ index 000000000..5e8530cbf
 +}  // namespace mozc
 diff --git a/src/gui/config_dialog/kotori_web_settings.h b/src/gui/config_dialog/kotori_web_settings.h
 new file mode 100644
-index 000000000..34b0449e5
+index 000000000..c2889fadf
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.h
 @@ -0,0 +1,82 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML で作った設定画面を、Edge の表示部品(WebView2)で開く窓(docs/adr/0084)。
 +//
-+// 画面の HTML・CSS・JS は mozc_tool に埋め込み、https://settings.asteria.invalid/ という名前で
++// 画面の HTML・CSS・JS は mozc_tool に埋め込み、https://settings.asteria.localhost/ という名前で
 +// この窓の中だけに出す。ネットワークには出ない。WebView2 が使えない PC では、今までの Qt の
 +// 設定画面を開く(config_dialog_libmain.cc)。
 +
