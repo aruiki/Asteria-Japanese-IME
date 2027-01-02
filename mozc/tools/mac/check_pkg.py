@@ -3,7 +3,7 @@
 
 - アプリと削除用のアプリの署名が壊れていない。
 - 版が version.bzl と同じ。
-- AI のモデルと、Asteria 本体の使用許諾の全文が入っている。インストーラーの画面にも全文が出る。
+- AI のモデルと、新しい版を確かめる部品と、Asteria 本体の使用許諾の全文が入っている。インストーラーの画面にも全文が出る。
 - プログラムが全部 Apple シリコンで動き(Qt の部品は Intel 用も含む)、対応する macOS が決めた版より新しくない。
 - 作った人のフォルダーの名前が残っていない。
 
@@ -76,6 +76,8 @@ def check(pkg: pathlib.Path, src: pathlib.Path, forbid: list[str]) -> list[str]:
         files = [p for p in top.rglob("*") if p.is_file() and not p.is_symlink()]
         names = {p.name for p in files}
         bad += [f"AI のモデルがない: {m}" for m in MODELS if m not in names]
+        if "asteria_updater" not in names:
+            bad.append("新しい版を確かめる部品(asteria_updater)がない")
         license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
         if not (contents / "Resources/LICENSE").is_file() or (contents / "Resources/LICENSE").read_text(encoding="utf-8") != license_text:
             bad.append("アプリの中の LICENSE が、リポジトリのものと違う")

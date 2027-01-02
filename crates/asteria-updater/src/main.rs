@@ -25,8 +25,157 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let code = match args.as_slice() {
+        ["--check"] => mac_app::check_in_background(),
+        ["--check", "--settings"] => mac_app::check_for_settings(false),
+        ["--check", "--now"] => mac_app::check_for_settings(true),
+        _ => 1,
+    };
+    std::process::ExitCode::from(code)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {}
+
+/// Mac(docs/adr/0145)。launchd が 1 時間ごとに `--check` で起こし、設定画面が `--settings` と `--now` で起こす。
+/// 終了コードは Windows と同じ。
+#[cfg(target_os = "macos")]
+mod mac_app {
+    use asteria_updater::info::UpdateInfo;
+    use asteria_updater::mac;
+    use asteria_updater::policy::{enabled, CheckState};
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const NOTHING_NEW: u8 = 0;
+    const FAILED: u8 = 1;
+    const FOUND: u8 = 10;
+    const TURNED_OFF: u8 = 12;
+
+    struct Here {
+        contents: PathBuf,
+        profile: PathBuf,
+        state: CheckState,
+    }
+
+    impl Here {
+        fn open() -> Option<Self> {
+            let (contents, profile) = (mac::contents_dir()?, mac::profile_dir()?);
+            let state = CheckState::parse(&read(&profile.join("update-state.txt")));
+            Some(Self {
+                contents,
+                profile,
+                state,
+            })
+        }
+
+        fn enabled(&self) -> bool {
+            enabled(&read(&self.profile.join("update.ini")))
+        }
+
+        fn save(&self) {
+            let file = self.profile.join("update-state.txt");
+            let _ = std::fs::write(file, self.state.to_text());
+        }
+
+        /// 公開中の版が、入っている版より新しければ、その情報。
+        fn newer(&self) -> Result<Option<UpdateInfo>, u8> {
+            let have = mac::installed_build(&self.contents).ok_or(FAILED)?;
+            let info = mac::fetch_info().ok_or(FAILED)?;
+            Ok((info.build > have).then_some(info))
+        }
+
+        /// 少しずつ知らせる版で、この Mac の番が来ているか。くじの数は、この Mac の中だけに残す。
+        fn in_turn(&mut self, info: &UpdateInfo) -> bool {
+            self.state.in_turn(info.build, info.percent, || {
+                (RandomState::new().build_hasher().finish() % 100) as u8
+            })
+        }
+    }
+
+    fn read(file: &Path) -> String {
+        std::fs::read_to_string(file).unwrap_or_default()
+    }
+
+    pub fn check_in_background() -> u8 {
+        let Some(mut here) = Here::open() else {
+            return FAILED;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if !here.enabled() {
+            return TURNED_OFF;
+        }
+        if !here.state.due(now) {
+            return NOTHING_NEW;
+        }
+        // 受け取れなかったときも時刻は残す。
+        here.state.last_check = now;
+        let code = match here.newer() {
+            Err(code) => code,
+            Ok(None) => NOTHING_NEW,
+            Ok(Some(info)) => {
+                if here.in_turn(&info)
+                    && here.state.told != Some(info.build)
+                    && open_notice(&here.contents, &info.to_notice()).is_ok()
+                {
+                    here.state.told = Some(info.build);
+                }
+                FOUND
+            }
+        };
+        here.save();
+        code
+    }
+
+    pub fn check_for_settings(by_hand: bool) -> u8 {
+        let Some(mut here) = Here::open() else {
+            return FAILED;
+        };
+        if !by_hand && !here.enabled() {
+            return TURNED_OFF;
+        }
+        let info = match here.newer() {
+            Err(code) => return code,
+            Ok(None) => return NOTHING_NEW,
+            Ok(Some(info)) => info,
+        };
+        // 自分で確かめたときは、くじに関係なく教える。
+        if !by_hand {
+            let in_turn = here.in_turn(&info);
+            here.save();
+            if !in_turn {
+                return NOTHING_NEW;
+            }
+        }
+        let _ = std::io::stdout().write_all(info.to_notice().as_bytes());
+        FOUND
+    }
+
+    /// 知らせるパネルを出す。中身は標準入力で渡す(ほかのプログラムが書き換えられる場所に置かない)。
+    fn open_notice(contents: &Path, text: &str) -> std::io::Result<()> {
+        let tool = contents.join("Resources/ConfigDialog.app/Contents/MacOS/ConfigDialog");
+        let mut child = Command::new(tool)
+            .arg("--mode=update_notice")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        match child.stdin.take() {
+            Some(mut input) => input.write_all(text.as_bytes()),
+            None => Ok(()),
+        }
+    }
+}
 
 #[cfg(windows)]
 mod app {
