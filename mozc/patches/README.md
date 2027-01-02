@@ -59,9 +59,13 @@ Mac だけのファイル:
 | ファイル | 目的 |
 | --- | --- |
 | `mac/mozc_imk_input_controller.*` | AI の答えを待って取り直す。確定を待つ間のキーの順番を守る。セキュア入力の間は学習しない。前の文を最大 256 文字読む |
+| `mac/KeyCodeMap.*` | Control+Shift+文字を小文字にそろえ、Control+Shift+R(再変換)を効かせる |
 | `mac/asteria_text_area.*` | 変換中の文字が何行目まであるかをアプリに聞く(候補の窓を重ねないため) |
+| `mac/asteria_mistake_mark.*`、`mac/asteria_mark_window.*` | 言葉の間違いの点線。場所をアプリに聞き、透明なウィンドウで重ねて描く |
+| `mac/asteria_multi_type.*` | MultiType の入力部の側。ターミナル・エディター・そのほかのアプリを見分け、かな・英数キーに合わせる |
+| `mac/asteria_proofread.*` | 書き終えた文章の校正。選んだ文章を、アプリの入力欄で 1 文ずつ(ページでは全体を 1 つで)開く |
 | `gui/asteria_mac/*` | SwiftUI の設定画面(`settings_ui/`)と、その読み書き。Mac の GPU・AI の状態・メモリ。Qt の窓の見た目 |
-| `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない |
+| `renderer/mac/*` | 候補の窓と用例の窓を macOS の見た目にし、変換中の文字に重ならない所に置く。「思考中...」の行は選べない。校正の結果を短く知らせる(`asteria_notice`) |
 | `data/images/mac/*` | 入力メニューの 1 色のアイコンと、それを描くスクリプト |
 | `base/mac/mac_util.mm`、`*/Info.plist`、`build_tools/tweak_info_plist*.py` | 名前と ID |
 | `mac/BUILD.bazel`、`mac/*.py`、`mac/installer/*`、`mac/Uninstaller/*`、`mac/ActivatePane/*`、`data/asteria_mac/*` | pkg と同梱物。AI のモデルは別の部品にし、アプリだけの更新用の pkg も作る。入れ替えと削除のときに、launchd の古い登録を外す。変換サーバーと候補の窓は、アプリと同じ優先度(`ProcessType`)で動かす |
@@ -79,6 +83,7 @@ Windows と共通のファイル:
 | `gui/about_dialog/*`、`gui/dictionary_tool/*` | 暗い配色でも読めるようにする |
 | `MODULE.bazel`、`bazel/BUILD.qt.bazel`、`build_tools/build_qt.py` | SwiftUI と、Qt の macOS のスタイルの部品を使う |
 | `renderer/BUILD.bazel` | 上の候補の窓の部品と試験 |
+| `session/BUILD.bazel`、`engine/BUILD.bazel` | 校正の試験(`//mac:asteria_proofread_test`)から、本物の変換を使えるようにする(`visibility` だけ) |
 | `rewriter/BUILD.bazel` | 英単語の表(`KotoriEnglish.tsv`)を pkg に入れられるようにする |
 | `base/const.h`、`base/system_util.cc`、`config.bzl` | 名前・ID・保存先 |
 | `build_defs.bzl`、`bazel/qt.bzl` | Mac のアプリを作るマクロで、`MozcConverter` などの名前を `AsteriaConverter` に替える(`server`・`renderer`・`gui/tool` の BUILD を変えないため) |
