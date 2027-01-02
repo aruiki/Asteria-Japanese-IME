@@ -8,7 +8,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$here/models/genmai-310M}"
 REPO="subdiox/genmai-310M"
-REVISION="143e574c6a25f545770461cc42e3c48baa89bc75"
+REVISION="4faabbb5329b66eeb527a4f475e82847fddbf584"
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha256() { sha256sum "$1" | cut -d' ' -f1; }

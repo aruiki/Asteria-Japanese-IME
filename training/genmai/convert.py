@@ -32,9 +32,9 @@ import convert_hf_to_gguf  # noqa: E402
 import gguf  # noqa: E402
 from conversion import base  # noqa: E402
 
-# genmai-310M のリビジョン 143e574c の tokenizer.json(training/genmai/genmai-310M.sha256)。
+# genmai-310M のリビジョン 4faabbb5 の tokenizer.json(training/genmai/genmai-310M.sha256)。
 TOKENIZER_SHA256 = "5f47a842d17ec6211bf243fc2f32b6ee12c9cbc00e68f9bbfdfd550b584c1838"
-REVISION = "143e574c6a25f545770461cc42e3c48baa89bc75"
+REVISION = "4faabbb5329b66eeb527a4f475e82847fddbf584"
 LICENSE = (
     "CC-BY-SA-4.0; genmai-310M (subdiox), fine-tuned from zenz-v2.5-medium (c) Keita Miwa, "
     "based on ku-nlp/gpt2-medium-japanese-char (CC-BY-SA-4.0)"
