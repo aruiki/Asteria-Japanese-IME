@@ -116,25 +116,37 @@
   for (const e of document.querySelectorAll("[data-src]")) e.src = `parts/${e.dataset.src}-${T}.png`;
   for (const e of document.querySelectorAll("[data-other]")) e.src = `parts/${e.dataset.other}-${T === "light" ? "dark" : "light"}.png`;
 
-  // [名前, ふつうの文 /801, 名前・専門用語・数字の多い文 /298, 名前を置く側, 作者の公表値(Asteria と重なるので、輪で描く)]
-  const D = [["Meltype", 782, 278, "r"], ["TEKITO", 769, 281, "l"], ["shunti IME", 767, 270, "r"], ["Microsoft IME", 738, 262, "r"],
-    ["Copilot Keyboard", 733, 254, "b"], ["Beki IME", 731, 255, "l"], ["Google日本語入力", 722, 222, "r"], ["Sweet IME", 702, 236, "r"],
-    ["Mozkey", 688, 196, "l"], ["Mozc", 688, 193, "r"], ["Asteria", 791, 292, "l"], ["Addy IME", 791, 291, "t", true]];
+  // 左は全体、右は右上だけを広げた図。o: 位置・大きさ・字・色。D: [名前, ふつうの文の正解数 /801, 名前の多い文の正解数 /298, 左の図での名前の側, 右の図での名前の側, 版]
+  function chart(D, o) {
+    const t = (s, X, Y, z, f, a = "") => `<text x="${X}" y="${Y}" font-size="${z}" fill="${f}" ${a}>${s}</text>`;
+    const zoomed = d => d[1] / 801 >= .95;
+    let s = `<defs><linearGradient id="pr"><stop offset="0" stop-color="#6366f1"/><stop offset=".52" stop-color="#8b5cf6"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs>`;
+    const panel = (b, x0, x1, y0, y1, xs, ys, big) => {
+      const x = p => b.x + (p - x0) / (x1 - x0) * b.w, y = p => b.y + b.h - (p - y0) / (y1 - y0) * b.h;
+      for (const p of ys) s += `<line x1="${b.x}" x2="${b.x + b.w}" y1="${y(p)}" y2="${y(p)}" stroke="${o.grid}"/>` + t(p + "%", b.x - o.fs * .5, y(p) + o.fs * .35, o.fs * .9, o.sub, 'text-anchor="end"');
+      for (const p of xs) s += `<line x1="${x(p)}" x2="${x(p)}" y1="${b.y}" y2="${b.y + b.h}" stroke="${o.grid}"/>` + t(p + "%", x(p), b.y + b.h + o.fs * 1.4, o.fs * .9, o.sub, 'text-anchor="middle"');
+      if (!big) s += `<rect x="${x(95)}" y="${y(100)}" width="${x(100) - x(95)}" height="${y(90) - y(100)}" rx="4" fill="${o.zone}" stroke="${o.accent}" stroke-width="1.5"/>`;
+      for (const d of D) {
+        if (big && !zoomed(d)) continue;
+        const a = d[0].startsWith("Asteria"), cx = x(100 * d[1] / 801), cy = y(100 * d[2] / 298), r = big ? o.r : o.r * .8, g = r + o.fs * .4, side = d[big ? 4 : 3];
+        s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${a ? "url(#pr)" : o.dot}"/>`;
+        if (!side) continue;
+        const z = o.fs * (a ? 1.12 : 1), at = { l: [cx - g, cy + z * .35, "end"], r: [cx + g, cy + z * .35, "start"], t: [cx, cy - g, "middle"], b: [cx, cy + g + z * .75, "middle"] }[side];
+        s += t(d[0] + (d[5] ? `<tspan font-size="${z * .78}" font-weight="400" dx="${z * .25}">${d[5]}</tspan>` : ""), at[0], at[1], z, a ? o.ink : o.sub, `text-anchor="${at[2]}" font-weight="${a ? 700 : 500}" stroke="${o.halo}" stroke-width="5" stroke-linejoin="round" paint-order="stroke"`);
+      }
+    };
+    panel(o.L, 84, 100, 60, 100, [85, 90, 95, 100], [60, 70, 80, 90, 100], false);
+    panel(o.R, 95, 100, 90, 100, [95, 96, 97, 98, 99, 100], [90, 92, 94, 96, 98, 100], true);
+    for (const [b, h] of [[o.L, "全体"], [o.R, "右上を拡大"]]) s += t(h, b.x, b.y - o.fs * 1, o.fs * 1.15, b === o.R ? o.accent : o.ink, 'font-weight="700"');
+    return s;
+  }
+  const D = [["Microsoft IME", 738, 262, "l", ""], ["Copilot Keyboard", 733, 254, "b", ""], ["Beki IME", 731, 255, "l", ""], ["Google日本語入力", 722, 222, "b", ""], ["Sweet IME", 702, 236, "b", ""],
+    ["Mozc", 688, 193, "r", ""], ["Meltype", 782, 278, "", "b", "1.8.0"], ["Mozkey", 782, 279, "", "t", "1.4.0・1.5秒後"], ["TEKITO", 769, 281, "", "t", "1.2.0"], ["shunti IME", 767, 270, "", "r", "0.8.5"],
+    ["Addy IME", 791, 291, "", "b", "1.4.0"], ["Asteria", 791, 292, "", "t", "5.18.1"]];
   const dark = T === "dark", INK = dark ? "#f5f5f7" : "#1d1d1f", SUB = dark ? "#b4b4bc" : "#5c5c63", GRID = dark ? "rgba(255,255,255,.1)" : "rgba(0,0,0,.08)",
     HALO = dark ? "#0d0d11" : "#f5f5f7", DOT = dark ? "#6e6e79" : "#b3b3ba";
-  const L = 100, R = 790, Tp = 92, B = 420, x = p => L + (p - 84) / 16 * (R - L), y = p => B - (p - 60) / 40 * (B - Tp);
   const t = (s, X, Y, z, f, o = "") => `<text x="${X}" y="${Y}" font-size="${z}" fill="${f}" ${o}>${s}</text>`;
-  let s = `<defs><linearGradient id="pr"><stop offset="0" stop-color="#6366f1"/><stop offset=".52" stop-color="#8b5cf6"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs>`;
-  for (const p of [60, 80, 100]) s += `<line x1="${L}" x2="${R}" y1="${y(p)}" y2="${y(p)}" stroke="${GRID}"/>` + t(p + "%", L - 14, y(p) + 6, 17, SUB, 'text-anchor="end"');
-  for (const p of [85, 90, 95, 100]) s += t(p + "%", x(p), B + 30, 17, SUB, 'text-anchor="middle"');
-  s += t("↑ 名前・専門用語・数字の多い文の正解率", 40, 50, 19, INK, 'font-weight="700"') + t("ふつうの文の正解率 →", R + 10, B + 66, 19, INK, 'font-weight="700" text-anchor="end"');
-  for (const d of D) {
-    const a = d[0] === "Asteria", cx = x(100 * d[1] / 801), cy = y(100 * d[2] / 298), r = a ? 14 : d[4] ? 19 : 9;
-    const at = { l: [cx - r - (a ? 15 : 9), cy + 6, "end"], r: [cx + r + 9, cy + 6, "start"], t: [cx, cy - r - 9, "middle"], b: [cx, cy + r + 21, "middle"] }[d[3]];
-    s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${a ? "url(#pr)" : d[4] ? "none" : DOT}" stroke="${d[4] ? SUB : HALO}" stroke-width="${d[4] ? 2.5 : 2}"/>` +
-      t(d[0], at[0], at[1], a ? 23 : 17, a ? INK : SUB, `text-anchor="${at[2]}" font-weight="${a ? 700 : 500}" stroke="${HALO}" stroke-width="5" stroke-linejoin="round" paint-order="stroke"`);
-  }
-  scatter.innerHTML = `<svg width="838" height="518" viewBox="0 0 838 518">${s}</svg>`;
+  scatter.innerHTML = `<svg width="838" height="518" viewBox="0 0 838 518">${chart(D, { L: { x: 78, y: 104, w: 296, h: 356 }, R: { x: 448, y: 104, w: 356, h: 356 }, fs: 16, r: 4.5, ink: INK, sub: SUB, dot: dark ? "#a1a1aa" : "#77777f", grid: GRID, halo: HALO, accent: dark ? "#a78bfa" : "#5b46e8", zone: dark ? "rgba(167,139,250,.12)" : "rgba(91,70,232,.07)" })}${t("縦：名前・専門用語・数字の多い文　横：ふつうの文の正解率", 40, 42, 18, INK, 'font-weight="700"')}</svg>`;
 
   // [問題集, 中身, Asteria(GPU あり), 公開されているほかの変換の最高, その名前]
   const C = [["AJIMEE-Bench v2", "628問", 86.8, 76.4, "mitsume nano"], ["MCK-Bench", "400組", 86.5, 76.2, "Exner LM 1.0"],
