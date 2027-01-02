@@ -25943,10 +25943,10 @@ index 000000000..40d593b85
 +}  // namespace mozc
 diff --git a/src/engine/asteria_switchless.cc b/src/engine/asteria_switchless.cc
 new file mode 100644
-index 000000000..344dc770f
+index 000000000..5a9b91444
 --- /dev/null
 +++ b/src/engine/asteria_switchless.cc
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,152 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "engine/asteria_switchless.h"
@@ -26004,6 +26004,11 @@ index 000000000..344dc770f
 +            ::GetProcAddress(module, "asteria_switchless_space_ends_word"));
 +    library.is_japanese_ = reinterpret_cast<decltype(&asteria_switchless_is_japanese)>(
 +        ::GetProcAddress(module, "asteria_switchless_is_japanese"));
++    library.split_kana_ = reinterpret_cast<decltype(&asteria_switchless_split_kana)>(
++        ::GetProcAddress(module, "asteria_switchless_split_kana"));
++    library.space_ends_word_kana_ =
++        reinterpret_cast<decltype(&asteria_switchless_space_ends_word_kana)>(
++            ::GetProcAddress(module, "asteria_switchless_space_ends_word_kana"));
 +    library.is_code_ = reinterpret_cast<decltype(&asteria_switchless_is_code)>(
 +        ::GetProcAddress(module, "asteria_switchless_is_code"));
 +    if (open == nullptr || library.split_ == nullptr || library.space_ends_word_ == nullptr ||
@@ -26020,13 +26025,18 @@ index 000000000..344dc770f
 +  std::vector<Piece> Split(const std::string& keys, const std::string& left) const override {
 +    uint32_t ends[kMaxPieces];
 +    uint8_t english[kMaxPieces];
-+    const size_t count =
-+        split_(self_, keys.c_str(), left.c_str(), 0, ends, english, kMaxPieces);
-+    std::vector<Piece> pieces;
-+    for (size_t i = 0; i < count; ++i) {
-+      pieces.push_back({ends[i], english[i] != 0});
-+    }
-+    return pieces;
++    return Pieces(ends, english,
++                  split_(self_, keys.c_str(), left.c_str(), 0, ends, english, kMaxPieces));
++  }
++
++  std::vector<Piece> SplitKana(const std::string& keys, const std::string& kana,
++                               const std::string& left) const override {
++    if (split_kana_ == nullptr) return {};
++    uint32_t ends[kMaxPieces];
++    uint8_t english[kMaxPieces];
++    return Pieces(ends, english,
++                  split_kana_(self_, keys.c_str(), kana.c_str(), left.c_str(), ends, english,
++                              kMaxPieces));
 +  }
 +
 +  bool IsJapanese(const std::string& keys, const std::string& left) const override {
@@ -26037,13 +26047,29 @@ index 000000000..344dc770f
 +    return space_ends_word_(self_, keys.c_str(), left.c_str()) != 0;
 +  }
 +
++  bool SpaceEndsWordKana(const std::string& keys, const std::string& kana,
++                         const std::string& left) const override {
++    return space_ends_word_kana_ != nullptr &&
++           space_ends_word_kana_(self_, keys.c_str(), kana.c_str(), left.c_str()) != 0;
++  }
++
 +  bool IsCode(const std::string& app, const std::string& title,
 +              const std::string* left) const override {
 +    return is_code_(app.c_str(), title.c_str(), left != nullptr ? left->c_str() : nullptr) != 0;
 +  }
 +
 + private:
++  static std::vector<Piece> Pieces(const uint32_t* ends, const uint8_t* english, size_t count) {
++    std::vector<Piece> pieces;
++    for (size_t i = 0; i < count; ++i) {
++      pieces.push_back({ends[i], english[i] != 0});
++    }
++    return pieces;
++  }
++
 +  decltype(&asteria_switchless_split) split_ = nullptr;
++  decltype(&asteria_switchless_split_kana) split_kana_ = nullptr;
++  decltype(&asteria_switchless_space_ends_word_kana) space_ends_word_kana_ = nullptr;
 +  decltype(&asteria_switchless_is_japanese) is_japanese_ = nullptr;
 +  decltype(&asteria_switchless_space_ends_word) space_ends_word_ = nullptr;
 +  decltype(&asteria_switchless_is_code) is_code_ = nullptr;
@@ -26075,10 +26101,10 @@ index 000000000..344dc770f
 +}  // namespace mozc
 diff --git a/src/engine/asteria_switchless.h b/src/engine/asteria_switchless.h
 new file mode 100644
-index 000000000..3e109fdc2
+index 000000000..7f1a30619
 --- /dev/null
 +++ b/src/engine/asteria_switchless.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,54 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +//
 +// Asteria: 切り替えなし入力(docs/adr/0115)。打ったキーが日本語か英語かを、Rust の部品(asteria_engine.dll の
@@ -26109,6 +26135,16 @@ index 000000000..3e109fdc2
 +  virtual bool IsJapanese(const std::string& keys, const std::string& left) const { return true; }
 +  // Space を、変換ではなく英単語の区切りとみなすか。
 +  virtual bool SpaceEndsWord(const std::string& keys, const std::string& left) const = 0;
++
++  // かな入力で打ったとき(docs/adr/0141)。kana は、keys を打って画面に出ているかな。古い DLL では、英語とみなさない。
++  virtual std::vector<Piece> SplitKana(const std::string& keys, const std::string& kana,
++                                       const std::string& left) const {
++    return {};
++  }
++  virtual bool SpaceEndsWordKana(const std::string& keys, const std::string& kana,
++                                 const std::string& left) const {
++    return false;
++  }
 +
 +  // カーソルのある所が、コードやコマンドを書く所か。app はアプリの実行ファイルの名前、title は窓の題名、left はカーソルの前の文字
 +  // (分からなければ nullptr)。
@@ -26169,7 +26205,7 @@ index 70719c951..984125680 100644
      converter_->rewriter().Clear();
    }
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index fd03a6c0c..f15aefeb3 100644
+index fd03a6c0c..d87b7c291 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
 @@ -42,10 +42,20 @@
@@ -27639,7 +27675,7 @@ index fd03a6c0c..f15aefeb3 100644
  
    std::vector<size_t> candidate_ids;
    for (size_t i = 0; i < segments_to_commit; ++i) {
-@@ -915,18 +2090,37 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
+@@ -915,18 +2090,40 @@ void EngineConverter::CommitSegmentsInternal(const composer::Composer& composer,
                         ? segment_index_ - segments_to_commit
                         : 0;
    UpdateCandidateList();
@@ -27664,8 +27700,11 @@ index fd03a6c0c..f15aefeb3 100644
 +  const std::string live = KotoriLiveText(composer);
 +  KotoriInvalidateInput();
 +  // 日本語と決める前に英字のまま入れた語は、英字の読みで覚える(「momo」を「もも」の候補にしない。docs/adr/0120)。
-+  const bool letters = !live.empty() && live == AsteriaSwitchlessKeys(composer) && !asteria_kana_ &&
-+                       config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS;
++  // かな入力の英単語も、かなの読み(「ok」を「らの」)では覚えない。
++  const bool letters =
++      !live.empty() && live == AsteriaSwitchlessKeys(composer) && !asteria_kana_ &&
++      (config_->preedit_method() == config::Config::KANA ||
++       config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS);
 +  const std::string key = letters ? live : composer.GetQueryForConversion();
 +  const std::string reading = letters ? live : composer.GetStringForSubmission();
 +  const std::string preedit = live.empty() ? reading : live;
@@ -27680,7 +27719,7 @@ index fd03a6c0c..f15aefeb3 100644
    token->set_value(preedit);
  
    // Cursor offset needs to be calculated based on normalized text.
-@@ -956,6 +2150,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
+@@ -956,6 +2153,7 @@ void EngineConverter::CommitPreedit(const composer::Composer& composer,
  void EngineConverter::CommitHead(size_t count,
                                   const composer::Composer& composer,
                                   size_t* consumed_key_size) {
@@ -27688,7 +27727,7 @@ index fd03a6c0c..f15aefeb3 100644
    std::string preedit = composer.GetStringForSubmission();
    if (count > preedit.length()) {
      *consumed_key_size = preedit.length();
-@@ -971,6 +2166,12 @@ void EngineConverter::CommitHead(size_t count,
+@@ -971,6 +2169,12 @@ void EngineConverter::CommitHead(size_t count,
  void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
  
  bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
@@ -27701,7 +27740,7 @@ index fd03a6c0c..f15aefeb3 100644
    if (id == std::nullopt) {
      if (!candidate_list_.focused()) {
        return false;
-@@ -998,6 +2199,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
+@@ -998,6 +2202,7 @@ void EngineConverter::SegmentFocusInternal(size_t index) {
      return;  // Do nothing.
    }
    ResetResult();
@@ -27709,7 +27748,7 @@ index fd03a6c0c..f15aefeb3 100644
  
    if (segment_index_ == index) {
      return;
-@@ -1054,6 +2256,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1054,6 +2259,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;  // Do nothing.
    }
    ResetResult();
@@ -27717,7 +27756,7 @@ index fd03a6c0c..f15aefeb3 100644
  
    DCHECK(request_);
    DCHECK(config_);
-@@ -1095,6 +2298,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+@@ -1095,6 +2301,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
      return;
    }
  
@@ -27726,7 +27765,7 @@ index fd03a6c0c..f15aefeb3 100644
    UpdateCandidateList();
    // Clears selected index of a focused segment and trailing segments.
    // TODO(hsumita): Keep the indices if the segment type is FIXED_VALUE.
-@@ -1112,14 +2317,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
+@@ -1112,14 +2320,129 @@ void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
    ResizeSegmentWidth(composer, -1);
  }
  
@@ -27856,7 +27895,7 @@ index fd03a6c0c..f15aefeb3 100644
    SegmentFocus();
  }
  
-@@ -1127,7 +2447,19 @@ void EngineConverter::CandidateNextPage() {
+@@ -1127,7 +2450,19 @@ void EngineConverter::CandidateNextPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27876,7 +27915,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1137,7 +2469,19 @@ void EngineConverter::CandidatePrev() {
+@@ -1137,7 +2472,19 @@ void EngineConverter::CandidatePrev() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27896,7 +27935,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1147,7 +2491,19 @@ void EngineConverter::CandidatePrevPage() {
+@@ -1147,7 +2494,19 @@ void EngineConverter::CandidatePrevPage() {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27916,7 +27955,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_visible_ = true;
    UpdateSelectedCandidateIndex();
    SegmentFocus();
-@@ -1167,6 +2523,13 @@ void EngineConverter::CandidateMoveToId(const int id,
+@@ -1167,6 +2526,13 @@ void EngineConverter::CandidateMoveToId(const int id,
    }
    DCHECK(CheckState(PREDICTION | CONVERSION));
  
@@ -27930,7 +27969,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_.MoveToId(id);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1177,6 +2540,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
+@@ -1177,6 +2543,12 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
    DCHECK(CheckState(PREDICTION | CONVERSION));
    ResetResult();
  
@@ -27943,7 +27982,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_.MoveToPageIndex(index);
    candidate_list_visible_ = false;
    UpdateSelectedCandidateIndex();
-@@ -1206,6 +2575,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1206,6 +2578,13 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
      return false;
    }
  
@@ -27957,7 +27996,7 @@ index fd03a6c0c..f15aefeb3 100644
    if (!candidate_list_.MoveToPageIndex(index)) {
      MOZC_VLOG(1) << "shortcut is out of the range.";
      return false;
-@@ -1218,10 +2594,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+@@ -1218,10 +2597,12 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
  
  void EngineConverter::SetCandidateListVisible(bool visible) {
    candidate_list_visible_ = visible;
@@ -27970,7 +28009,7 @@ index fd03a6c0c..f15aefeb3 100644
    FillOutput(composer, output);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    ResetResult();
-@@ -1258,7 +2636,222 @@ void MaybeFillConfig(converter::Candidate::Command command,
+@@ -1258,7 +2639,275 @@ void MaybeFillConfig(converter::Candidate::Command command,
  
  void EngineConverter::FillPreedit(const composer::Composer& composer,
                                    commands::Preedit* preedit) const {
@@ -27997,8 +28036,7 @@ index fd03a6c0c..f15aefeb3 100644
 +
 +std::string EngineConverter::AsteriaSwitchlessKeys(
 +    const composer::Composer& composer) const {
-+  if (!config_->asteria_switchless() || config_->preedit_method() != config::Config::ROMAN ||
-+      composer.GetInputFieldType() == commands::Context::PASSWORD ||
++  if (!config_->asteria_switchless() || composer.GetInputFieldType() == commands::Context::PASSWORD ||
 +      composer.GetCursor() != composer.GetLength()) {
 +    return "";
 +  }
@@ -28013,6 +28051,46 @@ index fd03a6c0c..f15aefeb3 100644
 +  return keys;
 +}
 +
++namespace {
++
++// かな入力で打ったキーを、かな 1 つずつに分けたもの。濁点と半濁点だけが、別のキーになる。
++std::vector<EngineConverterInterface::AsteriaTyped> KanaTyped(const std::string& shown,
++                                                              const std::string& keys) {
++  constexpr absl::string_view kMarked = "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔ";
++  std::vector<EngineConverterInterface::AsteriaTyped> typed;
++  size_t at = 0;
++  for (const std::string& kana : Util::SplitStringToUtf8Chars(shown)) {
++    const size_t count = absl::StrContains(kMarked, kana) ? 2 : 1;
++    if (at + count > keys.size()) break;
++    typed.push_back({keys.substr(at, count), false, kana});
++    at += count;
++  }
++  return typed;
++}
++
++// そのうち、begin 番目から end 番目までのキーで打ったもの。
++std::vector<EngineConverterInterface::AsteriaTyped> KanaBetween(
++    const std::vector<EngineConverterInterface::AsteriaTyped>& typed, size_t begin, size_t end) {
++  std::vector<EngineConverterInterface::AsteriaTyped> out;
++  size_t at = 0;
++  for (const EngineConverterInterface::AsteriaTyped& one : typed) {
++    if (begin <= at && at < end) out.push_back(one);
++    at += one.keys.size();
++  }
++  return out;
++}
++
++}  // namespace
++
++std::vector<AsteriaSwitchless::Piece> EngineConverter::AsteriaSplit(
++    const composer::Composer& composer, const std::string& keys) const {
++  const AsteriaSwitchless* switchless = AsteriaSwitchless::Get();
++  if (keys.empty() || switchless == nullptr) return {};
++  return config_->preedit_method() == config::Config::KANA
++             ? switchless->SplitKana(keys, composer.GetStringForPreedit(), asteria_text_before_)
++             : switchless->Split(keys, asteria_text_before_);
++}
++
 +std::string EngineConverter::AsteriaKana(const composer::Composer& composer,
 +                                         const std::string& keys) {
 +  composer::Composer kana = composer;
@@ -28025,11 +28103,8 @@ index fd03a6c0c..f15aefeb3 100644
 +void EngineConverter::AsteriaRememberEnglish(const composer::Composer& composer) {
 +  asteria_english_.clear();
 +  asteria_english_keys_ = AsteriaSwitchlessKeys(composer);
-+  const AsteriaSwitchless* switchless = AsteriaSwitchless::Get();
-+  if (asteria_english_keys_.empty() || switchless == nullptr) return;
 +  size_t begin = 0;
-+  for (const AsteriaSwitchless::Piece& piece :
-+       switchless->Split(asteria_english_keys_, asteria_text_before_)) {
++  for (const AsteriaSwitchless::Piece& piece : AsteriaSplit(composer, asteria_english_keys_)) {
 +    if (piece.english) {
 +      asteria_english_.push_back(
 +          absl::AsciiStrToLower(asteria_english_keys_.substr(begin, piece.end - begin)));
@@ -28055,27 +28130,34 @@ index fd03a6c0c..f15aefeb3 100644
 +  if (keys.empty()) return "";
 +  const AsteriaSwitchless* switchless = AsteriaSwitchless::Get();
 +  if (switchless == nullptr) return "";
-+  std::string asked = absl::StrCat(asteria_text_before_, "\n", keys);
++  // かな入力では、同じキーでも Shift で字が変わる(「わ」と「を」)。
++  const bool by_kana = config_->preedit_method() == config::Config::KANA;
++  std::string asked = absl::StrCat(asteria_text_before_, "\n", keys,
++                                   by_kana ? composer.GetStringForPreedit() : "");
 +  if (asteria_mixed_text_.first == asked) return asteria_mixed_text_.second;
 +  std::string text;
 +  size_t begin = 0;
-+  const std::vector<AsteriaSwitchless::Piece> pieces =
-+      switchless->Split(keys, asteria_text_before_);
-+  if (config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS &&
++  const std::vector<AsteriaSwitchless::Piece> pieces = AsteriaSplit(composer, keys);
++  if (!by_kana && config_->asteria_multi_type_start() == config::Config::MULTI_TYPE_START_LETTERS &&
 +      !asteria_kana_) {
 +    asteria_kana_ = pieces.empty() ? switchless->IsJapanese(keys, asteria_text_before_)
 +                                   : std::any_of(pieces.begin(), pieces.end(),
 +                                                 [](const auto& piece) { return !piece.english; });
 +    if (pieces.empty() && !asteria_kana_) text = keys;
 +  }
++  const std::vector<AsteriaTyped> kana =
++      by_kana && !pieces.empty() ? KanaTyped(composer.GetStringForPreedit(), keys)
++                                 : std::vector<AsteriaTyped>();
 +  for (const AsteriaSwitchless::Piece& piece : pieces) {
 +    const std::string typed = keys.substr(begin, piece.end - begin);
-+    begin = piece.end;
 +    if (piece.english) {
 +      text += typed;
-+      continue;
++    } else if (by_kana) {
++      for (const AsteriaTyped& one : KanaBetween(kana, begin, piece.end)) text += one.kana;
++    } else {
++      text += AsteriaKana(composer, typed);
 +    }
-+    text += AsteriaKana(composer, typed);
++    begin = piece.end;
 +  }
 +  asteria_mixed_text_ = {std::move(asked), text};
 +  return text;
@@ -28084,26 +28166,26 @@ index fd03a6c0c..f15aefeb3 100644
 +std::vector<EngineConverterInterface::AsteriaTyped> EngineConverter::AsteriaMixedKeys(
 +    const composer::Composer& composer) const {
 +  const std::string keys = AsteriaSwitchlessKeys(composer);
-+  if (keys.empty()) return {};
-+  const AsteriaSwitchless* switchless = AsteriaSwitchless::Get();
-+  if (switchless == nullptr) return {};
-+  const auto pieces = switchless->Split(keys, asteria_text_before_);
++  const auto pieces = AsteriaSplit(composer, keys);
 +  bool english = false;
 +  bool japanese = false;
 +  for (const AsteriaSwitchless::Piece& piece : pieces) {
 +    (piece.english ? english : japanese) = true;
 +  }
-+  if (!english || !japanese) return {};
++  const bool by_kana = config_->preedit_method() == config::Config::KANA;
 +  // 大文字を入れて打ったときは、英語の所を打ったとおりに残す(「Web」「iPhone」「ID」)。エンジンに読ませると、「web」に
 +  // なったり、かなとして読まれたり(「Tokyo」と「ときょ」)する。1 つでも大文字があるとエンジンは英単語を探さないので、同じ文の
 +  // 小文字の英語(「HPyoriwebde」)も残す。
 +  const bool capital = std::any_of(keys.begin(), keys.end(), absl::ascii_isupper);
++  // かな入力で、大文字から打った英単語は、全部が英語でも打ったとおりにする(ローマ字では、Mozc が英字のままにしている)。
++  if (!english || (!japanese && !(by_kana && capital))) return {};
 +  // 全部小文字なら、エンジンに任せる。英単語も打ち間違いも、文を読んで直すので、ここで分けた所を残すより正しい(開発用の
 +  // 英語混じりの 200 文で 111 と 69、打ち間違いの 241 文で 209 と 178。docs/verification/multitype-20261230.md)。
 +  // エンジンが答えないとき(AI をオフにした PC など)だけ、ここで分けた所を残す(「user」が「うせr」になっていた)。
 +  const bool engine_reads = config_->kotori_lm_enabled() && !config_->incognito_mode() &&
 +                            !request_->is_incognito_mode() && AsteriaEngineClient::AnyReady();
-+  if (!capital && engine_reads) return {};
++  // かな入力で打った英語は、エンジンも読まない。
++  if (!capital && engine_reads && !by_kana) return {};
 +  std::vector<AsteriaTyped> typed;
 +  size_t begin = 0;
 +  for (const AsteriaSwitchless::Piece& piece : pieces) {
@@ -28113,6 +28195,10 @@ index fd03a6c0c..f15aefeb3 100644
 +      // 全部小文字で打った名前(「google」)は、正しい表記(「Google」)にする。
 +      const std::string spelled = capital ? "" : kotori::RomajiEnglishWord(part);
 +      typed.push_back({spelled.empty() ? part : spelled, true});
++    } else if (by_kana) {
++      const std::vector<AsteriaTyped> kana = KanaBetween(
++          KanaTyped(composer.GetStringForPreedit(), keys), piece.end - part.size(), piece.end);
++      typed.insert(typed.end(), kana.begin(), kana.end());
 +    } else {
 +      absl::AsciiStrToLower(&part);
 +      typed.push_back({part, false});
@@ -28142,6 +28228,8 @@ index fd03a6c0c..f15aefeb3 100644
 +    const composer::Composer& composer) const {
 +  // 大文字から打ったときは、もともと 1 文字ずつ消える。
 +  if (composer.GetInputMode() != transliteration::HIRAGANA) return "";
++  // かな入力では、もともと 1 つのキーが 1 つのかな。
++  if (config_->preedit_method() == config::Config::KANA) return "";
 +  const std::string shown = AsteriaMixedText(composer);
 +  std::string keys = AsteriaSwitchlessKeys(composer);
 +  if (shown.empty() || keys.size() < 2 || shown.back() != keys.back()) return "";
@@ -28153,7 +28241,11 @@ index fd03a6c0c..f15aefeb3 100644
 +  const std::string keys = AsteriaSwitchlessKeys(composer);
 +  if (keys.empty()) return false;
 +  const AsteriaSwitchless* switchless = AsteriaSwitchless::Get();
-+  return switchless != nullptr && switchless->SpaceEndsWord(keys, asteria_text_before_);
++  if (switchless == nullptr) return false;
++  return config_->preedit_method() == config::Config::KANA
++             ? switchless->SpaceEndsWordKana(keys, composer.GetStringForPreedit(),
++                                             asteria_text_before_)
++             : switchless->SpaceEndsWord(keys, asteria_text_before_);
 +}
 +
 +std::string EngineConverter::KotoriLiveText(
@@ -28194,7 +28286,7 @@ index fd03a6c0c..f15aefeb3 100644
  }
  
  void EngineConverter::FillOutput(const composer::Composer& composer,
-@@ -1272,7 +2865,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1272,7 +2921,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
    if (CheckState(COMPOSITION)) {
      if (!composer.Empty()) {
@@ -28203,7 +28295,7 @@ index fd03a6c0c..f15aefeb3 100644
      }
    }
  
-@@ -1287,18 +2880,38 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1287,18 +2936,38 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
      // When the suggestion comes from zero query suggestion, the
      // composer is empty.  In that case, preedit is not rendered.
      if (!composer.Empty()) {
@@ -28244,7 +28336,7 @@ index fd03a6c0c..f15aefeb3 100644
    // All candidate words
    if (CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      FillAllCandidateWords(output->mutable_all_candidate_words());
-@@ -1315,10 +2928,113 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
+@@ -1315,10 +2984,113 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
    }
  }
  
@@ -28358,7 +28450,7 @@ index fd03a6c0c..f15aefeb3 100644
  
    if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
      // UpdateCandidateList() is not simple setter and it uses some members.
-@@ -1333,9 +3049,31 @@ EngineConverter* EngineConverter::Clone() const {
+@@ -1333,9 +3105,31 @@ EngineConverter* EngineConverter::Clone() const {
  void EngineConverter::ResetResult() { result_.Clear(); }
  
  void EngineConverter::ResetState() {
@@ -28390,7 +28482,7 @@ index fd03a6c0c..f15aefeb3 100644
    candidate_list_visible_ = false;
    candidate_list_.Clear();
    selected_candidate_indices_.clear();
-@@ -1542,6 +3280,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
+@@ -1542,6 +3336,18 @@ int GetT13nId(const transliteration::TransliterationType type) {
  }
  }  // namespace
  
@@ -28409,7 +28501,7 @@ index fd03a6c0c..f15aefeb3 100644
  void EngineConverter::AppendCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
  
-@@ -1562,15 +3312,65 @@ void EngineConverter::AppendCandidateList() {
+@@ -1562,15 +3368,65 @@ void EngineConverter::AppendCandidateList() {
      return c.value;
    };
  
@@ -28479,7 +28571,7 @@ index fd03a6c0c..f15aefeb3 100644
        candidate_list_visible_ = true;
      }
    }
-@@ -1621,6 +3421,15 @@ void EngineConverter::AppendCandidateList() {
+@@ -1621,6 +3477,15 @@ void EngineConverter::AppendCandidateList() {
  void EngineConverter::UpdateCandidateList() {
    DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
    candidate_list_.Clear();
@@ -28495,7 +28587,7 @@ index fd03a6c0c..f15aefeb3 100644
    AppendCandidateList();
  }
  
-@@ -1630,6 +3439,16 @@ int EngineConverter::GetCandidateIndexForConverter(
+@@ -1630,6 +3495,16 @@ int EngineConverter::GetCandidateIndexForConverter(
    // If segment_index does not point to the focused segment, the value
    // should be always zero.
    if (segment_index != segment_index_) {
@@ -28512,7 +28604,7 @@ index fd03a6c0c..f15aefeb3 100644
      return 0;
    }
    return candidate_list_.focused_id();
-@@ -1675,8 +3494,22 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
+@@ -1675,8 +3550,22 @@ bool EngineConverter::IsFullSentenceCandidateSelected() const {
  
  void EngineConverter::FillConversion(commands::Preedit* preedit) const {
    DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -28536,7 +28628,7 @@ index fd03a6c0c..f15aefeb3 100644
  }
  
  void EngineConverter::FillResult(commands::Result* result) const {
-@@ -1708,10 +3541,51 @@ void EngineConverter::FillCandidateWindow(
+@@ -1708,10 +3597,51 @@ void EngineConverter::FillCandidateWindow(
      return;
    }
  
@@ -28591,7 +28683,7 @@ index fd03a6c0c..f15aefeb3 100644
    // Shortcut keys
    if (CheckState(PREDICTION | CONVERSION)) {
      output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
-@@ -1800,6 +3674,16 @@ void EngineConverter::FillAllCandidateWords(
+@@ -1800,6 +3730,16 @@ void EngineConverter::FillAllCandidateWords(
                   << ", segments_size: " << segments_.conversion_segments_size();
      return;
    }
@@ -28608,7 +28700,7 @@ index fd03a6c0c..f15aefeb3 100644
    const Segment& segment = segments_.conversion_segment(segment_index_);
    output::FillAllCandidateWords(segment, candidate_list_, category, candidates);
  }
-@@ -1820,15 +3704,536 @@ void EngineConverter::FillIncognitoCandidateWords(
+@@ -1820,15 +3760,536 @@ void EngineConverter::FillIncognitoCandidateWords(
    }
  }
  
@@ -29145,7 +29237,7 @@ index fd03a6c0c..f15aefeb3 100644
    config_ = std::move(config);
    updated_command_ = converter::Candidate::DEFAULT_COMMAND;
    selection_shortcut_ = config_->selection_shortcut();
-@@ -1836,6 +4241,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+@@ -1836,6 +4297,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
  }
  
  void EngineConverter::OnStartComposition(const commands::Context& context) {
@@ -29154,10 +29246,10 @@ index fd03a6c0c..f15aefeb3 100644
    if (context.has_revision()) {
      revision_changed = (context.revision() != client_revision_);
 diff --git a/src/engine/engine_converter.h b/src/engine/engine_converter.h
-index 6d061cfca..5ad465eaa 100644
+index 6d061cfca..c336a2cd4 100644
 --- a/src/engine/engine_converter.h
 +++ b/src/engine/engine_converter.h
-@@ -32,23 +32,32 @@
+@@ -32,23 +32,33 @@
  #ifndef MOZC_ENGINE_ENGINE_CONVERTER_H_
  #define MOZC_ENGINE_ENGINE_CONVERTER_H_
  
@@ -29181,6 +29273,7 @@ index 6d061cfca..5ad465eaa 100644
 +#include "engine/asteria_mistake_notice.h"
 +#include "engine/asteria_miswritten_finder.h"
 +#include "engine/asteria_sentence_walk.h"
++#include "engine/asteria_switchless.h"
  #include "engine/candidate_list.h"
  #include "engine/engine_converter_interface.h"
  #include "protocol/commands.pb.h"
@@ -29190,7 +29283,7 @@ index 6d061cfca..5ad465eaa 100644
  #include "transliteration/transliteration.h"
  
  namespace mozc {
-@@ -63,6 +72,7 @@ class EngineConverter : public EngineConverterInterface {
+@@ -63,6 +73,7 @@ class EngineConverter : public EngineConverterInterface {
                    std::shared_ptr<const config::Config> config);
    explicit EngineConverter(std::shared_ptr<const ConverterInterface> converter);
    EngineConverter(const EngineConverter&) = delete;
@@ -29198,7 +29291,7 @@ index 6d061cfca..5ad465eaa 100644
  
    // Checks if the current state is in the state bitmap.
    bool CheckState(States) const override;
-@@ -107,6 +117,31 @@ class EngineConverter : public EngineConverterInterface {
+@@ -107,6 +118,31 @@ class EngineConverter : public EngineConverterInterface {
                 const commands::Context& context,
                 const ConversionPreferences& preferences) override;
  
@@ -29230,7 +29323,7 @@ index 6d061cfca..5ad465eaa 100644
    // Sends a prediction request to the converter.
    // Brings base class overloads into scope to avoid name hiding.
    using EngineConverterInterface::Predict;
-@@ -116,6 +151,15 @@ class EngineConverter : public EngineConverterInterface {
+@@ -116,6 +152,15 @@ class EngineConverter : public EngineConverterInterface {
  
    // Clears conversion segments, but keep the context.
    void Cancel() override;
@@ -29246,7 +29339,7 @@ index 6d061cfca..5ad465eaa 100644
  
    // Clears conversion segments and the context.
    void Reset() override;
-@@ -239,6 +283,27 @@ class EngineConverter : public EngineConverterInterface {
+@@ -239,6 +284,30 @@ class EngineConverter : public EngineConverterInterface {
                     commands::Preedit* preedit) const override;
  
    // Fills protocol buffers
@@ -29256,6 +29349,9 @@ index 6d061cfca..5ad465eaa 100644
 +  bool AsteriaLiveMixed(absl::string_view mixed) const;
 +  // Asteria: 切り替えなし入力(docs/adr/0115)。打ったキーを見分けてよければ、そのキー。よくなければ空。
 +  std::string AsteriaSwitchlessKeys(const composer::Composer& composer) const;
++  // keys を、利用者の打ち方(ローマ字・かな)に合わせて分けたもの。使えなければ空。
++  std::vector<AsteriaSwitchless::Piece> AsteriaSplit(const composer::Composer& composer,
++                                                     const std::string& keys) const;
 +  // 英語の所を打った英字のまま、日本語の所をかなにした文。英語の所がなければ空。
 +  std::string AsteriaMixedText(const composer::Composer& composer) const;
 +  // 切り替えなし入力で英語とみなした所を、覚える。
@@ -29274,7 +29370,7 @@ index 6d061cfca..5ad465eaa 100644
    void FillOutput(const composer::Composer& composer,
                    commands::Output* output) const override;
  
-@@ -251,6 +316,34 @@ class EngineConverter : public EngineConverterInterface {
+@@ -251,6 +320,34 @@ class EngineConverter : public EngineConverterInterface {
    // Set setting by the context.
    void OnStartComposition(const commands::Context& context) override;
  
@@ -29309,7 +29405,7 @@ index 6d061cfca..5ad465eaa 100644
    // Copies EngineConverter
    EngineConverter* Clone() const override;
  
-@@ -274,6 +367,25 @@ class EngineConverter : public EngineConverterInterface {
+@@ -274,6 +371,25 @@ class EngineConverter : public EngineConverterInterface {
  
    friend class EngineConverterTest;
  
@@ -29335,7 +29431,7 @@ index 6d061cfca..5ad465eaa 100644
    // Resets the result value stored at the previous command.
    void ResetResult();
  
-@@ -344,6 +456,8 @@ class EngineConverter : public EngineConverterInterface {
+@@ -344,6 +460,8 @@ class EngineConverter : public EngineConverterInterface {
    // Returns true if the selected candidate on the first segment covers all
    // conversion segments.
    bool IsFullSentenceCandidateSelected() const;
@@ -29344,7 +29440,7 @@ index 6d061cfca..5ad465eaa 100644
  
    // Returns the length of committed candidate's key in characters.
    // True is returned if the selected candidate is successfully committed.
-@@ -364,6 +478,61 @@ class EngineConverter : public EngineConverterInterface {
+@@ -364,6 +482,61 @@ class EngineConverter : public EngineConverterInterface {
  
    bool IsEmptySegment(const Segment& segment) const;
  
@@ -29406,7 +29502,7 @@ index 6d061cfca..5ad465eaa 100644
    // Handles selected_indices for usage stats.
    void InitializeSelectedCandidateIndices();
    void UpdateSelectedCandidateIndex();
-@@ -424,6 +593,86 @@ class EngineConverter : public EngineConverterInterface {
+@@ -424,6 +597,86 @@ class EngineConverter : public EngineConverterInterface {
    int32_t client_revision_;
  
    bool candidate_list_visible_;
@@ -29494,7 +29590,7 @@ index 6d061cfca..5ad465eaa 100644
    // Mutable values of |config_|.  These values may be changed temporarily per
    // session.
 diff --git a/src/engine/engine_converter_interface.h b/src/engine/engine_converter_interface.h
-index f8e3b43ec..acb9fcd72 100644
+index f8e3b43ec..2b1c2b6f3 100644
 --- a/src/engine/engine_converter_interface.h
 +++ b/src/engine/engine_converter_interface.h
 @@ -33,14 +33,19 @@
@@ -29517,7 +29613,7 @@ index f8e3b43ec..acb9fcd72 100644
  #include "transliteration/transliteration.h"
  
  namespace mozc {
-@@ -141,6 +146,64 @@ class EngineConverterInterface {
+@@ -141,6 +146,66 @@ class EngineConverterInterface {
                     conversion_preferences());
    }
  
@@ -29555,6 +29651,8 @@ index f8e3b43ec..acb9fcd72 100644
 +    std::string keys;
 +    // かなにも英単語にも直さず、このまま文に入れる(「Tokyoniiku」の「Tokyo」)。
 +    bool as_is = false;
++    // かな入力で打った日本語の、かな 1 つ(keys は「が」なら「t@」)。ローマ字入力なら空。
++    std::string kana;
 +  };
 +  virtual std::vector<AsteriaTyped> AsteriaMixedKeys(const composer::Composer& composer) const {
 +    return {};
@@ -29582,7 +29680,7 @@ index f8e3b43ec..acb9fcd72 100644
    // Sends a prediction request to the converter.
    virtual bool Predict(const composer::Composer& composer,
                         const commands::Context& context,
-@@ -162,6 +225,25 @@ class EngineConverterInterface {
+@@ -162,6 +227,25 @@ class EngineConverterInterface {
    // Clear conversion segments, but keep the context.
    virtual void Cancel() = 0;
  
@@ -29608,7 +29706,7 @@ index f8e3b43ec..acb9fcd72 100644
    // Clear conversion segments and the context.
    virtual void Reset() = 0;
  
-@@ -226,6 +308,31 @@ class EngineConverterInterface {
+@@ -226,6 +310,31 @@ class EngineConverterInterface {
    virtual void SegmentFocusLeft() = 0;
    virtual void SegmentFocusLeftEdge() = 0;
  
@@ -29640,7 +29738,7 @@ index f8e3b43ec..acb9fcd72 100644
    // Resize the focused segment.
    virtual void SegmentWidthExpand(const composer::Composer& composer) = 0;
    virtual void SegmentWidthShrink(const composer::Composer& composer) = 0;
-@@ -274,6 +381,28 @@ class EngineConverterInterface {
+@@ -274,6 +383,28 @@ class EngineConverterInterface {
    // Callee object doesn't have the ownership of the cloned instance.
    virtual EngineConverterInterface* Clone() const = 0;
  
@@ -45372,10 +45470,10 @@ index 4bbcddeca..364776871 100644
 +)
 diff --git a/src/rewriter/asteria_engine.h b/src/rewriter/asteria_engine.h
 new file mode 100644
-index 000000000..a28fe9bff
+index 000000000..e0558d67b
 --- /dev/null
 +++ b/src/rewriter/asteria_engine.h
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,177 @@
 +/* asteria_engine.dll: Mozc の変換サーバーから呼ぶ文の選び直し(docs/adr/0093)。
 + *
 + * 文字列はすべて NUL 終端の UTF-8。関数はどのスレッドから呼んでもよい(中で専用のスレッドに渡す)。
@@ -45534,6 +45632,13 @@ index 000000000..a28fe9bff
 +/* Space を、変換ではなく英単語の区切りとみなすなら 1。 */
 +int asteria_switchless_space_ends_word(const AsteriaSwitchless* self, const char* keys,
 +                                       const char* left);
++/* かな入力で打ったときの 2 つ(docs/adr/0141)。kana は、keys を打って画面に出ているかな。打ち終わったかは渡さない。
++ * 後から足した関数なので、呼ぶ側は無くても動くようにする。 */
++size_t asteria_switchless_split_kana(const AsteriaSwitchless* self, const char* keys,
++                                     const char* kana, const char* left, uint32_t* ends,
++                                     uint8_t* english, size_t capacity);
++int asteria_switchless_space_ends_word_kana(const AsteriaSwitchless* self, const char* keys,
++                                            const char* kana, const char* left);
 +/* カーソルのある所が、コードやコマンドを書く所なら 1。left は、分からなければ NULL。 */
 +int asteria_switchless_is_code(const char* exe, const char* title, const char* left);
 +void asteria_switchless_close(AsteriaSwitchless* self);
@@ -46845,10 +46950,10 @@ index 000000000..b40347920
 +}  // namespace mozc
 diff --git a/src/rewriter/asteria_typed_english_rewriter.cc b/src/rewriter/asteria_typed_english_rewriter.cc
 new file mode 100644
-index 000000000..abbf4f709
+index 000000000..1440ce563
 --- /dev/null
 +++ b/src/rewriter/asteria_typed_english_rewriter.cc
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,277 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "rewriter/asteria_typed_english_rewriter.h"
 +
@@ -46879,6 +46984,7 @@ index 000000000..abbf4f709
 +namespace {
 +
 +constexpr size_t kMinLetters = 3;
++constexpr size_t kMinLettersByKana = 2;
 +constexpr size_t kMaxLetters = 24;
 +// これより安い(よく使う)語だけを日本語の語とみなす。褒め 3122、舐め 3700、都県 2979 は入り、
 +// 立た(だた)4607、野手(のて)5318、瓶(がめ)6242 は入らない。
@@ -46957,9 +47063,15 @@ index 000000000..abbf4f709
 +  return dropped;
 +}
 +
++// MultiType をオンにして、かな入力で打っているか(docs/adr/0141)。英単語の英字を続けて打つと、日本語の言葉にはまずならない。
++bool TypesEnglishByKana(const ConversionRequest& request) {
++  return request.config().asteria_switchless() &&
++         request.config().preedit_method() == config::Config::KANA;
++}
++
 +// 打ったキー raw が英単語なら、その表記(大文字を混ぜて打ったなら打った通り)。でなければ空。
-+std::string EnglishFor(absl::string_view raw) {
-+  if (raw.size() < kMinLetters || raw.size() > kMaxLetters || !AllLetters(raw)) return "";
++std::string EnglishFor(absl::string_view raw, size_t min_letters = kMinLetters) {
++  if (raw.size() < min_letters || raw.size() > kMaxLetters || !AllLetters(raw)) return "";
 +  const std::string lower = absl::AsciiStrToLower(raw);
 +  const std::string word = kotori::TypedEnglishWord(lower);
 +  if (word.empty()) return "";
@@ -47005,7 +47117,10 @@ index 000000000..abbf4f709
 +  // 英単語のところで区切る。かなが日本語として成り立つ綴り(kite → き|て)は区切りに手を出さない。
 +  size_t split = 0;
 +  const std::string raw = composer.GetRawString();
-+  if (!EnglishFor(raw).empty() && TrustedSpelling(raw, reading)) {
++  if (TypesEnglishByKana(request)) {
++    if (EnglishFor(raw, kMinLettersByKana).empty()) return std::nullopt;
++    split = chars;
++  } else if (!EnglishFor(raw).empty() && TrustedSpelling(raw, reading)) {
 +    split = chars;
 +  } else {
 +    for (size_t n = chars - 1; n >= 2; --n) {
@@ -47066,7 +47181,9 @@ index 000000000..abbf4f709
 +  const std::string raw =
 +      whole ? request.composer().GetRawString()
 +            : request.composer().GetRawSubString(0, Util::CharsLen(reading));
-+  const std::string word = EnglishFor(raw);
++  const bool by_kana = TypesEnglishByKana(request);
++  if (by_kana && !whole) return false;
++  const std::string word = EnglishFor(raw, by_kana ? kMinLettersByKana : kMinLetters);
 +  if (word.empty()) return false;
 +  if (!whole && !TrustedSpelling(raw, reading)) return false;
 +
@@ -47074,7 +47191,8 @@ index 000000000..abbf4f709
 +  // (褒め)もないときだけ 1 番目。ほか(site → して)は 5 番目。
 +  const bool japanese_word =
 +      !ReadingLooksForeign(reading) &&
-+      (!IsNonsenseKanaWord(absl::AsciiStrToLower(raw)) || IsCommonJapaneseWord(reading));
++      ((!by_kana && !IsNonsenseKanaWord(absl::AsciiStrToLower(raw))) ||
++       IsCommonJapaneseWord(reading));
 +  size_t position = japanese_word ? kJapaneseWordPosition : 0;
 +  // ユーザー辞書の語は 1 番目から動かさない。
 +  if (position == 0 && (segment->candidate(0).attributes &
@@ -47203,10 +47321,10 @@ index 000000000..26d871cb3
 +#endif  // MOZC_REWRITER_ASTERIA_TYPED_ENGLISH_REWRITER_H_
 diff --git a/src/rewriter/asteria_typed_english_rewriter_test.cc b/src/rewriter/asteria_typed_english_rewriter_test.cc
 new file mode 100644
-index 000000000..5c0f89a09
+index 000000000..09b1c0e63
 --- /dev/null
 +++ b/src/rewriter/asteria_typed_english_rewriter_test.cc
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,277 @@
 +// Copyright 2026, Kotori IME contributors (BSD-3-Clause, same as Mozc)
 +#include "rewriter/asteria_typed_english_rewriter.h"
 +
@@ -47327,11 +47445,50 @@ index 000000000..5c0f89a09
 +    return resize ? resize->segment_sizes[0] : 0;
 +  }
 +
++  // かな入力で keys を打って、reading になったところを書き換えた、1 番目の候補。
++  std::string TopByKana(absl::string_view keys, absl::string_view reading, bool multi_type) {
++    commands::Request request;
++    config::Config config;
++    config.set_use_t13n_conversion(true);
++    config.set_preedit_method(config::Config::KANA);
++    config.set_asteria_switchless(multi_type);
++    auto table = std::make_shared<composer::Table>();
++    table->InitializeWithRequestAndConfig(request, config);
++    composer::Composer composer(table, request, config);
++    const std::vector<std::string> kana = Util::SplitStringToUtf8Chars(reading);
++    for (size_t i = 0; i < kana.size(); ++i) {
++      composer.InsertCharacterKeyAndPreedit(keys.substr(i, 1), kana[i]);
++    }
++    Segments segments;
++    Segment* segment = segments.add_segment();
++    segment->set_key(reading);
++    converter::Candidate* c = segment->add_candidate();
++    c->key = c->content_key = c->value = c->content_value = std::string(reading);
++    const ConversionRequest conversion_request = ConversionRequestBuilder()
++                                                     .SetComposer(composer)
++                                                     .SetRequest(request)
++                                                     .SetConfig(config)
++                                                     .Build();
++    rewriter_.Rewrite(conversion_request, &segments);
++    return segments.conversion_segment(0).candidate(0).value;
++  }
++
 +  const testing::MockDataManager data_manager_;
 +  const dictionary::PosMatcher pos_matcher_;
 +  MockDictionary dictionary_;
 +  const AsteriaTypedEnglishRewriter rewriter_;
 +};
++
++// docs/adr/0141: かな入力のまま打った英単語。
++TEST_F(AsteriaTypedEnglishRewriterTest, EnglishTypedWithKanaKeys) {
++  EXPECT_CALL(dictionary_, LookupExact(_, _, _)).WillRepeatedly(::testing::Return());
++  EXPECT_EQ(TopByKana("github", "きにかくなこ", true), "GitHub");
++  // MultiType がオフなら、今までどおり。
++  EXPECT_EQ(TopByKana("github", "きにかくなこ", false), "きにかくなこ");
++  // よく使う日本語の言葉があれば、そちらが先。
++  AddWord("きにかくなこ", "木に書く名古");
++  EXPECT_EQ(TopByKana("github", "きにかくなこ", true), "きにかくなこ");
++}
 +
 +TEST_F(AsteriaTypedEnglishRewriterTest, ReadingLooksForeign) {
 +  EXPECT_TRUE(AsteriaTypedEnglishRewriter::ReadingLooksForeign("てst"));
@@ -71928,7 +72085,7 @@ index 000000000..8c64d3706
 +}  // namespace
 +}  // namespace mozc::session
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 8186b0a8d..64491e811 100644
+index 8186b0a8d..1e03c91be 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -31,8 +31,10 @@
@@ -73363,13 +73520,13 @@ index 8186b0a8d..64491e811 100644
 +  const bool completions_only = context_->GetConfig().kotori_suggest_completions_only() &&
 +                                !context_->GetRequest().mixed_conversion();
 +  if (suppressed && !completions_only) {
-     return false;
-   }
++    return false;
++  }
 +  const bool result = SuggestInternal(input);
 +  if (suppressed) {
 +    context_->mutable_converter()->KotoriHideSuggestionDisplay();
-+    return false;
-+  }
+     return false;
+   }
 +  return result;
 +}
 +
@@ -73403,7 +73560,7 @@ index 8186b0a8d..64491e811 100644
  bool Session::CompositionModeSwitchKanaType(commands::Command* command) {
    if (context_->state() != ImeContext::PRECOMPOSITION) {
      return DoNothing(command);
-@@ -2332,9 +3390,38 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
+@@ -2332,9 +3390,42 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
  }
  
  bool Session::Convert(commands::Command* command) {
@@ -73433,6 +73590,10 @@ index 8186b0a8d..64491e811 100644
 +      composer->EditErase();
 +      for (const EngineConverterInterface::AsteriaTyped& part : typed) {
 +        composer->SetInputMode(part.as_is ? transliteration::HALF_ASCII : transliteration::HIRAGANA);
++        if (!part.kana.empty()) {
++          composer->InsertCharacterKeyAndPreedit(part.keys, part.kana);
++          continue;
++        }
 +        for (const char c : part.keys) composer->InsertCharacter(std::string(1, c));
 +      }
 +      composer->SetInputMode(transliteration::HIRAGANA);
@@ -73442,7 +73603,7 @@ index 8186b0a8d..64491e811 100644
    // TODO(komatsu): Make a function like ConvertOrSpace.
    // Handle a space key on the ASCII composition mode.
    if (context_->state() == ImeContext::COMPOSITION &&
-@@ -2371,14 +3458,72 @@ bool Session::Convert(commands::Command* command) {
+@@ -2371,14 +3462,72 @@ bool Session::Convert(commands::Command* command) {
      }
    }
  
@@ -73519,7 +73680,7 @@ index 8186b0a8d..64491e811 100644
    Output(command);
    return true;
  }
-@@ -2389,16 +3534,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
+@@ -2389,16 +3538,8 @@ bool Session::ConvertWithoutHistory(commands::Command* command) {
    ConversionPreferences preferences =
        context_->converter().conversion_preferences();
    preferences.use_history = false;
@@ -73538,7 +73699,7 @@ index 8186b0a8d..64491e811 100644
  }
  
  bool Session::CommitIfPassword(commands::Command* command) {
-@@ -2561,7 +3698,14 @@ bool Session::Delete(commands::Command* command) {
+@@ -2561,7 +3702,14 @@ bool Session::Delete(commands::Command* command) {
  
  bool Session::Backspace(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
@@ -73554,7 +73715,7 @@ index 8186b0a8d..64491e811 100644
    ClearUndoContext();
    if (context_->mutable_composer()->Empty()) {
      SetStateToPredompositionAndCancel(context_.get());
-@@ -2676,7 +3820,7 @@ bool Session::ConvertCancel(commands::Command* command) {
+@@ -2676,7 +3824,7 @@ bool Session::ConvertCancel(commands::Command* command) {
    command->mutable_output()->set_consumed(true);
  
    SetSessionState(ImeContext::COMPOSITION, context_.get());
@@ -73563,7 +73724,7 @@ index 8186b0a8d..64491e811 100644
    if (Suggest(command->input())) {
      Output(command);
    } else {
-@@ -2691,8 +3835,22 @@ bool Session::PredictAndConvert(commands::Command* command) {
+@@ -2691,8 +3839,22 @@ bool Session::PredictAndConvert(commands::Command* command) {
    }
  
    command->mutable_output()->set_consumed(true);
@@ -73588,7 +73749,7 @@ index 8186b0a8d..64491e811 100644
      SetSessionState(ImeContext::CONVERSION, context_.get());
      Output(command);
    } else {
-@@ -2738,6 +3896,23 @@ void Session::OutputComposition(commands::Command* command) const {
+@@ -2738,6 +3900,23 @@ void Session::OutputComposition(commands::Command* command) const {
    OutputMode(command);
    context_->converter().FillPreedit(
        context_->composer(), command->mutable_output()->mutable_preedit());
@@ -73612,7 +73773,7 @@ index 8186b0a8d..64491e811 100644
  }
  
  void Session::OutputKey(commands::Command* command) const {
-@@ -2865,8 +4040,26 @@ void Session::TransformInput(commands::Input* input) {
+@@ -2865,8 +4044,26 @@ void Session::TransformInput(commands::Input* input) {
    }
  }
  
@@ -74501,7 +74662,7 @@ index 4d3669e06..a9618584a 100644
  
  }  // namespace session
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index 012d822a5..7a6bd2c17 100644
+index 012d822a5..0573e7462 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
 @@ -27,8 +27,13 @@
@@ -75127,7 +75288,7 @@ index 012d822a5..7a6bd2c17 100644
  TEST_F(SessionTest, MakeSureIMEOn) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-@@ -10494,5 +10810,2632 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
+@@ -10494,5 +10810,2692 @@ TEST_F(SessionTest, MultiSegmentSelectionCancel) {
              "わたしのなまえはなかのです");
  }
  
@@ -77400,6 +77561,19 @@ index 012d822a5..7a6bd2c17 100644
 +    }
 +    return {};
 +  }
++  // かな入力。かなが合わなければ、分けない。
++  std::vector<Piece> SplitKana(const std::string& keys, const std::string& kana,
++                               const std::string& left) const override {
++    last_left = left;
++    if (keys == "Tokyo" && kana == "からのんら") return {{5, true}};
++    if (keys == "Tokyo0t@" && kana == "からのんらをが") return {{5, true}, {8, false}};
++    if (keys == "tokyoi" && kana == "からのんらに") return {{5, true}, {6, false}};
++    return {};
++  }
++  bool SpaceEndsWordKana(const std::string& keys, const std::string& kana,
++                         const std::string& left) const override {
++    return keys == "a" && kana == "ち" && left == "I am ";
++  }
 +  // ほかの試験は、1 文字目から日本語と決める。
 +  size_t keys_until_japanese = 1;
 +  bool IsJapanese(const std::string& keys, const std::string& left) const override {
@@ -77686,6 +77860,53 @@ index 012d822a5..7a6bd2c17 100644
 +  EXPECT_EQ(GetComposition(command_), "tokyoにく");
 +  EXPECT_TRUE(SendKey("Backspace", session_.get(), &command_));
 +  EXPECT_EQ(GetComposition(command_), "tokyoに");
++}
++
++// docs/adr/0141: かな入力。
++TEST_F(SessionMultiTypeTest, WorksWithKanaInput) {
++  auto config = std::make_shared<config::Config>(config::ConfigHandler::DefaultConfig());
++  config->set_asteria_switchless(true);
++  config->set_kotori_lm_enabled(false);
++  config->set_preedit_method(config::Config::KANA);
++  session_->SetConfig(config);
++  const auto type = [&](const absl::string_view keys, const std::vector<std::string>& kana) {
++    // 変換を取り消して、打った字も消す。
++    for (int i = 0; i < 3; ++i) SendKey("Escape", session_.get(), &command_);
++    for (size_t i = 0; i < keys.size(); ++i) {
++      InsertCharacterCodeAndString(keys[i], kana[i], session_.get(), &command_);
++    }
++  };
++  std::string asked;
++  EXPECT_CALL(*converter_, StartConversion(_, _))
++      .WillRepeatedly([&](const ConversionRequest& request, Segments* segments) {
++        asked = request.composer().GetQueryForConversion();
++        segments->Clear();
++        Segment* segment = segments->add_segment();
++        segment->set_key(asked);
++        AddCandidate(asked, asked, segment);
++        return true;
++      });
++  type("Tokyo0t@", {"か", "ら", "の", "ん", "ら", "を", "か", "゛"});
++  EXPECT_EQ(GetComposition(command_), "Tokyoをが");
++  EXPECT_TRUE(SendKey("Space", session_.get(), &command_));
++  EXPECT_EQ(asked, "Tokyoをが");
++  EXPECT_EQ(session_->context().composer().GetRawString(), "Tokyo0t@");
++  // 全部が英語でも、大文字から打てば打ったとおり。
++  type("Tokyo", {"か", "ら", "の", "ん", "ら"});
++  EXPECT_EQ(GetComposition(command_), "Tokyo");
++  EXPECT_TRUE(SendKey("Space", session_.get(), &command_));
++  EXPECT_EQ(asked, "Tokyo");
++  // 見えているとおりに入る。
++  type("tokyoi", {"か", "ら", "の", "ん", "ら", "に"});
++  EXPECT_EQ(GetComposition(command_), "tokyoに");
++  EXPECT_TRUE(SendKey("Backspace", session_.get(), &command_));
++  EXPECT_EQ(session_->context().composer().GetRawString(), "tokyo");
++  InsertCharacterCodeAndString('i', "に", session_.get(), &command_);
++  EXPECT_TRUE(SendKey("Enter", session_.get(), &command_));
++  EXPECT_EQ(command_.output().result().value(), "tokyoに");
++  // 英語の所がなければ、今までどおり。かなが違えば(「わ」と「を」)、見分けも変わる。
++  type("Tokyo0t@", {"か", "ら", "の", "ん", "ら", "わ", "か", "゛"});
++  EXPECT_EQ(GetComposition(command_), "からのんらわが");
 +}
 +
 +TEST_F(SessionMultiTypeTest, SuggestionsKeepTypedEnglish) {

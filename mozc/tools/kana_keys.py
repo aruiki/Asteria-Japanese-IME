@@ -16,6 +16,9 @@ for _row, _keys in enumerate(ROWS):
     for _col, (_, _, _plain, _shifted) in enumerate(_keys):
         PLACE.setdefault(_plain, (_row, _col, False))
         PLACE.setdefault(_shifted, (_row, _col, True))
+# 英字 → (段, 列, Shift)。かな入力のまま打った英単語(docs/adr/0141)
+LETTERS = {c: (_row, _col, c.isupper())
+           for _row, _keys in enumerate(ROWS) for _col, _key in enumerate(_keys) for c in _key[:2] if c.isascii() and c.isalpha()}
 
 
 def strokes(reading):
@@ -24,9 +27,10 @@ def strokes(reading):
     for c in reading:
         base, mark = (VOICED[c], "゛") if c in VOICED else (HALF_VOICED[c], "゜") if c in HALF_VOICED else (c, "")
         for k in base + mark:
-            if k not in PLACE:
+            place = PLACE.get(k) or LETTERS.get(k)
+            if place is None:
                 return None
-            out.append(PLACE[k])
+            out.append(place)
     return out
 
 
