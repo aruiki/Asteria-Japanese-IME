@@ -507,7 +507,14 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                             source: CandidateSource(rawValue: entry.source) ?? .lattice
                         )
                     }
-                    let candidates = SymbolSuggestions.append(for: reading, to: baseCandidates)
+                    let candidates = Self.enrichCandidates(
+                        reading: reading,
+                        leftContext: leftContext,
+                        keys: capturedKeys,
+                        primary: baseCandidates,
+                        bridge: bridge,
+                        deadline: start + AsteriaConstants.defaultTimeoutSeconds
+                    )
                     let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                     DispatchQueue.main.async {
                         guard let self, self.prefetchGeneration == gen else { return }
@@ -622,7 +629,14 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                                 source: CandidateSource(rawValue: entry.source) ?? .lattice
                             )
                         }
-                        resultCandidates = SymbolSuggestions.append(for: reading, to: baseCandidates)
+                        resultCandidates = Self.enrichCandidates(
+                            reading: reading,
+                            leftContext: leftContext,
+                            keys: capturedKeys,
+                            primary: baseCandidates,
+                            bridge: bridge,
+                            deadline: deadline
+                        )
                         let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                         EngineBridge.log("choose: OK candidates=\(resultCandidates.count) elapsed_ms=\(elapsedMs) (gen=\(generation))")
                         break
@@ -650,6 +664,58 @@ public final class AsteriaInputController: IMKInputController, CandidatePanelDel
                 self.apply(actions, client: self.currentClient)
             }
         }
+    }
+
+    /// 記号・書き間違い補正辞書を適用し、エンジン側が未補正かつ読みのまま返ってきたときだけ
+    /// `TypoKeyLattice` の上位仮説(最大 2 件)を時間上限内で補完する。
+    private static func enrichCandidates(
+        reading: String,
+        leftContext: String,
+        keys: [EngineKeyStroke],
+        primary: [Candidate],
+        bridge: EngineBridge,
+        deadline: TimeInterval
+    ) -> [Candidate] {
+        var candidates = SpellingHints.apply(for: reading, to: primary)
+        candidates = SymbolSuggestions.append(for: reading, to: candidates)
+
+        let hasEngineCorrection = candidates.contains { $0.source == .corrected }
+        let topIsRawReading = candidates.first.map { $0.surface == reading } ?? true
+        guard !hasEngineCorrection, topIsRawReading, !keys.isEmpty else {
+            return candidates
+        }
+
+        let rawKeys = keys.map(\.key).joined()
+        let hypotheses = TypoKeyLattice.generate(rawKeys: rawKeys, originalReading: reading, limit: 2)
+        guard !hypotheses.isEmpty else {
+            return candidates
+        }
+
+        var seen = Set(candidates.map(\.surface))
+        var extraCorrections: [Candidate] = []
+        for hyp in hypotheses {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0.35 else { break }
+            let timeoutMs = UInt32(min(500, Int(remaining * 1000)))
+            if let altRaw = try? bridge.choose(
+                reading: hyp.reading,
+                keys: [],
+                leftContext: leftContext.isEmpty ? nil : leftContext,
+                followingContext: nil,
+                timeoutMs: timeoutMs
+            ), let best = altRaw.first, best.surface != reading, best.surface != hyp.reading {
+                if seen.insert(best.surface).inserted {
+                    extraCorrections.append(
+                        Candidate(surface: best.surface, reading: hyp.reading, source: .corrected, annotation: "補正")
+                    )
+                }
+            }
+        }
+        if !extraCorrections.isEmpty {
+            EngineBridge.log("typo-lattice: added=\(extraCorrections.count)")
+            return extraCorrections + candidates
+        }
+        return candidates
     }
 }
 #endif
