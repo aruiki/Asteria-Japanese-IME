@@ -34898,7 +34898,7 @@ index 000000000..3e5eeacf3
 +}  // namespace mozc::gui
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
 new file mode 100644
-index 000000000..444283b9d
+index 000000000..98c154bb7
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
 @@ -0,0 +1,808 @@
@@ -35329,7 +35329,7 @@ index 000000000..444283b9d
 +  if (op == "checkUpdate") {
 +    return host_->CheckForUpdate(!request.value("onOpen").toBool())
 +               ? Ok()
-+               : Fail(QString::fromUtf8("更新のプログラムを動かせませんでした。"));
++               : Fail(QString::fromUtf8("更新プログラムの起動に失敗"));
 +  }
 +  if (op == "diagnostics") return Diagnostics();
 +  if (op == "models") return Models();
@@ -35409,27 +35409,27 @@ index 000000000..444283b9d
 +  config::Config config = base_;
 +  QString error;
 +  if (!JsonToConfig(request.value("config").toObject(), &config, &error)) {
-+    return Fail(QString::fromUtf8("設定の値が正しくありません(") + error +
-+                QString::fromUtf8(")。"));
++    return Fail(QString::fromUtf8("設定の値が不正(") + error +
++                QString::fromUtf8(")"));
 +  }
 +  if (config.session_keymap() == config::Config::CUSTOM &&
 +      config.custom_keymap_table().empty()) {
 +    return Fail(QString::fromUtf8(
-+        "自分で変えたキーの割り当てがまだありません。「カスタマイズ」で作ってから選んでください。"));
++        "キーの割り当てが未作成。先に「カスタマイズ」で作成"));
 +  }
 +  // 次に開いたアプリから効く項目は、そのことを知らせる。
 +  QJsonArray notices;
 +  if (config.preedit_method() != base_.preedit_method() ||
 +      config.use_keyboard_to_change_preedit_method() !=
 +          base_.use_keyboard_to_change_preedit_method()) {
-+    notices.append(QString::fromUtf8("ローマ字入力・かな入力の設定は、新しく開いたアプリから有効になります。"));
++    notices.append(QString::fromUtf8("ローマ字入力・かな入力: 新しく開いたアプリから有効"));
 +  }
 +  if (config.use_mode_indicator() != base_.use_mode_indicator()) {
-+    notices.append(QString::fromUtf8("入力モードの表示は、新しく開いたアプリから有効になります。"));
++    notices.append(QString::fromUtf8("入力モードの表示: 新しく開いたアプリから有効"));
 +  }
 +  if (!keymap::KeyMapManager::IsSameKeyMapManagerApplicable(WithOnlyKeyBindings(config),
 +                                                            WithOnlyKeyBindings(base_))) {
-+    notices.append(QString::fromUtf8("キーの設定は、新しく開いたアプリから有効になります。"));
++    notices.append(QString::fromUtf8("キーの設定: 新しく開いたアプリから有効"));
 +  }
 +  const bool ai_model_changed =
 +      config.asteria_gpu() != base_.asteria_gpu() ||
@@ -35448,7 +35448,7 @@ index 000000000..444283b9d
 +    const bool disabled = env.value("imeHotKeyDisabled").toBool();
 +    if (disabled != host_->GetImeHotKeyDisabled() &&
 +        !host_->SetImeHotKeyDisabled(disabled)) {
-+      return Fail(QString::fromUtf8("Ctrl+Shift の設定を保存できませんでした。もう一度お試しください。"));
++      return Fail(QString::fromUtf8("Ctrl+Shift の設定の保存に失敗。もう一度選択"));
 +    }
 +  }
 +  if (env.contains("supportReminder")) {
@@ -35558,7 +35558,7 @@ index 000000000..444283b9d
 +    return Fail(QString::fromUtf8("知らない消し方です: ") + what);
 +  }
 +  if (!done) {
-+    return Fail(QString::fromUtf8("変換エンジンが動いていないため、消せませんでした。"));
++    return Fail(QString::fromUtf8("消去に失敗。変換エンジンが停止中"));
 +  }
 +  return Ok();
 +}
@@ -35662,7 +35662,7 @@ index 000000000..444283b9d
 +  const QString path = QString::fromStdString(kotori::ExtraModelPath(*m));
 +  QFile::remove(path + ".part");  // 前の版で受け取りの途中だったもの
 +  if (QFile::exists(path) && !QFile::remove(path)) {
-+    return Fail(QString::fromUtf8("消せませんでした。変換エンジンが使っている間は消せないことがあります。"));
++    return Fail(QString::fromUtf8("消去に失敗。変換エンジンが使用中の可能性"));
 +  }
 +  // 消したモデルの段階を選んでいたら、Standard に戻す。
 +  if (base_.kotori_lm_quality() == m->tier) {
@@ -35815,10 +35815,10 @@ index 000000000..ef38805a0
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_BRIDGE_H_
 diff --git a/src/gui/config_dialog/kotori_settings_bridge_test.cc b/src/gui/config_dialog/kotori_settings_bridge_test.cc
 new file mode 100644
-index 000000000..b72ec569d
+index 000000000..279cf0d87
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_settings_bridge_test.cc
-@@ -0,0 +1,743 @@
+@@ -0,0 +1,748 @@
 +// Copyright 2026, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// HTML の設定画面と変換サーバーの橋渡し(docs/adr/0084)。
 +
@@ -36111,6 +36111,11 @@ index 000000000..b72ec569d
 +          .value("notices")
 +          .toArray();
 +  EXPECT_EQ(notices.size(), 2);
++  // 知らせは短い言葉で書き、文にしない(docs/adr/0140)。
++  for (const auto &notice : notices) {
++    EXPECT_FALSE(notice.toString().isEmpty());
++    EXPECT_FALSE(notice.toString().contains(QString::fromUtf8("。")));
++  }
 +}
 +
 +TEST_F(KotoriSettingsBridgeTest, FailedSaveIsReportedAndNotRemembered) {
@@ -37154,7 +37159,7 @@ index 000000000..c02bbad42
 +#endif  // MOZC_GUI_CONFIG_DIALOG_KOTORI_SETTINGS_DATA_H_
 diff --git a/src/gui/config_dialog/kotori_web_settings.cc b/src/gui/config_dialog/kotori_web_settings.cc
 new file mode 100644
-index 000000000..108be00c3
+index 000000000..af96b5b3a
 --- /dev/null
 +++ b/src/gui/config_dialog/kotori_web_settings.cc
 @@ -0,0 +1,603 @@
@@ -37710,7 +37715,7 @@ index 000000000..108be00c3
 +  QFile file(path);
 +  if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) < 0) {
 +    QMessageBox::warning(this, QString::fromUtf8("診断情報"),
-+                         QString::fromUtf8("保存できませんでした。"));
++                         QString::fromUtf8("保存に失敗"));
 +    return false;
 +  }
 +  return true;
@@ -38599,7 +38604,7 @@ index 000000000..303d62b81
 +}
 diff --git a/src/gui/config_dialog/web/settings.js b/src/gui/config_dialog/web/settings.js
 new file mode 100644
-index 000000000..36779c3cc
+index 000000000..3da46dde4
 --- /dev/null
 +++ b/src/gui/config_dialog/web/settings.js
 @@ -0,0 +1,1602 @@
@@ -38680,7 +38685,7 @@ index 000000000..36779c3cc
 +      const resolve = pending.get(id);
 +      if (resolve) {
 +        pending.delete(id);
-+        resolve(result || { ok: false, message: '答えが空でした。' });
++        resolve(result || { ok: false, message: '変換エンジンの応答なし' });
 +      }
 +    });
 +  }
@@ -39177,7 +39182,7 @@ index 000000000..36779c3cc
 +  // 保存は成功して当たり前なので、できなかったときだけ知らせる。
 +  function showSaveError(message) {
 +    const el = $('#save-error');
-+    el.replaceChildren(icon('info'), h('div', { text: message || '保存できませんでした。' }),
++    el.replaceChildren(icon('info'), h('div', { text: message || '保存に失敗' }),
 +      h('button', { class: 'btn', type: 'button', text: 'もう一度保存', onclick: () => scheduleSave() }));
 +    el.hidden = false;
 +  }
@@ -39219,7 +39224,7 @@ index 000000000..36779c3cc
 +  async function clear(what, title, text) {
 +    if (!await confirmDialog(title, text, '消す', true)) return;
 +    const result = await call('clear', { what });
-+    toast(result.ok ? '消しました。' : result.message, result.ok ? '' : 'bad');
++    toast(result.ok ? '消去完了' : result.message, result.ok ? '' : 'bad');
 +  }
 +
 +  async function openNative(target) {
@@ -39248,7 +39253,7 @@ index 000000000..36779c3cc
 +      const saved = await call('saveDiagnostics');
 +      if (saved.ok && saved.saved) {
 +        dialog.close();
-+        toast('診断情報を保存しました。');
++        toast('診断情報の保存完了');
 +      }
 +    };
 +    dialog.showModal();
@@ -39302,7 +39307,7 @@ index 000000000..36779c3cc
 +    state.config = result.config;
 +    render();
 +    scheduleSave();
-+    toast('はじめの状態に戻しました。');
++    toast('設定のリセット完了');
 +  }
 +
 +  // ---------------------------------------------------------------- 行の部品
@@ -39672,13 +39677,13 @@ index 000000000..36779c3cc
 +    exportButton.addEventListener('click', async () => {
 +      const result = await call('exportRecentConversions');
 +      if (!result.ok) return toast(result.message, 'bad');
-+      toast(result.saved ? '書き出しました。' : '書き出しをやめました。');
++      toast(result.saved ? '書き出し完了' : '書き出しを中止');
 +    });
 +    clearButton.addEventListener('click', async () => {
 +      if (!await confirmDialog('直近の変換の記録を消しますか?', 'この PC に残した記録を消します。元には戻せません。', '消す', true)) return;
 +      const result = await call('clear', { what: 'recentConversions' });
 +      if (!result.ok) return toast(result.message, 'bad');
-+      toast('消しました。');
++      toast('消去完了');
 +      load();
 +    });
 +    row.refresh = () => {
@@ -39770,7 +39775,7 @@ index 000000000..36779c3cc
 +    if (result.config) state.config = result.config;
 +    await loadModels();
 +    render();
-+    toast('消しました。');
++    toast('消去完了');
 +  }
 +
 +  function onPushed(e) {
