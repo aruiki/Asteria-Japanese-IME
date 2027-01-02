@@ -21,6 +21,7 @@ pub mod mitsume;
 mod mixed;
 pub mod numerals;
 mod phrases;
+mod predict;
 mod proofread;
 mod rank;
 mod repeat;
@@ -49,6 +50,7 @@ use asteria_proto::ipc::InputScope;
 
 pub use asteria_common::kana::hira_to_kata;
 pub use mixed::{EnglishWords, Word};
+pub use predict::{Learned, Predicted};
 pub use proofread::Trial;
 pub use rank::{
     apply_homophone_bias, incumbent_second, keep_incumbent, notation_only, place_extras,
@@ -273,6 +275,27 @@ impl Engine {
             reading,
             surface,
             left_context,
+            cancel,
+        )
+    }
+
+    /// 打ち始めの読み `reading` から、前の文 `left_context` に続く言葉を、良い順に `limit` 件まで返す(docs/adr/0145)。
+    /// LLM のない PC では `learned`(前に確定した言葉)だけから選ぶ。打ち切られたときは `None`。
+    pub fn predict(
+        &mut self,
+        reading: &str,
+        left_context: &str,
+        learned: &[Learned],
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Option<Vec<Predicted>> {
+        predict::words(
+            &self.dict,
+            self.scorer.as_deref_mut(),
+            reading,
+            left_context,
+            learned,
+            limit,
             cancel,
         )
     }

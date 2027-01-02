@@ -159,3 +159,18 @@ fn shared_prefixes_score_like_independent_candidates() {
         Err(LmError::TooLong)
     );
 }
+
+#[test]
+fn next_token_matches_one_token_candidates() {
+    let (_d, model) = tiny();
+    let mut ctx = Context::new(&model, 256, 8, 2).unwrap();
+    let prefix = [model.bos(), 50, 51];
+    let tokens = [10, 30, 10, 77];
+    let next = ctx.next_token_logprobs(&prefix, &tokens).unwrap();
+    let words: Vec<Vec<i32>> = tokens.iter().map(|&t| vec![t]).collect();
+    let scores = ctx.score_candidates_cached(&prefix, &words).unwrap();
+    for (a, b) in next.iter().zip(&scores) {
+        assert!((a - b).abs() < 1e-3, "{next:?} {scores:?}");
+    }
+    assert!(ctx.next_token_logprobs(&[], &tokens).is_err());
+}

@@ -18,8 +18,8 @@ use asteria_dict::Dictionary;
 use asteria_engine::{
     idle_unload_duration, open_scorer, open_scorer_nonblocking, set_idle_unload_secs, AiOutcome,
     ChooseError, ChooseRequest, ChooseResult, Engine, EngineHandle, EngineStatus, KeyStroke,
-    LearnSegment, ManagedScorer, ScorerOptions, SentenceCandidate, Source, Trial, DEFAULT_K,
-    DEFAULT_LOAD_RETRY_COOLDOWN,
+    LearnSegment, Learned, ManagedScorer, Predicted, ScorerOptions, SentenceCandidate, Source,
+    Trial, DEFAULT_K, DEFAULT_LOAD_RETRY_COOLDOWN,
 };
 use asteria_learn::ContextHistory;
 use asteria_lm::catalog::{LmQuality, ModelBundlePaths};
@@ -47,6 +47,9 @@ struct ResultSegment {
     reading_chars: u32,
     surface: CString,
 }
+
+/// 打ち始めから予測した言葉。
+const SOURCE_PREDICTED: c_int = 4;
 
 struct ResultChoice {
     source: c_int,
@@ -95,6 +98,14 @@ pub struct AsteriaEngineLearnSegment {
     pub reading: *const c_char,
     pub chosen: *const c_char,
     pub first: *const c_char,
+}
+
+/// 前に確定した言葉 1 つ。
+#[repr(C)]
+pub struct AsteriaEngineLearned {
+    pub reading: *const c_char,
+    pub surface: *const c_char,
+    pub uses: u32,
 }
 
 /// NUL 終端の UTF-8 を読む。NULL なら `Some("")` ではなく `None`。
@@ -502,6 +513,22 @@ fn failure(e: &ChooseError) -> c_int {
     }
 }
 
+/// 予測した言葉。読み全体で 1 文節にする。
+fn to_predicted(words: &[Predicted]) -> AsteriaEngineResult {
+    AsteriaEngineResult {
+        ai: 0,
+        choices: words
+            .iter()
+            .map(|w| ResultChoice {
+                source: SOURCE_PREDICTED,
+                reading: cstring(&w.reading),
+                surface: cstring(&w.surface),
+                segments: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
 fn to_miswritten(found: &[Trial]) -> AsteriaEngineMiswritten {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     AsteriaEngineMiswritten {
@@ -544,6 +571,59 @@ pub unsafe extern "C" fn asteria_engine_find_miswritten(
         match handle.find_miswritten(reading, text, left.unwrap_or(""), timeout) {
             Ok(found) => {
                 let boxed = Box::into_raw(Box::new(to_miswritten(&found)));
+                // SAFETY: out は書き込める場所。
+                unsafe { *out = boxed };
+                OK
+            }
+            Err(e) => failure(&e),
+        }
+    }))
+    .unwrap_or(FAILED)
+}
+
+/// # Safety
+/// `engine` は open が返したもの。文字列は NULL か有効な NUL 終端の UTF-8。`learned` は NULL か件数分の有効な要素。
+/// `out` は書き込める場所。
+#[no_mangle]
+pub unsafe extern "C" fn asteria_engine_predict(
+    engine: *mut AsteriaEngine,
+    reading: *const c_char,
+    left: *const c_char,
+    learned: *const AsteriaEngineLearned,
+    learned_count: usize,
+    limit: usize,
+    timeout_ms: u32,
+    out: *mut *mut AsteriaEngineResult,
+) -> c_int {
+    if engine.is_null() || out.is_null() {
+        return INVALID;
+    }
+    // SAFETY: out は書き込める場所(関数の約束)。失敗のときも NULL にしておく。
+    unsafe { *out = std::ptr::null_mut() };
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 引数は関数の約束どおりの有効なポインタ。
+        let (reading, left, learned) = unsafe {
+            let Some(reading) = opt_str(reading) else {
+                return INVALID;
+            };
+            let learned: Vec<Learned> = slice(learned, learned_count)
+                .iter()
+                .filter_map(|w| {
+                    Some(Learned {
+                        reading: opt_str(w.reading)?.to_owned(),
+                        surface: opt_str(w.surface)?.to_owned(),
+                        uses: w.uses,
+                    })
+                })
+                .collect();
+            (reading, opt_str(left).unwrap_or(""), learned)
+        };
+        // SAFETY: engine は open が返した生きているもの。
+        let handle = unsafe { &(*engine).handle };
+        let timeout = Duration::from_millis(u64::from(timeout_ms));
+        match handle.predict(reading, left, learned, limit, timeout) {
+            Ok(words) => {
+                let boxed = Box::into_raw(Box::new(to_predicted(&words)));
                 // SAFETY: out は書き込める場所。
                 unsafe { *out = boxed };
                 OK

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use asteria_lm::rerank::{CancelToken, Generation, Scorer};
 use asteria_lm::ScoreWeights;
 
-use crate::{knobs, ChooseRequest, ChooseResult, Engine, LearnSegment, Trial};
+use crate::{knobs, ChooseRequest, ChooseResult, Engine, LearnSegment, Learned, Predicted, Trial};
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
@@ -131,6 +131,14 @@ enum Job {
         cancel: CancelToken,
         reply: mpsc::Sender<Result<Vec<Trial>, ChooseError>>,
     },
+    Predict {
+        reading: String,
+        left_context: String,
+        learned: Vec<Learned>,
+        limit: usize,
+        cancel: CancelToken,
+        reply: mpsc::Sender<Result<Vec<Predicted>, ChooseError>>,
+    },
     Learn {
         reading: String,
         left_context: String,
@@ -197,6 +205,8 @@ pub struct EngineHandle {
     generation: Generation,
     /// 書き終えた文を調べる要求の世代。変換が来たら進めて、そちらに譲る。
     proofreading: Generation,
+    /// 打ち始めの言葉を予測する要求の世代。次の予測か変換が来たら進めて、そちらに譲る。
+    predicting: Generation,
     status: Arc<Mutex<EngineStatus>>,
     pending_idle_unload: Arc<Mutex<Option<Option<Duration>>>>,
     stop_prewarm: Arc<AtomicBool>,
@@ -278,6 +288,7 @@ impl EngineHandle {
             jobs: Mutex::new(Some(tx)),
             generation,
             proofreading: Generation::new(),
+            predicting: Generation::new(),
             status,
             pending_idle_unload,
             stop_prewarm,
@@ -315,6 +326,7 @@ impl EngineHandle {
         // 前の要求がまだ走っていれば打ち切る(新しい読みのほうが大事)。書き終えた文を調べていれば、それも止める。
         let generation = self.generation.advance();
         self.proofreading.advance();
+        self.predicting.advance();
         let (reply, rx) = mpsc::channel();
         if !self.send(Job::Choose {
             request,
@@ -373,6 +385,46 @@ impl EngineHandle {
         }
     }
 
+    /// 打ち始めの読みから、次に書く言葉を予測する。走っている変換は止めない。次の予測か変換が来たら譲って
+    /// [`ChooseError::Timeout`]、AI を読み込んでいる間は [`ChooseError::NotReady`]。
+    pub fn predict(
+        &self,
+        reading: &str,
+        left_context: &str,
+        learned: Vec<Learned>,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<Predicted>, ChooseError> {
+        match self.status() {
+            EngineStatus::Loading => return Err(ChooseError::NotReady),
+            EngineStatus::Failed(e) => return Err(ChooseError::Failed(e)),
+            EngineStatus::Ready => {}
+        }
+        let generation = self.predicting.advance();
+        let (reply, rx) = mpsc::channel();
+        if !self.send(Job::Predict {
+            reading: reading.to_owned(),
+            left_context: left_context.to_owned(),
+            learned,
+            limit,
+            cancel: self
+                .predicting
+                .token(generation)
+                .until(Instant::now() + timeout),
+            reply,
+        }) {
+            return Err(ChooseError::Disconnected);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => {
+                self.predicting.cancel(generation);
+                Err(ChooseError::Timeout)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(ChooseError::Disconnected),
+        }
+    }
+
     /// 確定した結果を学習へ渡す(待たない)。
     pub fn learn(&self, reading: &str, left_context: &str, segments: Vec<LearnSegment>) -> bool {
         self.send(Job::Learn {
@@ -394,6 +446,7 @@ impl EngineHandle {
     pub fn cancel(&self) {
         self.generation.advance();
         self.proofreading.advance();
+        self.predicting.advance();
     }
 }
 
@@ -593,6 +646,34 @@ fn serve_managed(
                 }
                 let _ = reply.send(found.unwrap_or_else(|_| {
                     Err(ChooseError::Failed("校正の途中で異常が起きた".to_owned()))
+                }));
+            }
+            Job::Predict {
+                reading,
+                left_context,
+                learned,
+                limit,
+                cancel,
+                reply,
+            } => {
+                if cancel.is_cancelled() {
+                    let _ = reply.send(Err(ChooseError::Timeout));
+                    continue;
+                }
+                // 打たない間に外した採点器は、ここでは読み込み直さない。すぐ後に来る変換が読み込む。
+                let found = catch_unwind(AssertUnwindSafe(|| {
+                    if engine.lm_loading() {
+                        return Err(ChooseError::NotReady);
+                    }
+                    engine
+                        .predict(&reading, &left_context, &learned, limit, &cancel)
+                        .ok_or(ChooseError::Timeout)
+                }));
+                if engine.has_scorer() {
+                    last_used = Instant::now();
+                }
+                let _ = reply.send(found.unwrap_or_else(|_| {
+                    Err(ChooseError::Failed("予測の途中で異常が起きた".to_owned()))
                 }));
             }
             Job::Learn {

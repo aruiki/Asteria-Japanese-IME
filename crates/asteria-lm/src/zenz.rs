@@ -492,6 +492,53 @@ impl LlmScorer {
         }
         Ok(Some(scores))
     }
+
+    /// 前の文の次に来る言葉として、`words`(言葉, 足す点)に点を付ける。良い順に (番号, 点) を `keep` 件まで返す。
+    ///
+    /// 言葉は何千もあるので、1 つ目のトークンだけで全部をふるいにかけ、残った `keep` 件にだけ点を付ける。
+    pub fn next_words(
+        &mut self,
+        left_context: &str,
+        words: &[(String, f32)],
+        keep: usize,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Option<Vec<(usize, f32)>>, LmError> {
+        let prefix = self.build_prefix(left_context)?;
+        let mut tokens = Vec::with_capacity(words.len());
+        for (at, (word, _)) in words.iter().enumerate() {
+            let t = self.model.tokenize(word, false)?;
+            if !t.is_empty() {
+                tokens.push((at, t));
+            }
+        }
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Ok(None);
+        }
+        let first: Vec<i32> = tokens.iter().map(|(_, t)| t[0]).collect();
+        let heads = self.ctx.next_token_logprobs(&prefix, &first)?;
+        let mut order: Vec<(f32, usize)> = tokens
+            .iter()
+            .zip(&heads)
+            .enumerate()
+            .map(|(i, ((at, _), head))| (head + words[*at].1, i))
+            .collect();
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        order.truncate(keep);
+        let mut out = Vec::with_capacity(order.len());
+        for part in order.chunks(MAX_BATCH) {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Ok(None);
+            }
+            let picked: Vec<Vec<i32>> = part.iter().map(|&(_, i)| tokens[i].1.clone()).collect();
+            let scores = self.ctx.score_candidates_cached(&prefix, &picked)?;
+            out.extend(part.iter().zip(scores).map(|(&(_, i), score)| {
+                let at = tokens[i].0;
+                (at, score + words[at].1)
+            }));
+        }
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(Some(out))
+    }
 }
 
 #[cfg(test)]

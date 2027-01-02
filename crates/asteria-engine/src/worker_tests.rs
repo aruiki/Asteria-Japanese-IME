@@ -544,3 +544,55 @@ fn proofreading_tries_again_later_when_the_ai_cannot_be_loaded() {
     std::thread::sleep(Duration::from_millis(70));
     assert_eq!(find(&handle).map(|found| found.len()), Ok(1));
 }
+
+#[test]
+fn a_conversion_goes_before_a_prediction() {
+    struct Slow;
+    impl Scorer for Slow {
+        fn score(&mut self, r: &RerankRequest, _: &CancelToken) -> Option<Vec<f32>> {
+            Some(vec![0.0; r.candidates.len()])
+        }
+
+        fn next_words(
+            &mut self,
+            left: &str,
+            words: &[(String, f32)],
+            _: usize,
+            cancel: &CancelToken,
+        ) -> Option<Vec<(usize, f32)>> {
+            if left == "待つ" {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                return None;
+            }
+            Some((0..words.len()).map(|i| (i, 0.0)).collect())
+        }
+    }
+    let handle = EngineHandle::spawn(|| {
+        Ok(Engine::new(
+            test_dict(),
+            Some(Box::new(Slow)),
+            ScoreWeights::default(),
+            DEFAULT_K,
+        ))
+    });
+    wait_ready(&handle);
+    let word = Learned {
+        reading: "てんきよほう".to_owned(),
+        surface: "天気予報".to_owned(),
+        uses: 1,
+    };
+    let predict =
+        |left: &str| handle.predict("てん", left, vec![word.clone()], 3, Duration::from_secs(5));
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| predict("待つ"));
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        assert!(handle.choose(req("キョウ"), Duration::from_secs(2)).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(waiting.join().unwrap(), Err(ChooseError::Timeout));
+    });
+    let found = predict("").unwrap();
+    assert_eq!(found[0].surface, "天気予報");
+}
