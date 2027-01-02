@@ -130,6 +130,8 @@ pub struct Hypothesis {
     pub channel: f64,
     /// 辞書のコストのうち、印の分を英単語の出やすさに直すもの(自然対数)。
     pub credit: f64,
+    /// 離れた 2〜3 か所を直したもの。
+    pub several: bool,
 }
 
 /// 打ち間違いと、日本語に混ぜて打った英単語を直す道具。
@@ -344,6 +346,7 @@ impl TypoFixer {
                 (reading != typed_reading && channel.is_finite()).then(|| Hypothesis {
                     reading,
                     channel,
+                    several: true,
                     ..Hypothesis::default()
                 })
             })
@@ -596,9 +599,22 @@ impl TypoFixer {
         let plan = &plan;
         let base = Base::new(dict, &plan.typed_reading, typed_surface);
         let pick = |kind: Kind, readings: usize, sentences: usize| {
-            let guesses = plan.best(leftover, Some(kind)).into_iter().take(readings);
+            let (several, single): (Vec<&Guess>, Vec<&Guess>) =
+                (plan.best(leftover, Some(kind)).into_iter()).partition(|g| g.hypothesis.several);
+            let guesses =
+                (single.into_iter().take(readings)).chain(several.into_iter().take(readings));
             let mut pool = expand(dict, base.as_ref(), guesses, SENTENCES);
             pool.sort_by(|a, b| b.rating.total_cmp(&a.rating));
+            // 2〜3 か所を直した文は、手を入れた分だけ辞書では良く見える。半分までにして、1 か所を直した文を押し出さない。
+            let of_several = pool.iter().filter(|p| p.hypothesis.several).count();
+            let mut room = room_for_several(sentences, pool.len() - of_several);
+            pool.retain(|p| {
+                !p.hypothesis.several || {
+                    let fits = room > 0;
+                    room = room.saturating_sub(1);
+                    fits
+                }
+            });
             pool.truncate(sentences);
             pool
         };
@@ -866,6 +882,11 @@ fn many_shift_fixes(typed: &KanaTyped, fixes: &[ShiftFix], rater: &mut Rater) ->
         }
     }
     out
+}
+
+/// AI に比べさせる `all` 文のうち、2〜3 か所を直した文に使ってよい数。1 か所を直した文(`single` 文)が余した分も使う。
+fn room_for_several(all: usize, single: usize) -> usize {
+    (all / 2).max(all.saturating_sub(single))
 }
 
 /// 読みごとの起こりやすさを、起こりやすい順に並べる。
@@ -1236,4 +1257,17 @@ fn fold_letters(s: &str) -> String {
             _ => c,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::room_for_several;
+
+    #[test]
+    fn one_place_fixes_keep_half_of_the_room() {
+        assert_eq!(room_for_several(8, 20), 4);
+        assert_eq!(room_for_several(8, 4), 4);
+        assert_eq!(room_for_several(8, 1), 7);
+        assert_eq!(room_for_several(8, 0), 8);
+    }
 }
