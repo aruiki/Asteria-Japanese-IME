@@ -496,6 +496,44 @@ fn typo_hypotheses_include_one_kana_slips() {
         .all(|(r, _)| !r.chars().any(|c| c.is_ascii_alphabetic())));
 }
 
+/// 1 つの文の、離れた 2〜3 か所の打ち間違いも直す。正しく打った文には、直し方を出さない。
+#[test]
+fn several_typos_in_one_sentence() {
+    let mut b = DictBuilder::new();
+    for (reading, surface, cost) in [
+        ("シリョウ", "資料", 2000),
+        ("ヲ", "を", 500),
+        ("オクリ", "送り", 1500),
+        ("マス", "ます", 500),
+        ("ノデ", "ので", 1000),
+        ("カクニン", "確認", 2000),
+    ] {
+        b.add(reading, surface, 1, 1, cost, 0).unwrap();
+    }
+    b.set_connection(2, 2, vec![0; 4]).unwrap();
+    b.set_pos_classes(vec![PosClass::Content, PosClass::Content]);
+    let dict = Dictionary::from_bytes(b.build().unwrap()).unwrap();
+    let fixer = crate::TypoFixer::default();
+    let right = "siryouwookurimasunodekakuninn";
+    let best = |typed: &str| {
+        let reading = fixer.raw_reading_of(typed);
+        let plan = (fixer.prepare(&dict, typed, &reading, &no_cancel())).expect("読める");
+        let leftover = reading.contains(|c: char| c.is_ascii_alphabetic());
+        let first = plan.best(leftover, None).into_iter().next().cloned();
+        first.map(|g| (g.hypothesis.reading, g.rating, leftover))
+    };
+    for typed in [
+        "siryowookurimasunodekakunn",    // u と i を抜かした
+        "siruouwookurimasunidekakuninn", // y を u、o を i と打った
+        "siryouwooukrimasnodekkaunin",   // 入れ替え、抜け、入れ替え
+    ] {
+        let (reading, rating, leftover) = best(typed).expect("直し方がある");
+        assert_eq!(reading, fixer.reading_of(right).unwrap(), "{typed}");
+        assert!(leftover || rating > 4.5, "{typed}: {rating}");
+    }
+    assert!(best(right).map_or(true, |(_, rating, _)| rating < 0.0));
+}
+
 #[test]
 fn typo_reading_rejects_leftover_letters() {
     let fixer = crate::TypoFixer::default();

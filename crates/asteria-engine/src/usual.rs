@@ -9,6 +9,8 @@
 use asteria_dict::Dictionary;
 use asteria_lattice::{align_reading, matches_reading};
 
+use crate::sayings;
+
 /// 文全体が数とこの読みだけのとき、(読み, AI が選びがちな字, ふつうの字)。
 const AFTER_NUMBER: [(&str, char, char); 2] = [("ジ", '次', '時'), ("ダイ", '第', '台')];
 
@@ -39,7 +41,9 @@ pub(crate) fn heed_reading(dict: &Dictionary, reading: &str, made: &mut [(String
 
 /// 読み `reading`(カタカナ)の 1 番目の文 `text` を、今の書き方に直した文。直す所がなければ `None`。`left` は前の文。
 pub(crate) fn fix(dict: &Dictionary, reading: &str, text: &str, left: &str) -> Option<String> {
-    tomorrow(dict, reading, text).or_else(|| after_number(reading, text, left))
+    tomorrow(dict, reading, text)
+        .or_else(|| after_number(reading, text, left))
+        .or_else(|| sayings::fix(dict, reading, text))
 }
 
 /// 「あした」と読む「朝」を「明日」に。

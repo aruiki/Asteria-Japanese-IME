@@ -32,6 +32,8 @@ Mozc や llama.cpp を上げるときは、この表で「何を守る変更か�
 | `rewriter/zenz_scorer.*` | zenz / LLM の採点(前置きの使い回し、候補の木)、ビームサーチ(複数の根をまとめる)、計算量の累計 | 0013、0016、0024 |
 | `rewriter/lm_rewriter.*` | 文全体の選択(生成 + 採点)、文節ごとの並べ替え、入力中の予測と Tab、先回りの変換、時間の上限、モデルの裏での読み込み、AI の状態、生成した文の文節分け、ユーザー辞書の保護 | 0015〜0027 |
 | `rewriter/lm_rewriter_test.cc` | 生成した文の文節分けのテスト(`bazelisk test //rewriter:lm_rewriter_test`) | 0027 |
+| `engine/engine_converter.*` の `AsteriaShowsPastInputs`、`engine/engine_output.cc`、`converter/candidate.h` の `asteria_past_input` | 設定をオンにすると、打っている途中に、前に入力した文を変換の結果の上に出す | 0131 |
+| `rewriter/variants_rewriter.cc` の `IsWordWithLetters`、`rewriter/asteria_katakana_english.cc` の `IsBrokenLoanword` | 一覧に、全角の英字の重複と、外来語を漢字に区切り間違えた候補を並べない(#528) | |
 | `rewriter/rewriter.cc`、`rewriter/BUILD.bazel` | `LmRewriter` を書き換えの列に加える | 0013 |
 | `converter/immutable_converter.cc`、`converter/segments.*` | 区切りの違う文全体の候補(`kotori_sentences`)をラティスから出す | 0015 |
 | `protocol/config.proto` | 設定(AI 変換、品質、AI モデル、LLM のファイル、入力中の予測) | 0016、0022 |

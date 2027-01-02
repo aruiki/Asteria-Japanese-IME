@@ -1357,7 +1357,7 @@ index 8f2091f..37631cc 100644
      ] + mozc_select(
          windows = ["//base/win32:wide_char"],
 diff --git a/src/engine/asteria_switchless.cc b/src/engine/asteria_switchless.cc
-index 344dc77..9774d95 100644
+index 5a9b914..88bfaf0 100644
 --- a/src/engine/asteria_switchless.cc
 +++ b/src/engine/asteria_switchless.cc
 @@ -14,11 +14,18 @@
@@ -1403,7 +1403,7 @@ index 344dc77..9774d95 100644
      if (module == nullptr) return nullptr;
      const auto open = reinterpret_cast<decltype(&asteria_switchless_open)>(
          ::GetProcAddress(module, "asteria_switchless_open"));
-@@ -100,14 +111,14 @@ class Library final : public AsteriaSwitchless {
+@@ -126,14 +137,14 @@ class Library final : public AsteriaSwitchless {
    decltype(&asteria_switchless_is_code) is_code_ = nullptr;
    ::AsteriaSwitchless* self_ = nullptr;
  };
@@ -1420,7 +1420,7 @@ index 344dc77..9774d95 100644
    // 読み込み(0.2 秒ほど)で、打鍵を止めない。
    std::call_once(once, [] {
      std::thread([] {
-@@ -117,7 +128,7 @@ const AsteriaSwitchless* AsteriaSwitchless::Get() {
+@@ -143,7 +154,7 @@ const AsteriaSwitchless* AsteriaSwitchless::Get() {
        }
      }).detach();
    });
@@ -1430,18 +1430,18 @@ index 344dc77..9774d95 100644
  }
  
 diff --git a/src/engine/engine_converter.cc b/src/engine/engine_converter.cc
-index bdaf6d4..d374d32 100644
+index 45c1334..2994e29 100644
 --- a/src/engine/engine_converter.cc
 +++ b/src/engine/engine_converter.cc
-@@ -2650,6 +2650,7 @@ std::string EngineConverter::AsteriaSwitchlessKeys(
+@@ -2673,6 +2673,7 @@ void EngineConverter::AsteriaFillText(const composer::Composer& composer, const
+ std::string EngineConverter::AsteriaSwitchlessKeys(
      const composer::Composer& composer) const {
-   if (!config_->asteria_switchless() || config_->preedit_method() != config::Config::ROMAN ||
-       composer.GetInputFieldType() == commands::Context::PASSWORD ||
+   if (!config_->asteria_switchless() || composer.GetInputFieldType() == commands::Context::PASSWORD ||
 +      composer.GetInputFieldType() == commands::Context::ASTERIA_NO_LEARNING ||
        composer.GetCursor() != composer.GetLength()) {
      return "";
    }
-@@ -3997,6 +3998,7 @@ void EngineConverter::AsteriaNoteCommitted(const composer::Composer& composer,
+@@ -4103,6 +4104,7 @@ void EngineConverter::AsteriaNoteCommitted(const composer::Composer& composer,
    // 候補の一覧で選び直したまま確定したときは、選び直した文で数える。
    AsteriaCheckMistakes();
    if (config_->incognito_mode() || request_->is_incognito_mode() ||
@@ -1450,10 +1450,10 @@ index bdaf6d4..d374d32 100644
      asteria_notice_.Clear();
      return;
 diff --git a/src/engine/engine_converter_test.cc b/src/engine/engine_converter_test.cc
-index 518bfa8..0d47759 100644
+index f9e14bf..7899ddf 100644
 --- a/src/engine/engine_converter_test.cc
 +++ b/src/engine/engine_converter_test.cc
-@@ -6401,9 +6401,13 @@ TEST_F(EngineConverterMistakeNoticeTest, NothingIsRememberedInPrivate) {
+@@ -6587,9 +6587,13 @@ TEST_F(EngineConverterMistakeNoticeTest, NothingIsRememberedInPrivate) {
    config_->set_incognito_mode(true);
    converter_->SetConfig(config_);
    for (int i = 0; i < 3; ++i) EXPECT_EQ(send_back(), "{来られます}か") << i;
@@ -2105,7 +2105,7 @@ index 0000000..3aa2c7a
 +#endif  // MOZC_GUI_ASTERIA_MAC_SETTINGS_SERVICE_H_
 diff --git a/src/gui/asteria_mac/settings_service_test.cc b/src/gui/asteria_mac/settings_service_test.cc
 new file mode 100644
-index 0000000..9505288
+index 0000000..a9eb773
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_service_test.cc
 @@ -0,0 +1,292 @@
@@ -2158,7 +2158,7 @@ index 0000000..9505288
 +  bool SetImeHotKeyDisabled(bool disabled) override { return false; }
 +  std::string PresetKeymap(config::Config::SessionKeymap keymap) override { return ""; }
 +  void Notify(const QJsonObject &event) override {}
-+  bool CheckForUpdate() override { return false; }
++  bool CheckForUpdate(bool by_hand) override { return false; }
 +  double GpuVramGb() override { return 16; }
 +};
 +
@@ -2747,10 +2747,10 @@ index 0000000..8b48e38
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsItems.swift b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
 new file mode 100644
-index 0000000..d0874dc
+index 0000000..16145b1
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsItems.swift
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,448 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +// Asteria: Mac の設定画面の項目の表(docs/adr/0128)。ページの分け方・文言・効く条件は、Windows の画面
 +// (gui/config_dialog/web/settings.js)に合わせる。Mac で効かない項目は出さず、理由を `hiddenOnMac` に書く。
@@ -2825,7 +2825,7 @@ index 0000000..d0874dc
 +    case .home: return "ホーム"
 +    case .convert: return "変換"
 +    case .input: return "入力"
-+    case .learn: return "学習と辞書"
++    case .learn: return "学習・辞書"
 +    case .general: return "一般"
 +    }
 +  }
@@ -2891,7 +2891,8 @@ index 0000000..d0874dc
 +    SettingsSection(
 +      title: "AI",
 +      items: [
-+        toggle("kotori_lm_enabled", "AI 変換を使う", note: "オフでは Mozc と同じ変換になります。"),
++        toggle(
++          "kotori_lm_enabled", "AI 変換", note: "オフのときは Mozc と同じ変換です。", keywords: "AI 変換を使う"),
 +        SettingItem(
 +          id: "asteria_think_preset", title: "思考時間",
 +          note: { $0.noUsableGpu ? "この Mac では、AI に使える GPU が見つかりません。" : "" },
@@ -2900,102 +2901,140 @@ index 0000000..d0874dc
 +          enabled: { $0.aiRuns }, keywords: "速い 正確 標準 じっくり 最大"),
 +      ]),
 +    SettingsSection(
-+      title: "MultiType",
-+      items: [
-+        toggle(
-+          "asteria_switchless", "切り替えずに日本語と英語を打つ",
-+          // Mac では、開いているのがプログラムか文章かを、入力部が知らない(docs/adr/0128)。
-+          note: "ターミナルで日本語を打つときは「かな」キー、プログラムを書くときは「英数」キーを押します。",
-+          example: "kyouhagoogledekensaku → きょうはgoogleでけんさく",
-+          keywords: "マルチタイプ 半角 全角 英数 かな 自動 切り替えなし入力", enabled: typesRomaji),
-+        SettingItem(
-+          id: "asteria_multi_type_start", title: "打ち始め",
-+          note: { _ in "ローマ字では、日本語と分かるまで、打った英字のまま出します。" }, keys: ["asteria_multi_type_start"],
-+          control: .segments([Choice(0, "ローマ字"), Choice(1, "ひらがな")]),
-+          get: { $0.int("asteria_multi_type_start") },
-+          set: { value, _ in ["asteria_multi_type_start": value] },
-+          enabled: { typesRomaji($0) && $0.bool("asteria_switchless") },
-+          keywords: "MultiType マルチタイプ 英字 初め 既定"),
-+      ]),
-+    SettingsSection(
-+      title: "打っている間",
-+      items: [
-+        // docs/adr/0123。2 つの設定を、いつも同じ値にする。
-+        toggle(
-+          "asteria_show_predictions", "変換の結果を出す",
-+          note: "手を止めると、打った文字の下に、スペースキーで出る文を 1 行で出します。",
-+          example: "きょうはいいてんき → 今日はいい天気", also: ["use_realtime_conversion"],
-+          keywords: "予測 サジェスト リアルタイム 窓 消す 非表示 思考中"),
-+        toggle(
-+          "kotori_live_conversion", "ライブ変換", note: "打つ手が止まると、変換した文に替わります。",
-+          enabled: usesAi),
-+        toggle(
-+          "kotori_romaji_english", "英語の名前をローマ字のまま打つ",
-+          example: "ubuntuwoirete → Ubuntuを入れて"),
-+        toggle("use_auto_conversion", "句読点を打ったら変換する", keywords: "自動で変換 変換する記号"),
-+        SettingItem(
-+          id: "auto_conversion_key", title: "変換する記号", keys: ["auto_conversion_key"],
-+          control: .checks([Choice(1, "。"), Choice(2, "、"), Choice(4, "？"), Choice(8, "！")]),
-+          get: { $0.int("auto_conversion_key") }, set: { value, _ in ["auto_conversion_key": value] },
-+          visible: { $0.bool("use_auto_conversion") }),
-+      ]),
-+    SettingsSection(
-+      title: "Tab キー",
-+      items: [
-+        toggle(
-+          "use_history_suggest", "前に入力した文から続きを出す",
-+          note: "Tab キーを押すと、ほかの候補と、続きの文を作ります。",
-+          keywords: "予測 サジェスト 入力履歴 続き 生成中 タブ"),
-+        toggle("use_dictionary_suggest", "辞書と AI で続きを作る", keywords: "予測 サジェスト 続き タブ"),
-+        SettingItem(
-+          id: "suggestions_size", title: "続きの文の数", keys: ["suggestions_size"],
-+          control: .stepper(1...9, unit: "件"), get: { $0.int("suggestions_size") },
-+          set: { value, _ in ["suggestions_size": value] },
-+          enabled: { $0.bool("use_history_suggest") || $0.bool("use_dictionary_suggest") },
-+          keywords: "予測の候補数 タブ"),
-+      ]),
-+    SettingsSection(
-+      title: "候補",
++      title: "修正・校正",
 +      items: [
 +        SettingItem(
-+          id: "candidate_kinds", title: "候補に出すもの", keys: candidateKinds.flatMap(\.keys),
-+          control: .switches(candidateKinds), keywords: "特別な変換"),
-+        toggle("kotori_homophone_hints", "同音語のヒント", example: "足 ― 靴・靴下 / 脚 ― 椅子・机"),
-+        toggle(
-+          "asteria_space_skips_reading_top", "ひらがなのままの候補を飛ばす",
-+          note: "1 回目のスペースキーで、次の候補へ進みます。"),
-+        toggle(
-+          "asteria_doubtful_words_first", "間違っていそうな言葉から直す", example: "箸は汚い → 橋は汚い",
-+          keywords: "文全体 文節 フォーカス 太い線 スペース 順番 矢印", enabled: usesAi),
++          id: "asteria_doubtful_words_first", title: "修正を始める位置",
++          note: { state in
++            if !usesAi(state) { return "AI 変換がオフのときは、文の先頭から修正します。" }
++            return state.bool("asteria_doubtful_words_first")
++              ? "もう一度スペースキーを押すと、AI が怪しいと判断した言葉から順に変わります。"
++              : "もう一度スペースキーを押すと、文の先頭の言葉が変わります。"
++          },
++          example: "箸は汚い → 橋は汚い", keys: ["asteria_doubtful_words_first"],
++          control: .menu { _ in [Choice(1, "誤変換らしい箇所"), Choice(0, "文の先頭")] },
++          get: { usesAi($0) && $0.bool("asteria_doubtful_words_first") ? 1 : 0 },
++          set: { value, _ in ["asteria_doubtful_words_first": value == 1] }, enabled: usesAi,
++          keywords: "間違っていそうな言葉から直す 文全体 文節 フォーカス 太い線 スペース 順番 矢印 誤変換 先頭"),
 +        SettingItem(
-+          id: "asteria_mistake_action", title: "言葉の間違い",
++          id: "asteria_mistake_action", title: "文章校正",
 +          note: { state in
 +            let notes = [
-+              "赤い点線を引きます。スペースキーで変換すると、正しい形と理由を候補に出します。",
-+              "変換のときに直します。esc キーで戻せます。", "",
++              "赤い点線を表示します。変換後にスペースキーで修正できます。",
++              "変換時に自動で修正します。esc キーで元に戻せます。", "",
 +            ]
 +            let action = state.int("asteria_mistake_action")
 +            return notes.indices.contains(action) ? notes[action] : ""
 +          },
 +          example: "来れますか → 来られますか", keys: ["asteria_mistake_action"],
-+          control: .menu { _ in [Choice(0, "知らせる"), Choice(1, "自動で直す"), Choice(2, "何もしない")] },
++          control: .menu { _ in [Choice(0, "下線を表示"), Choice(1, "自動修正"), Choice(2, "オフ")] },
 +          get: { $0.int("asteria_mistake_action") }, set: { value, _ in ["asteria_mistake_action": value] },
-+          keywords: "校正 誤用 ら抜き 二重敬語 曜日 赤い点線 スペース 仕事 ビジネス"),
++          keywords: "言葉の間違い 校正 誤用 ら抜き 二重敬語 曜日 赤い点線 スペース 仕事 ビジネス"),
++      ]),
++    SettingsSection(
++      title: "プレビュー",
++      items: [
++        // docs/adr/0123。2 つの設定を、いつも同じ値にする。
++        toggle(
++          "asteria_show_predictions", "変換プレビュー",
++          note: "入力が止まると、スペースキーで出る変換結果を 1 行で表示します。",
++          example: "きょうはいいてんき → 今日はいい天気", also: ["use_realtime_conversion"],
++          keywords: "変換の結果を出す 予測 サジェスト リアルタイム 窓 消す 非表示 思考中"),
++        toggle(
++          "asteria_suggest_past_inputs", "入力履歴を優先表示",
++          note: "1 文字目から、変換結果の上に表示します。Tab キーで選択できます。",
++          example: "おせ → お世話になっております", keywords: "予測 サジェスト 候補 学習"),
++      ]),
++    SettingsSection(
++      title: "予測変換(Tab キー)",
++      items: [
++        toggle(
++          "use_history_suggest", "入力履歴から予測",
++          note: "Tab キーを押すと、別の候補と続きの文を表示します。",
++          keywords: "前に入力した文から続きを出す 予測 サジェスト 続き 生成中 タブ"),
++        toggle(
++          "use_dictionary_suggest", "辞書と AI から予測", keywords: "辞書と AI で続きを作る サジェスト 続き タブ"),
++        SettingItem(
++          id: "suggestions_size", title: "予測候補の数", keys: ["suggestions_size"],
++          control: .stepper(1...9, unit: "件"), get: { $0.int("suggestions_size") },
++          set: { value, _ in ["suggestions_size": value] },
++          enabled: { $0.bool("use_history_suggest") || $0.bool("use_dictionary_suggest") },
++          keywords: "続きの文の数 予測の候補数 タブ"),
++      ]),
++    SettingsSection(
++      title: "MultiType",
++      items: [
++        toggle(
++          "asteria_switchless", "日英ミックス入力",
++          // Mac では、開いているのがプログラムか文章かを、入力部が知らない(docs/adr/0128)。
++          note: "ターミナルで日本語を打つときは「かな」キー、プログラムを書くときは「英数」キーを押します。",
++          example: "kyouhagoogledekensaku → きょうはgoogleでけんさく",
++          keywords: "切り替えずに日本語と英語を打つ マルチタイプ 半角 全角 英数 かな 自動 切り替えなし入力"),
++        SettingItem(
++          id: "asteria_multi_type_start", title: "入力開始時の表示",
++          // かな入力では、いつもひらがなから始まる(docs/adr/0141)。
++          note: { _ in "ローマ字では、日本語と判定するまで英字のまま表示します。" }, keys: ["asteria_multi_type_start"],
++          control: .segments([Choice(0, "ローマ字"), Choice(1, "ひらがな")]),
++          get: { $0.int("asteria_multi_type_start") },
++          set: { value, _ in ["asteria_multi_type_start": value] },
++          enabled: { typesRomaji($0) && $0.bool("asteria_switchless") },
++          keywords: "打ち始め MultiType マルチタイプ 英字 初め 既定"),
++      ]),
++    SettingsSection(
++      title: "入力アシスト",
++      items: [
++        toggle(
++          "kotori_live_conversion", "ライブ変換", note: "入力が止まると、自動で変換後の文になります。",
++          enabled: usesAi),
++        // docs/adr/0136
++        SettingItem(
++          id: "asteria_live_delay_ms", title: "変換までの待ち時間", keys: ["asteria_live_delay_ms"],
++          control: .menu { _ in
++            [
++              Choice(0, "すぐ"), Choice(300, "0.3 秒"), Choice(500, "0.5 秒"), Choice(1000, "1 秒"),
++              Choice(2000, "2 秒"),
++            ]
++          },
++          get: { $0.int("asteria_live_delay_ms") }, set: { value, _ in ["asteria_live_delay_ms": value] },
++          enabled: usesAi, visible: { $0.bool("kotori_live_conversion") },
++          keywords: "替わるまでの時間 ライブ変換 遅延 待つ 遅らせる"),
++        toggle(
++          "kotori_romaji_english", "英語の名称を自動認識",
++          example: "ubuntuwoirete → Ubuntuを入れて", keywords: "英語の名前をローマ字のまま打つ"),
++        toggle("use_auto_conversion", "句読点で自動変換", keywords: "句読点を打ったら変換する 変換する記号"),
++        SettingItem(
++          id: "auto_conversion_key", title: "対象の記号", keys: ["auto_conversion_key"],
++          control: .checks([Choice(1, "。"), Choice(2, "、"), Choice(4, "？"), Choice(8, "！")]),
++          get: { $0.int("auto_conversion_key") }, set: { value, _ in ["auto_conversion_key": value] },
++          visible: { $0.bool("use_auto_conversion") }, keywords: "変換する記号"),
++      ]),
++    SettingsSection(
++      title: "変換候補",
++      items: [
++        SettingItem(
++          id: "candidate_kinds", title: "候補の種類", keys: candidateKinds.flatMap(\.keys),
++          control: .switches(candidateKinds), keywords: "候補に出すもの 特別な変換"),
++        toggle(
++          "kotori_homophone_hints", "同音異義語のヒント", example: "足 ― 靴・靴下 / 脚 ― 椅子・机",
++          keywords: "同音語のヒント"),
++        toggle(
++          "asteria_space_skips_reading_top", "ひらがな候補をスキップ",
++          note: "1 番目がひらがなのままなら、次の候補から始めます。", keywords: "ひらがなのままの候補を飛ばす"),
 +      ]),
 +  ]
 +
 +  static let candidateKinds: [SettingItem] = [
-+    toggle("use_single_kanji_conversion", "漢字 1 字", example: "か → 火・課・蚊"),
++    toggle("use_single_kanji_conversion", "単漢字", example: "か → 火・課・蚊"),
 +    toggle("use_symbol_conversion", "記号", example: "やじるし → →・⇒"),
 +    toggle("use_emoticon_conversion", "顔文字", example: "かおもじ → (^_^)"),
 +    toggle("use_emoji_conversion", "絵文字", example: "はーと → ❤"),
-+    toggle("use_t13n_conversion", "カタカナ語の英語", example: "こんぴゅーたー → computer"),
-+    toggle("use_zip_code_conversion", "郵便番号の住所", example: "100-0001 → 東京都千代田区千代田"),
-+    toggle("use_date_conversion", "日付と時刻", example: "きょう → 今日の日付"),
-+    toggle("use_number_conversion", "数字の書き方", example: "12 → 十二・Ⅻ"),
++    toggle("use_t13n_conversion", "カタカナ語の英語表記", example: "こんぴゅーたー → computer"),
++    toggle("use_zip_code_conversion", "郵便番号から住所", example: "100-0001 → 東京都千代田区千代田"),
++    toggle("use_date_conversion", "日付・時刻", example: "きょう → 今日の日付"),
++    toggle("use_number_conversion", "数字の表記", example: "12 → 十二・Ⅻ"),
 +    toggle("use_calculator", "計算", example: "1+2= → 3"),
-+    toggle("use_spelling_correction", "読みの覚え違い", example: "間違えて覚えやすい読みを直した語"),
-+    toggle("use_local_usage_dictionary", "言葉の使い分け", example: "候補の横に意味を出します"),
++    toggle("use_spelling_correction", "読み間違いの補正", example: "ふいんき → 雰囲気"),
++    toggle("use_local_usage_dictionary", "用例・使い分け", example: "候補の横に意味を表示"),
 +  ]
 +
 +  // MARK: 入力
@@ -3004,7 +3043,7 @@ index 0000000..d0874dc
 +    SettingsSection(
 +      title: "文字",
 +      items: [
-+        menu("preedit_method", "入力のしかた", [Choice(0, "ローマ字"), Choice(1, "かな")]),
++        menu("preedit_method", "入力方式", [Choice(0, "ローマ字"), Choice(1, "かな")]),
 +        menu(
 +          "punctuation_method", "句読点",
 +          [Choice(0, "、。"), Choice(1, "，．"), Choice(2, "、．"), Choice(3, "，。")]),
@@ -3012,43 +3051,44 @@ index 0000000..d0874dc
 +          "symbol_method", "かぎかっこ・中黒",
 +          [Choice(0, "「」・"), Choice(1, "[]／"), Choice(2, "「」／"), Choice(3, "[]・")]),
 +        menu(
-+          "space_character_form", "空白の幅",
-+          [Choice(0, "入力モードに従う"), Choice(1, "いつも全角"), Choice(2, "いつも半角")]),
++          "space_character_form", "スペース",
++          [Choice(0, "入力モードに連動"), Choice(1, "常に全角"), Choice(2, "常に半角")]),
 +        menu(
-+          "numpad_character_form", "テンキーの数字",
-+          [Choice(0, "入力モードに従う"), Choice(1, "全角"), Choice(2, "半角"), Choice(3, "直接入力")]),
-+        toggle("auto_switch_composition_mode", "英数字を自動で半角にする"),
++          "numpad_character_form", "テンキー",
++          [Choice(0, "入力モードに連動"), Choice(1, "全角"), Choice(2, "半角"), Choice(3, "直接入力")]),
++        toggle("auto_switch_composition_mode", "英数字の自動半角化"),
 +        SettingItem(
-+          id: "character_form_rules", title: "文字ごとの全角・半角", keys: ["character_form_rules"],
++          id: "character_form_rules", title: "全角・半角のカスタマイズ", keys: ["character_form_rules"],
 +          control: .forms, keywords: "文字の形 カタカナ 数字 英字 記号 前回と同じ"),
 +      ]),
 +    SettingsSection(
-+      title: "キー",
++      title: "キー操作",
 +      items: [
 +        SettingItem(
-+          id: "session_keymap", title: "キーの割り当て", keys: ["session_keymap"],
++          id: "session_keymap", title: "キー設定", keys: ["session_keymap"],
 +          control: .menu { state in
 +            let customized = state.env["keymapCustomized"] as? Bool == true
 +            return [Choice(3, "ことえり"), Choice(2, "MS-IME"), Choice(1, "ATOK")]
-+              + (customized || state.int("session_keymap") == 0 ? [Choice(0, "自分で変えた割り当て")] : [])
++              + (customized || state.int("session_keymap") == 0 ? [Choice(0, "カスタム")] : [])
 +          },
 +          // はじめの値(-1)は、Mac ではことえりと同じ(ConfigHandler::GetDefaultKeyMap)。
 +          get: { $0.int("session_keymap") == -1 ? 3 : $0.int("session_keymap") },
 +          set: { value, _ in ["session_keymap": value] }),
 +        SettingItem(
-+          id: "asteria_key_bindings", title: "書いた文字を変換し直す", note: { _ in "文字を選んでから押します。" },
++          id: "asteria_key_bindings", title: "再変換", note: { _ in "確定済みの文字を選択してから押します。" },
 +          keys: ["asteria_key_bindings"], control: .keys(KeyBindings.reconverts),
-+          keywords: "再変換 ショートカット キー 割り当て"),
-+        button("keymap", "ほかのキーを 1 つずつ変える", "変更…", .keymap, keywords: "ショートカット 割り当て"),
++          keywords: "書いた文字を変換し直す ショートカット キー 割り当て"),
++        button("keymap", "キーの個別カスタマイズ", "編集…", .keymap, keywords: "ほかのキーを 1 つずつ変える ショートカット 割り当て"),
 +        button(
-+          "romanTable", "ローマ字の表", "変更…", .romanTable,
-+          note: { $0.env["romanTableCustomized"] as? Bool == true ? "自分で変えた表を使っています。" : "" },
++          "romanTable", "ローマ字テーブル", "編集…", .romanTable,
++          note: { $0.env["romanTableCustomized"] as? Bool == true ? "カスタムテーブルを使用中" : "" },
 +          enabled: { $0.int("preedit_method") == 0 }),
 +        menu(
-+          "selection_shortcut", "数字キーで候補を選ぶ", [Choice(0, "使わない"), Choice(1, "1〜9"), Choice(2, "A〜L")]),
++          "selection_shortcut", "候補の選択キー",
++          [Choice(0, "オフ"), Choice(1, "数字(1〜9)"), Choice(2, "英字(A・S・D…L)")]),
 +        menu(
-+          "shift_key_mode_switch", "Shift を押しながら英字を打ったとき",
-+          [Choice(0, "切り替えない"), Choice(1, "英数字にする"), Choice(2, "カタカナにする")]),
++          "shift_key_mode_switch", "Shift+英字キー",
++          [Choice(0, "オフ"), Choice(1, "英数字モード"), Choice(2, "カタカナモード")]),
 +        // ここから下は、Mac の入力部(mac/mozc_imk_input_controller.mm)だけが使う。
 +        menu(
 +          "yen_sign_character", "¥ キーで入る文字", note: "英字の入力モードで打ったときの文字です。",
@@ -3066,30 +3106,31 @@ index 0000000..d0874dc
 +      title: "学習",
 +      items: [
 +        menu(
-+          "history_learning_level", "選んだ言葉を覚える",
-+          [Choice(0, "覚える"), Choice(1, "覚えた分だけ使う"), Choice(2, "覚えない")]),
++          "history_learning_level", "変換の学習",
++          [Choice(0, "オン"), Choice(1, "学習済みの内容だけ使用"), Choice(2, "オフ")]),
 +        toggle(
 +          "incognito_mode", "シークレットモード", note: "学習・入力履歴・ユーザー辞書を使いません。",
 +          keywords: "プライバシー"),
 +      ],
-+      footer: "覚えた言葉も AI も、この Mac の中だけで動きます。外には送りません。"),
++      footer: "学習データも AI も、この Mac の中だけで動作します。外部には送信しません。"),
 +    SettingsSection(
 +      title: "辞書", items: [button("dictionary", "ユーザー辞書", "開く…", .dictionary, keywords: "単語登録")]),
 +    SettingsSection(
-+      title: "誤変換の記録",
++      title: "変換ログ",
 +      items: [
 +        toggle(
-+          "kotori_recent_conversions", "直近の変換をこの Mac に残す",
-+          note: "直近の 20 件と、選び直した 300 件までです。外には送りません。", keywords: "誤変換 報告 プライバシー"),
++          "kotori_recent_conversions", "変換ログを保存",
++          note: "最新 20 件と、候補を選び直した 300 件まで。この Mac の中だけに保存します。",
++          keywords: "直近の変換をこの Mac に残す 誤変換 報告 プライバシー"),
 +        SettingItem(
-+          id: "recentConversions", title: "直近の変換", keys: [], control: .recentConversions,
++          id: "recentConversions", title: "最近の変換", keys: [], control: .recentConversions,
 +          visible: { $0.bool("kotori_recent_conversions") }, keywords: "誤変換 報告 候補 読み 前の文 書き出す 削除"),
 +      ]),
 +    SettingsSection(
-+      title: "削除",
++      title: "データの削除",
 +      items: [
-+        button("clearHistory", "覚えた言葉", "削除…", .clearHistory, keywords: "学習 履歴 消去 消す"),
-+        button("clearPrediction", "予測に使う入力履歴", "削除…", .clearPrediction, keywords: "予測 消去 消す"),
++        button("clearHistory", "学習データ", "削除…", .clearHistory, keywords: "覚えた言葉 履歴 消去 消す"),
++        button("clearPrediction", "予測用の入力履歴", "削除…", .clearPrediction, keywords: "予測 消去 消す"),
 +      ]),
 +  ]
 +
@@ -3100,23 +3141,24 @@ index 0000000..d0874dc
 +      title: "メモリ",
 +      items: [
 +        toggle(
-+          "asteria_release_idle_gpu", "打たない間、AI のメモリを空ける",
-+          note: "1 分打たないと空けます。次の最初の変換は、少し遅くなることがあります。", keywords: "GPU 解放 節約",
++          "asteria_release_idle_gpu", "未使用時に AI のメモリを解放",
++          note: "1 分間入力がないと解放します。次の最初の変換は、少し遅くなる場合があります。",
++          keywords: "打たない間 空ける GPU 節約",
 +          enabled: { $0.aiRuns })
 +      ],
 +      visible: { $0.gpuMemory >= 3 }),
 +    SettingsSection(
-+      title: "困ったとき",
++      title: "トラブルシューティング",
 +      items: [
 +        button(
 +          "diagnostics", "診断情報", "表示…", .diagnostics,
-+          note: { _ in "不具合の報告に使います。入力した文字は含みません。" }),
++          note: { _ in "不具合の報告に使う情報です。入力した文字は含みません。" }),
 +        button(
-+          "reset", "設定をはじめの状態に戻す", "戻す…", .reset, note: { _ in "覚えた言葉と辞書は残ります。" },
-+          keywords: "初期設定 初期化 リセット"),
++          "reset", "設定のリセット", "リセット…", .reset, note: { _ in "学習データと辞書は残ります。" },
++          keywords: "設定をはじめの状態に戻す 初期設定 初期化"),
 +      ]),
 +    SettingsSection(
-+      title: "このアプリについて",
++      title: "アプリ情報",
 +      items: [
 +        SettingItem(
 +          id: "version", title: "Asteria 日本語入力", keys: [], control: .version, keywords: "版 バージョン ビルド")
@@ -3132,6 +3174,11 @@ index 0000000..d0874dc
 +    "asteria_share_input_mode": "入力モードの共有。Windows の入力部だけが読む。Mac では、システム設定の入力ソースが受け持つ",
 +    "asteria_candidate_theme": "配色。Mac では、システムの外観に従う",
 +    "asteria_settings_theme": "配色。Mac では、システムの外観に従う",
++    "asteria_candidate_numbers": "変換ウィンドウの番号(docs/adr/0143)。Windows の変換ウィンドウだけが読む",
++    "asteria_candidate_font_size": "変換ウィンドウの文字の大きさ。Windows の変換ウィンドウだけが読む",
++    "asteria_candidate_line_gap": "変換ウィンドウの行間。Windows の変換ウィンドウだけが読む",
++    "asteria_candidate_highlight": "選んでいる行の色。Mac では、システムのアクセントカラーに従う",
++    "asteria_gpu": "AI を動かす専用 GPU の名前(docs/adr/0133)。Apple シリコンの Mac の GPU は 1 つ",
 +    "asteria_ai_model": "軽量(CPU)の AI。Mac には同梱していない(docs/adr/0128)",
 +    "asteria_accurate_on_integrated_gpu": "内蔵 GPU で高精度の AI を使うか。Mac の GPU は、専用の GPU として数える",
 +    "kotori_lm_quality": "効かなくなった設定(docs/adr/0097)。Windows の画面にもない",
@@ -3143,6 +3190,7 @@ index 0000000..d0874dc
 +    "imeHotKeyDisabled": "Ctrl+Shift でのキーボードの切り替え。Windows の設定",
 +    "supportReminder": "使い方のふりかえり。Windows の変換サーバーだけが出す",
 +    "autoUpdate": "新しい版の確認。Windows の asteria_updater.exe だけが行う",
++    "accent": "Windows のアクセントカラー。Mac では、システムの色を直接使う",
 +    "highContrast": "Windows のハイコントラスト。Mac では、システムの設定に標準の部品が従う",
 +  ]
 +
@@ -3153,7 +3201,7 @@ index 0000000..d0874dc
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsModel.swift b/src/gui/asteria_mac/settings_ui/SettingsModel.swift
 new file mode 100644
-index 0000000..decdd1c
+index 0000000..6a2ec96
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsModel.swift
 @@ -0,0 +1,344 @@
@@ -3377,9 +3425,9 @@ index 0000000..decdd1c
 +    case .keymap: open("keymap")
 +    case .romanTable: open("romanTable")
 +    case .clearHistory:
-+      confirmClear("history", "覚えた言葉を削除しますか?", "変換で覚えた言葉と、選び直した文をすべて削除します。この操作は取り消せません。")
++      confirmClear("history", "学習データを削除しますか?", "変換で学習した言葉と、候補を選び直した文をすべて削除します。この操作は取り消せません。")
 +    case .clearPrediction:
-+      confirmClear("prediction", "入力履歴を削除しますか?", "予測に使う入力履歴をすべて削除します。この操作は取り消せません。")
++      confirmClear("prediction", "入力履歴を削除しますか?", "予測変換に使う入力履歴をすべて削除します。この操作は取り消せません。")
 +    case .diagnostics:
 +      call("diagnostics") { [self] reply in
 +        guard succeeded(reply) else { return show("診断情報を作れませんでした", reply) }
@@ -3387,7 +3435,7 @@ index 0000000..decdd1c
 +      }
 +    case .reset:
 +      confirmation = Confirmation(
-+        title: "設定をはじめの状態に戻しますか?", text: "覚えた言葉・入力履歴・ユーザー辞書は残ります。", button: "戻す"
++        title: "設定をリセットしますか?", text: "学習データ・入力履歴・ユーザー辞書は残ります。", button: "リセット"
 +      ) { [self] in
 +        call("defaults") { [self] reply in
 +          guard succeeded(reply), let config = reply["config"] as? JSONObject else {
@@ -3449,7 +3497,7 @@ index 0000000..decdd1c
 +
 +  func clearRecentConversions() {
 +    confirmClear(
-+      "recentConversions", "直近の変換の記録を削除しますか?", "この Mac に残した記録を削除します。この操作は取り消せません。")
++      "recentConversions", "変換ログを削除しますか?", "この Mac に保存したログを削除します。この操作は取り消せません。")
 +  }
 +
 +  // MARK: 検索
@@ -3503,7 +3551,7 @@ index 0000000..decdd1c
 +}
 diff --git a/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
 new file mode 100644
-index 0000000..7c2bf78
+index 0000000..edcf77d
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_ui/SettingsModelTest.swift
 @@ -0,0 +1,151 @@
@@ -3626,11 +3674,11 @@ index 0000000..7c2bf78
 +    XCTAssertTrue(model.found.isEmpty)
 +  }
 +
-+  // かな入力では、打ったキーから英語のつづりが分からない。
-+  func testMultiTypeNeedsRomaji() {
++  // MultiType はかな入力でも使える。打ち始めの表示を選べるのは、ローマ字のときだけ(docs/adr/0141)。
++  func testMultiTypeStartNeedsRomaji() {
 +    let items = ["asteria_switchless", "asteria_multi_type_start"].map(item)
 +    var state = model.state
-+    for (kana, on, expected) in [(0, false, [true, false]), (0, true, [true, true]), (1, true, [false, false])] {
++    for (kana, on, expected) in [(0, false, [true, false]), (0, true, [true, true]), (1, true, [true, false])] {
 +      state.config["preedit_method"] = kana
 +      state.config["asteria_switchless"] = on
 +      XCTAssertEqual(items.map { $0.enabled(state) }, expected)
@@ -4764,7 +4812,7 @@ index 0000000..116b6a6
 +#endif  // MOZC_GUI_ASTERIA_MAC_SETTINGS_UI_SETTINGS_UI_H_
 diff --git a/src/gui/asteria_mac/settings_window.cc b/src/gui/asteria_mac/settings_window.cc
 new file mode 100644
-index 0000000..c56d9ca
+index 0000000..9012a48
 --- /dev/null
 +++ b/src/gui/asteria_mac/settings_window.cc
 @@ -0,0 +1,158 @@
@@ -4887,7 +4935,7 @@ index 0000000..c56d9ca
 +  bool GetImeHotKeyDisabled() override { return false; }
 +  bool SetImeHotKeyDisabled(bool disabled) override { return false; }
 +  void Notify(const QJsonObject &event) override {}
-+  bool CheckForUpdate() override { return false; }
++  bool CheckForUpdate(bool by_hand) override { return false; }
 +};
 +
 +}  // namespace
@@ -5260,10 +5308,10 @@ index ad803bd..ca3f2b5 100644
    UpdateMenuStatus();
  }
 diff --git a/src/gui/config_dialog/kotori_settings_bridge.cc b/src/gui/config_dialog/kotori_settings_bridge.cc
-index d8d4f31..13300b7 100644
+index feb28f2..947fa4d 100644
 --- a/src/gui/config_dialog/kotori_settings_bridge.cc
 +++ b/src/gui/config_dialog/kotori_settings_bridge.cc
-@@ -107,6 +107,11 @@ constexpr Field kFields[] = {
+@@ -114,6 +114,11 @@ constexpr Field kFields[] = {
      {"asteria_multi_type_start", 0, 1},
      {"asteria_mistake_action", 0, 2},
      {"kotori_recent_conversions", 0, 0},
@@ -5275,7 +5323,7 @@ index d8d4f31..13300b7 100644
  };
  
  constexpr char kLocalUsageDictionary[] = "use_local_usage_dictionary";
-@@ -482,6 +487,11 @@ bool KotoriSettingsBridge::StoreConfig(const config::Config &config,
+@@ -500,6 +505,11 @@ bool KotoriSettingsBridge::StoreConfig(const config::Config &config,
    if (!client_->CheckVersionOrRestartServer() || !client_->SetConfig(config)) {
      *message = QString::fromUtf8(
          "設定を保存できませんでした。変更は画面に残っています。もう一度お試しください。");
@@ -5288,10 +5336,10 @@ index d8d4f31..13300b7 100644
    }
    base_ = config;
 diff --git a/src/gui/config_dialog/kotori_settings_data.cc b/src/gui/config_dialog/kotori_settings_data.cc
-index 480823f..97e364c 100644
+index f3274fc..b63f647 100644
 --- a/src/gui/config_dialog/kotori_settings_data.cc
 +++ b/src/gui/config_dialog/kotori_settings_data.cc
-@@ -21,6 +21,11 @@
+@@ -22,6 +22,11 @@
  #include <psapi.h>
  #endif  // _WIN32
  
@@ -5303,7 +5351,7 @@ index 480823f..97e364c 100644
  #include "base/file_util.h"
  #include "base/system_util.h"
  
-@@ -61,6 +66,8 @@ double KotoriGpuVramGb() {
+@@ -77,6 +82,8 @@ double KotoriGpuVramGb() {
    }
    ::FreeLibrary(dxgi);
    return static_cast<double>(best) / (1024.0 * 1024 * 1024);
@@ -5312,7 +5360,7 @@ index 480823f..97e364c 100644
  #else
    return 0;
  #endif  // _WIN32
-@@ -115,6 +122,8 @@ std::string KotoriGpuSummary() {
+@@ -131,6 +138,8 @@ std::string KotoriGpuSummary() {
        return text.toUtf8().toStdString();
      }
    }
@@ -5321,7 +5369,7 @@ index 480823f..97e364c 100644
  #endif  // _WIN32
    return "AI に使える GPU が見つかりません。CPU で動く軽い AI を使います。";
  }
-@@ -334,6 +343,13 @@ void KotoriDashboardSample::Update() {
+@@ -352,6 +361,13 @@ void KotoriDashboardSample::Update() {
            "AIの現在の状態は未確認です。変換サーバーの起動後に更新されます。");
    }
    if (process) ::CloseHandle(process);
@@ -7321,7 +7369,7 @@ index 0000000..4731319
 +}  // namespace mozc
 diff --git a/src/mac/asteria_multi_type.cc b/src/mac/asteria_multi_type.cc
 new file mode 100644
-index 0000000..6efc94d
+index 0000000..8d5fe75
 --- /dev/null
 +++ b/src/mac/asteria_multi_type.cc
 @@ -0,0 +1,123 @@
@@ -7399,9 +7447,7 @@ index 0000000..6efc94d
 +}
 +
 +void AsteriaMultiType::SetConfig(const config::Config& config) {
-+  // かな入力では、打ったキーから英語のつづりが分からない(変換サーバーの側も同じ)。
-+  const bool enabled =
-+      config.asteria_switchless() && config.preedit_method() == config::Config::ROMAN;
++  const bool enabled = config.asteria_switchless();
 +  if (enabled != g_enabled) g_turns_on = enabled;
 +  g_enabled = enabled;
 +}
@@ -7430,8 +7476,10 @@ index 0000000..6efc94d
 +}
 +
 +bool AsteriaMultiType::WantsToTurnOn(absl::string_view bundle_id, const KeyEvent& key) {
-+  return g_turns_on && AsteriaKindOfApp(bundle_id) == AsteriaAppKind::kText &&
-+         key.key_code() < 0x80 && absl::ascii_isalpha(key.key_code()) &&
++  // かな入力では、数字や記号のキーでも、かなを打ち始める(「あ」は 3 のキー)。
++  const bool writes = !key.key_string().empty() ||
++                      (key.key_code() < 0x80 && absl::ascii_isalpha(key.key_code()));
++  return g_turns_on && AsteriaKindOfApp(bundle_id) == AsteriaAppKind::kText && writes &&
 +         key.modifier_keys().empty() && !key.has_special_key();
 +}
 +
@@ -7515,10 +7563,10 @@ index 0000000..46f3d31
 +#endif  // MOZC_MAC_ASTERIA_MULTI_TYPE_H_
 diff --git a/src/mac/asteria_multi_type_test.cc b/src/mac/asteria_multi_type_test.cc
 new file mode 100644
-index 0000000..4b9322d
+index 0000000..c1cd840
 --- /dev/null
 +++ b/src/mac/asteria_multi_type_test.cc
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,195 @@
 +// Copyright 2027, Asteria contributors (BSD-3-Clause, same as Mozc)
 +
 +#include "mac/asteria_multi_type.h"
@@ -7583,7 +7631,7 @@ index 0000000..4b9322d
 +
 +TEST_F(AsteriaMultiTypeTest, NothingHappensWhenOff) {
 +  for (const config::Config& config :
-+       {MultiType(false), MultiType(true, config::Config::KANA)}) {
++       {MultiType(false), MultiType(false, config::Config::KANA)}) {
 +    AsteriaMultiType::SetConfig(config);
 +    EXPECT_FALSE(AsteriaMultiType::Enabled());
 +    for (const char* app : {kNotes, kTerminal, kCode}) {
@@ -7607,6 +7655,19 @@ index 0000000..4b9322d
 +  EXPECT_TRUE(field_.FillPlace(kTerminal, &terminal));
 +  EXPECT_EQ(terminal.asteria_app(), "windowsterminal");
 +  EXPECT_FALSE(terminal.has_asteria_window_title());
++}
++
++// かな入力では、「あ」が 3 のキーのように、数字や記号のキーでも打ち始める(docs/adr/0141)。
++TEST_F(AsteriaMultiTypeTest, WorksWithKanaInput) {
++  AsteriaMultiType::ResetForTest();
++  AsteriaMultiType::SetConfig(MultiType(true, config::Config::KANA));
++  KeyEvent kana = Letter('3');
++  EXPECT_FALSE(AsteriaMultiType::WantsToTurnOn(kNotes, kana));
++  kana.set_key_string("あ");
++  EXPECT_TRUE(AsteriaMultiType::WantsToTurnOn(kNotes, kana));
++  EXPECT_FALSE(AsteriaMultiType::WantsToTurnOn(kTerminal, kana));
++  kana.add_modifier_keys(KeyEvent::CTRL);
++  EXPECT_FALSE(AsteriaMultiType::WantsToTurnOn(kNotes, kana));
 +}
 +
 +// 開いているのがプログラムか文章かは分からないので、英数キーを押すまでは日本語も打てる。
@@ -16171,7 +16232,7 @@ index 3647768..fb4cf81 100644
  
  # Asteria: カタカナ語から英語の綴りを作る(#482)。
 diff --git a/src/rewriter/asteria_engine_client.cc b/src/rewriter/asteria_engine_client.cc
-index e8c68cc..ddd04b9 100644
+index 5c0c02e..45975c7 100644
 --- a/src/rewriter/asteria_engine_client.cc
 +++ b/src/rewriter/asteria_engine_client.cc
 @@ -39,6 +39,12 @@
@@ -16187,7 +16248,7 @@ index e8c68cc..ddd04b9 100644
  #endif  // _WIN32
  
  namespace mozc {
-@@ -117,10 +123,11 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+@@ -119,10 +125,11 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
      // ASTERIA_RUST_ENGINE=0 で使わない(比べるため)。
      const char* on = std::getenv("ASTERIA_RUST_ENGINE");
      if (on != nullptr && std::string(on) == "0") return;
@@ -16201,7 +16262,7 @@ index e8c68cc..ddd04b9 100644
      HMODULE module = ::LoadLibraryExW(win32::Utf8ToWide(dll).c_str(), nullptr,
                                        LOAD_WITH_ALTERED_SEARCH_PATH);
      if (module == nullptr) {
-@@ -128,6 +135,13 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+@@ -130,6 +137,13 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
                     ::GetLastError());
        return;
      }
@@ -16215,7 +16276,7 @@ index e8c68cc..ddd04b9 100644
      static Api api;  // 関数の表は 2 つのエンジンで同じ(同じ DLL)。
      bool ok = true;
      auto load = [&](auto& fn, const char* name) {
-@@ -186,7 +200,7 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
+@@ -191,7 +205,7 @@ AsteriaEngineClient* AsteriaEngineClient::Get(const std::string& model_dir,
                     dll.c_str(), dict.c_str(), model_dir.c_str(), runtime.c_str(), tier.c_str());
      }
      client = new AsteriaEngineClient(&api, engine);
@@ -16225,7 +16286,7 @@ index e8c68cc..ddd04b9 100644
    return client;
  }
 diff --git a/src/rewriter/asteria_engine_client.h b/src/rewriter/asteria_engine_client.h
-index b85fbcd..6356f0d 100644
+index 5cfa527..da1454b 100644
 --- a/src/rewriter/asteria_engine_client.h
 +++ b/src/rewriter/asteria_engine_client.h
 @@ -31,6 +31,15 @@
@@ -16294,10 +16355,10 @@ index 61c3aea..c05e047 100644
  }
  }  // namespace mozc
 diff --git a/src/rewriter/llama_runtime.cc b/src/rewriter/llama_runtime.cc
-index 5991803..d205b4a 100644
+index d27812e..55a5ec8 100644
 --- a/src/rewriter/llama_runtime.cc
 +++ b/src/rewriter/llama_runtime.cc
-@@ -13,6 +13,10 @@
+@@ -17,6 +17,10 @@
  #ifdef _WIN32
  #include <windows.h>
  
@@ -16308,16 +16369,16 @@ index 5991803..d205b4a 100644
  #include "ggml-backend.h"
  #endif  // _WIN32
  
-@@ -106,7 +110,7 @@ void LlamaAllowIntegratedGpu(bool allow) { g_allow_integrated.store(allow); }
- 
- void LlamaForceCpu(bool force) { g_force_cpu.store(force); }
+@@ -176,7 +180,7 @@ void LlamaWantGpu(const std::string& name) {
+   g_wanted = name;
+ }
  
 -#ifndef _WIN32
 +#if !defined(_WIN32) && !defined(__APPLE__)
  
- bool EnsureLlamaRuntime(const std::string& dir) {
-   static const bool ok = [] {
-@@ -168,8 +172,9 @@ std::string LlamaGpuName() {
+ namespace {
+ // 機器の一覧は初めに 1 度だけ調べて覚える。
+@@ -248,8 +252,9 @@ std::string LlamaGpuName() {
    return name;
  }
  
@@ -16328,7 +16389,7 @@ index 5991803..d205b4a 100644
  // llama.dll と ggml.dll の関数を実行時に引く。インポートライブラリを使わないので、
  // DLL がなくても mozc_server は起動でき、そのときは AI なしで変換する。
  namespace {
-@@ -224,6 +229,13 @@ struct Api {
+@@ -304,6 +309,13 @@ struct Api {
  Api g_api;
  bool g_loaded = false;
  
@@ -16342,7 +16403,7 @@ index 5991803..d205b4a 100644
  std::wstring Widen(const std::string& s) {
    if (s.empty()) return std::wstring();
    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
-@@ -271,8 +283,10 @@ void LoadCuda(const std::string& dir, const std::wstring& wdir) {
+@@ -351,8 +363,10 @@ void LoadCuda(const std::string& dir, const std::wstring& wdir) {
    }
    g_api.load_backend((dir + "\\cuda\\ggml-cuda.dll").c_str());
  }
@@ -16353,7 +16414,7 @@ index 5991803..d205b4a 100644
    const std::wstring wdir = Widen(dir);
    // Kotori: baseを再構築してもCPU backendの依存を同梱先から先に読む。
    // backend側のLoadLibraryWは依存DLLのフォルダを追加しない。
-@@ -282,6 +296,16 @@ bool Load(const std::string& dir) {
+@@ -362,6 +376,16 @@ bool Load(const std::string& dir) {
    HMODULE ggml = LoadLibraryExW((wdir + L"\\ggml.dll").c_str(), nullptr, kFlags);
    HMODULE llama =
        LoadLibraryExW((wdir + L"\\llama.dll").c_str(), nullptr, kFlags);
@@ -16370,7 +16431,7 @@ index 5991803..d205b4a 100644
    if (ggml == nullptr || llama == nullptr) return false;
  #define KOTORI_RESOLVE(name)                                              \
    g_api.name = reinterpret_cast<decltype(g_api.name)>(                    \
-@@ -298,9 +322,11 @@ bool Load(const std::string& dir) {
+@@ -378,9 +402,11 @@ bool Load(const std::string& dir) {
    g_api.load_all = reinterpret_cast<decltype(g_api.load_all)>(
        GetProcAddress(ggml, "ggml_backend_load_all_from_path"));
    if (g_api.load_all == nullptr) return false;
@@ -16382,7 +16443,7 @@ index 5991803..d205b4a 100644
    g_api.dev_count = reinterpret_cast<decltype(g_api.dev_count)>(
        GetProcAddress(ggml, "ggml_backend_dev_count"));
    g_api.dev_get = reinterpret_cast<decltype(g_api.dev_get)>(
-@@ -321,9 +347,11 @@ bool Load(const std::string& dir) {
+@@ -401,9 +427,11 @@ bool Load(const std::string& dir) {
      return false;
    }
    g_api.llama_log_set(QuietLog, nullptr);
@@ -16394,12 +16455,30 @@ index 5991803..d205b4a 100644
    g_api.llama_backend_init();
    return true;
  }
-@@ -389,11 +417,11 @@ std::string LlamaGpuName() {
+@@ -428,6 +456,7 @@ bool EnsureLlamaRuntime(const std::string& dir) {
+   return ok;
+ }
+ 
++#ifdef _WIN32
+ // エンジンの DLL は AsteriaEngineClient がプロセス終了まで保持する。
+ // 古い DLL と異なる llama.dll のときは、これまでどおり自分で読み込む。
+ llama_model* AcquireGpuModel(const char* path, ggml_backend_dev_t device,
+@@ -444,6 +473,7 @@ llama_model* AcquireGpuModel(const char* path, ggml_backend_dev_t device,
+   if (model) *release = drop;
+   return model;
+ }
++#endif  // _WIN32
+ 
+ ggml_backend_dev_t LlamaGpuDevice() {
+   if (!g_loaded) return nullptr;
+@@ -496,13 +526,13 @@ std::string LlamaGpuName() {
    return name;
  }
  
 -#endif  // _WIN32
 +#endif  // _WIN32 || __APPLE__
+ 
+ std::vector<std::string> LlamaGpuChoices() { return UniqueLabels(Gpus()); }
  
  }  // namespace mozc
  
@@ -16408,17 +16487,17 @@ index 5991803..d205b4a 100644
  // zenz_scorer.cc などが呼ぶ llama.cpp の関数。読み込んだ DLL の関数へ渡す。
  // EnsureLlamaRuntime が true を返した後にだけ呼ばれる。
  using mozc::g_api;
-@@ -492,4 +520,4 @@ bool llama_supports_gpu_offload(void) {
+@@ -601,4 +631,4 @@ bool llama_supports_gpu_offload(void) {
    return g_api.llama_supports_gpu_offload();
  }
  }  // extern "C"
 -#endif  // _WIN32
 +#endif  // _WIN32 || __APPLE__
 diff --git a/src/rewriter/lm_rewriter.cc b/src/rewriter/lm_rewriter.cc
-index f702dd6..07f0231 100644
+index 72002d5..26bf4c5 100644
 --- a/src/rewriter/lm_rewriter.cc
 +++ b/src/rewriter/lm_rewriter.cc
-@@ -2159,6 +2159,10 @@ LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
+@@ -2160,6 +2160,10 @@ LmRewriter::LmRewriter(const dictionary::DictionaryInterface* dictionary,
    // llama.cpp の DLL とモデルのフォルダ(評価用に差し替えられる)。
    runtime_dir_ = model_dir_;
    if (const char* v = Env("KOTORI_RUNTIME_DIR")) runtime_dir_ = v;
@@ -16429,7 +16508,7 @@ index f702dd6..07f0231 100644
    if (const char* v = Env("KOTORI_MODEL_DIR")) model_dir_ = v;
    if (const char* v = Env("KOTORI_LM_BUDGET")) budget_ms_ = std::atoi(v);
    if (const char* v = Env("KOTORI_LM_PRECONVERT")) preconvert_ = *v != '0';
-@@ -2214,7 +2218,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
+@@ -2215,7 +2219,7 @@ std::string LmRewriter::StatusText(const config::Config& config,
      line("state", "sleep");
    } else if (!runtime) {
      line("state", "error");
@@ -16438,7 +16517,7 @@ index f702dd6..07f0231 100644
    } else if (const bool engine = EngineServes(); scorer_ == nullptr && !engine) {
      line("state", "error");
      line("message", UnreadableFiles());
-@@ -2396,7 +2400,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
+@@ -2399,7 +2403,7 @@ std::vector<std::string> LmRewriter::MissingFiles() const {
    const std::string server = SystemUtil::GetServerDirectory();
    const std::string runtime = runtime_dir_.empty() ? model_dir_ : runtime_dir_;
    const std::string mitsume = FileUtil::JoinPath(model_dir_, "mitsume");
@@ -16480,7 +16559,7 @@ index c4eef65..906de24 100644
      deps = [
          ":keymap",
 diff --git a/src/session/session.cc b/src/session/session.cc
-index 6506eaf..b2d4aa8 100644
+index 1e03c91..b436358 100644
 --- a/src/session/session.cc
 +++ b/src/session/session.cc
 @@ -482,6 +482,14 @@ void Session::EnsureIMEIsOn() {
@@ -16514,7 +16593,7 @@ index 6506eaf..b2d4aa8 100644
    if (command->input().command().type() !=
            commands::SessionCommand::KOTORI_REFRESH_SUGGESTION &&
        command->input().command().type() !=
-@@ -1063,7 +1080,17 @@ void Session::KotoriReplayFollowingKeys(
+@@ -1068,7 +1085,17 @@ void Session::KotoriReplayFollowingKeys(
        preceding->append(result.value());
        *next.mutable_input()->mutable_context() = std::move(replay_context);
      }
@@ -16533,7 +16612,7 @@ index 6506eaf..b2d4aa8 100644
      if (next.output().has_result()) {
        result.mutable_value()->append(next.output().result().value());
        result.mutable_key()->append(next.output().result().key());
-@@ -1736,6 +1763,8 @@ bool Session::IMEOff(commands::Command* command) {
+@@ -1741,6 +1768,8 @@ bool Session::IMEOff(commands::Command* command) {
    context_->mutable_converter()->Reset();
  
    SetSessionState(ImeContext::DIRECT, context_.get());
@@ -16542,7 +16621,7 @@ index 6506eaf..b2d4aa8 100644
    OutputMode(command);
    return true;
  }
-@@ -2830,6 +2859,8 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
+@@ -2835,6 +2864,8 @@ bool Session::CommitHead(size_t count, commands::Command* command) {
  bool Session::KotoriCountsUsage() const {
    return context_->composer().GetInputFieldType() !=
               commands::Context::PASSWORD &&
@@ -16551,7 +16630,7 @@ index 6506eaf..b2d4aa8 100644
           !context_->GetConfig().incognito_mode() &&
           !context_->GetRequest().is_incognito_mode();
  }
-@@ -4045,6 +4076,22 @@ void Session::KotoriApplyInputFieldType(const commands::Command& command) {
+@@ -4054,6 +4085,22 @@ void Session::KotoriApplyInputFieldType(const commands::Command& command) {
    const commands::Context::InputFieldType type =
        command.input().context().input_field_type();
    if (context_->composer().GetInputFieldType() == type) return;
@@ -16575,10 +16654,10 @@ index 6506eaf..b2d4aa8 100644
    context_->mutable_composer()->SetInputFieldType(type);
  }
 diff --git a/src/session/session_test.cc b/src/session/session_test.cc
-index c20ea05..35c4358 100644
+index 0573e74..6e46129 100644
 --- a/src/session/session_test.cc
 +++ b/src/session/session_test.cc
-@@ -11727,6 +11727,62 @@ TEST_F(SessionTest, KotoriAiFirstPreservesTypingAfterQueuedEnter) {
+@@ -11770,6 +11770,62 @@ TEST_F(SessionTest, KotoriAiFirstPreservesTypingAfterQueuedEnter) {
  
  
  
@@ -16641,7 +16720,7 @@ index c20ea05..35c4358 100644
  // Asteria: 確定を待つ間に押された、アプリに渡すキー。クライアントに「先に確定を済ませて」と頼み、済んだ後に
  // 調べ直すと、アプリに渡る(確定してすぐの改行・送信が消えない)。
  TEST_F(SessionTest, AsteriaKeyForAppAfterQueuedEnterIsNotLost) {
-@@ -12288,6 +12344,11 @@ TEST_F(SessionTest, KotoriAlphanumericKeysTurnImeOff) {
+@@ -12331,6 +12387,11 @@ TEST_F(SessionTest, KotoriAlphanumericKeysTurnImeOff) {
    MockEngine engine;
    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
    Session session(engine);
@@ -16653,7 +16732,7 @@ index c20ea05..35c4358 100644
    InitSessionToPrecomposition(&session);
    commands::Command command;
  
-@@ -12389,6 +12450,242 @@ TEST_F(SessionTest, KotoriUsageCountsSpaceConversionsAndFirstCandidates) {
+@@ -12432,6 +12493,242 @@ TEST_F(SessionTest, KotoriUsageCountsSpaceConversionsAndFirstCandidates) {
    EXPECT_EQ(stats.Today(Clock::GetAbslTime()).conversions, before.conversions + 2);
  }
  
@@ -16896,7 +16975,7 @@ index c20ea05..35c4358 100644
  // Asteria: 間違いの知らせ(#394、docs/adr/0103)が出ている間のキーとクリック。
  class SessionMistakeNoticeTest : public SessionTest {
   protected:
-@@ -13211,6 +13508,42 @@ TEST_F(SessionMultiTypeTest, TurningOnByHandAllowsJapaneseInCode) {
+@@ -13267,6 +13564,42 @@ TEST_F(SessionMultiTypeTest, TurningOnByHandAllowsJapaneseInCode) {
    EXPECT_TRUE(Takes("a", "code.exe", "let "));
  }
  

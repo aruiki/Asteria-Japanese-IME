@@ -85,6 +85,45 @@ fn space_after_the_first_word_depends_on_the_word() {
     assert!(!is_number("3ji") && !is_number("-"));
 }
 
+/// かな入力(docs/adr/0141)。「Google」の後の「0」は「を」のキー。
+#[test]
+fn separates_english_typed_with_kana_keys() {
+    use asteria_composer::RomajiTable;
+    use asteria_dict::{DictBuilder, Dictionary};
+    use std::sync::Arc;
+
+    let mut builder = DictBuilder::new();
+    for (reading, surface, cost) in [("ヲ", "を", 500), ("ツカウ", "使う", 3000)] {
+        builder.add(reading, surface, 0, 0, cost, 0).unwrap();
+    }
+    builder.set_connection(1, 1, vec![0]).unwrap();
+    let dict = Dictionary::from_bytes(builder.build().unwrap()).unwrap();
+    let table = Arc::new(RomajiTable::mozc());
+    let english = EnglishTable::from_words([("google".to_owned(), 100)]);
+    let split = |keys: &str, kana: &str, left: &str| {
+        let splitter = Splitter {
+            dict: &dict,
+            table: &table,
+            english: &english,
+            weights: Weights::for_kana(),
+            kana: KanaTyped::new(keys, kana),
+        };
+        let pieces = splitter.split(keys, left, false).pieces;
+        pieces
+            .into_iter()
+            .map(|p| (keys[p.keys].to_owned(), p.lang == Lang::English))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        split("google0zt4", "きららきりいをつかう", ""),
+        [("google".to_owned(), true), ("0zt4".to_owned(), false)]
+    );
+    assert_eq!(split("zt4", "つかう", ""), [("zt4".to_owned(), false)]);
+    // 英文の途中では、数字のキーは数字。
+    assert_eq!(split("3", "あ", "I have "), [("3".to_owned(), true)]);
+    assert_eq!(split("3", "あ", "今日は"), [("3".to_owned(), false)]);
+}
+
 /// 英字のまま打ち始めたとき、いつ日本語と決めるか(docs/adr/0120)。
 #[test]
 fn japanese_is_decided_later_at_the_start_of_a_line() {
@@ -110,6 +149,7 @@ fn japanese_is_decided_later_at_the_start_of_a_line() {
         table: &table,
         english: &english,
         weights: Weights::default(),
+        kana: None,
     };
     let decided = |left: &str| {
         let keys = "sorahaaoi";

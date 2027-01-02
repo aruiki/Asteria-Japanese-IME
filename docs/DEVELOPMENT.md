@@ -43,6 +43,7 @@ Git Bash では Bazel のターゲットの前に `MSYS_NO_PATHCONV=1` を付け
 | 設定画面だけ | `MSYS_NO_PATHCONV=1 bazelisk build //gui/tool:mozc_tool --config release_build` |
 | MSI(20 分ほど) | `MSYS_NO_PATHCONV=1 bazelisk build package --config release_build --define=asteria_name_lexicon=true`(`bazel-bin/win32/installer/Mozc64.msi`) |
 | 単体テスト | `MSYS_NO_PATHCONV=1 bazelisk test //rewriter:lm_rewriter_test //base:asteria_diagnostics_test //session:session_test --config release_build` |
+| 製品のプログラム | `MSYS_NO_PATHCONV=1 bazelisk build //gui/tool:mozc_tool_win //renderer/win32:win32_renderer_main //server:mozc_server_win //win32/broker:mozc_broker_main //win32/cache_service:mozc_cache_service //win32/tip:mozc_tip64 //win32/tip:mozc_tip32 //win32/custom_action --config release_build`(PR では MSI を作らないので、取り込む前に手元で組み立てる。テストだけでは、画面のプログラムが組み立てられないことに気づけない) |
 
 `--define=asteria_name_lexicon=true` は新しい固有名詞の辞書(製品と同じ)。先に `python -X utf8 mozc/tools/stage_ut_lexicon.py --mozc-src ~/mz/src --out ~/mz/src/data/kotori` で `data/kotori/name_lexicon.tsv` を置く(短文の語彙を置いた後)。AI のエンジンの辞書を手元で作るときも、同じファイルを `data/dict-src/mozc/` に写す。
 
@@ -135,6 +136,10 @@ bash mozc/tools/make_patches.sh <Mozcの作業ツリー> <独立した基点clon
 1 日待って不具合の報告がなければ、`--percent 100` で作り直して置く。不具合が見つかったら `sign_update.py stop`。
 前の形の `update.txt` は二度と置かない(v5.13.0〜v5.15.0 が、画面なしで入れてしまう)。通しの試験は `mozc/tools/sandbox_update_notice_test.ps1`。
 秘密鍵は公開に使う PC の TPM の中にだけあり、GitHub には置かない(予備の鍵の作り方は `sign_update.py` の冒頭)。
+
+winget に載せる情報(docs/adr/0139)は、公開した `Asteria-Setup.exe` から作る。
+`python mozc/tools/winget.py v<版> Asteria-Setup.exe --out <空のフォルダー> --change "変わったところ"` の後、`winget validate --manifest <できたフォルダー>` で確かめる。
+microsoft/winget-pkgs に出すのは、メンテナが中身を見て認めてから。
 
 
 ### 1.6 手元の置き場(リポジトリの外)

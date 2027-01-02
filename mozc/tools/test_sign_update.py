@@ -16,6 +16,13 @@ class SignUpdateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sign_update.body("5.13.0", "5.13.6620.100", bad)
 
+    def test_changes_are_short_and_few(self):
+        got = sign_update.body("5.24.0", "5.24.6800.100", 10, ["速くなりました", "あ" * 40]).decode()
+        self.assertTrue(got.endswith("\npercent 10\nchange 速くなりました\nchange " + "あ" * 40 + "\n"))
+        for bad in (["あ" * 41], [""], ["一\n二"], [" 一"], ["一", "二", "三", "四"]):
+            with self.assertRaises(ValueError):
+                sign_update.body("5.24.0", "5.24.6800.100", 10, bad)
+
     def test_the_old_file_is_never_published(self):
         # update.txt を置くと、v5.13.0〜v5.15.0 の更新役が画面なしで入れてしまう(docs/adr/0105)。
         with self.assertRaises(SystemExit):

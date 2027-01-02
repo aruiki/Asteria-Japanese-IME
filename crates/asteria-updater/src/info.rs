@@ -7,10 +7,12 @@
 //! url https://github.com/aruiki/Asteria-Japanese-IME/releases/download/v5.16.0/Asteria-Setup.exe
 //! notes https://github.com/aruiki/Asteria-Japanese-IME/releases/tag/v5.16.0
 //! percent 10
+//! change 決まり文句の打ち間違いを、2〜3 か所あっても直します
 //! signature <128 桁の 16 進(ECDSA P-256 の r と s)>
 //! ```
 //!
 //! `percent` は、知らせる PC の割合(1〜100)。なければ全部。はじめは少なくして、不具合の報告がないことを見てから 100 にする。
+//! `change` は、知らせる窓に出す変更点(1 行に 1 つ、3 つまで)。なくてもよい。v5.22.0 までの版は読み飛ばす。
 //! 形 1(`update.txt`)は、v5.13.0〜v5.15.0 の更新役が受け取って入れるためのもの(docs/adr/0105)。
 //!
 //! 署名は `signature` の行より前の全バイト(最後の改行を含む)の SHA-256 に対するもの。署名を確かめるまで中身を読まない。
@@ -21,6 +23,10 @@ const HEADER: &str = "asteria-update 2";
 pub const MAX_INFO_BYTES: usize = 16 * 1024;
 /// Setup と説明を置く場所。署名の中の URL でも、ここ以外なら使わない。
 const TRUSTED_PREFIX: &str = "https://github.com/aruiki/";
+
+/// 窓に出す変更点の数と、1 つの長さ(文字数)の上限。
+const MAX_CHANGES: usize = 3;
+const MAX_CHANGE_CHARS: usize = 40;
 
 /// 4 つの数の版(5.13.6620.100)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,6 +66,22 @@ pub struct UpdateInfo {
     pub notes: String,
     /// 知らせる PC の割合(1〜100)。
     pub percent: u8,
+    /// 変更点(知らせる窓と設定画面に出す)。
+    pub changes: Vec<String>,
+}
+
+impl UpdateInfo {
+    /// 知らせる窓(`mozc_tool.exe --mode=update_notice`)と設定画面に渡す形。1 行に 1 つ、`名前 値`。
+    pub fn to_notice(&self) -> String {
+        let mut out = format!(
+            "version {}\nbuild {}\nurl {}\nnotes {}\n",
+            self.version, self.build, self.url, self.notes
+        );
+        for change in &self.changes {
+            out.push_str(&format!("change {change}\n"));
+        }
+        out
+    }
 }
 
 /// ファイルを、署名の対象と署名に分ける。
@@ -82,6 +104,7 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
         return None;
     }
     let (mut version, mut build, mut url, mut notes, mut percent) = (None, None, None, None, None);
+    let mut changes = Vec::new();
     for line in lines {
         let (key, value) = line.split_once(' ')?;
         // 同じ項目が 2 回あるものは使わない。
@@ -93,6 +116,18 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
             "percent" => {
                 let value = value.parse::<u8>().ok()?;
                 (1..=100).contains(&value) && percent.replace(value).is_none()
+            }
+            // 長すぎるものや多すぎるものは出さない。新しい版があることは知らせる。
+            "change" => {
+                let value = value.trim();
+                if changes.len() < MAX_CHANGES
+                    && !value.is_empty()
+                    && value.chars().count() <= MAX_CHANGE_CHARS
+                    && !value.chars().any(char::is_control)
+                {
+                    changes.push(value.to_owned());
+                }
+                true
             }
             // 後の版で足す項目は読み飛ばす。
             _ => true,
@@ -107,6 +142,7 @@ pub fn parse_body(body: &[u8]) -> Option<UpdateInfo> {
         url: url?,
         notes: notes?,
         percent: percent.unwrap_or(100),
+        changes,
     };
     let version_ok = !info.version.is_empty()
         && info.version.len() <= 20
@@ -181,6 +217,35 @@ mod tests {
         for (i, edit) in broken.iter().enumerate() {
             assert_eq!(parse_body(&body(edit)), None, "{i} 番目");
         }
+    }
+
+    #[test]
+    fn changes_are_short_and_few() {
+        let read = |text: &str| parse_body(&body(|t| format!("{t}{text}"))).map(|i| i.changes);
+        let list = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(read(""), list(&[]));
+        assert_eq!(
+            read("change 速くなりました\nchange <b>&\n"),
+            list(&["速くなりました", "<b>&"])
+        );
+        let info = parse_body(&body(|t| format!("{t}change 一\nchange 二\n")));
+        assert_eq!(
+            info.map(|i| i.to_notice()),
+            Some(
+                String::from_utf8_lossy(&body(
+                    |t| t.replace("asteria-update 2\n", "") + "change 一\nchange 二\n"
+                ))
+                .into_owned()
+            )
+        );
+        // 4 つ目、空のもの、41 文字のものは出さない。
+        assert_eq!(
+            read(&format!(
+                "change {}\nchange  \nchange 一\nchange 二\nchange 三\nchange 四\n",
+                "あ".repeat(41)
+            )),
+            list(&["一", "二", "三"])
+        );
     }
 
     #[test]
